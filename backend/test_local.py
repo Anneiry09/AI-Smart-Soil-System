@@ -1,17 +1,42 @@
-import sys
 import os
+import sys
 
 # Add backend directory to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.database import Base, get_db
+import app.modules.farms.models  # noqa: F401
+import app.modules.telemetry.models  # noqa: F401
+import app.modules.telemetry.session_models  # noqa: F401
+import app.modules.soil_ai.models  # noqa: F401
 from main import app
-from app.core.database import Base, engine
 
-# Ensure tables created
-Base.metadata.create_all(bind=engine)
+# Cô lập DB test cho test_local.py để không phụ thuộc hoặc ghi rác vào soil_system.db
+test_engine = create_engine(
+    "sqlite:///:memory:",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+Base.metadata.create_all(bind=test_engine)
+TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
+
+def override_get_db():
+    db = TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+app.dependency_overrides[get_db] = override_get_db
 client = TestClient(app)
+
 
 def test_api():
     print("1. Testing health check...")
@@ -28,7 +53,7 @@ def test_api():
         "ph": 6.5,
         "nitrogen": 45.0,
         "phosphorus": 25.0,
-        "potassium": 80.0
+        "potassium": 80.0,
     }
     res = client.post("/api/v1/telemetry/", json=payload)
     assert res.status_code == 201, f"Ingestion failed: {res.text}"
@@ -50,5 +75,9 @@ def test_api():
 
     print("\nALL LOCAL TESTS PASSED SUCCESSFULLY!")
 
+
 if __name__ == "__main__":
-    test_api()
+    try:
+        test_api()
+    finally:
+        app.dependency_overrides.clear()

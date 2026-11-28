@@ -1,43 +1,94 @@
-from fastapi import APIRouter, Depends, Query, status
-from fastapi.responses import StreamingResponse, JSONResponse
-from sqlalchemy.orm import Session
-from sqlalchemy import desc
-from typing import List, Optional
-import io
 import csv
+import io
+from datetime import datetime, timezone
+from typing import List, Optional
+from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy import desc
+from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.modules.farms.models import Device
 from app.modules.telemetry.models import TelemetryRecord
+from app.modules.telemetry.quality import apply_calibration, classify_telemetry_quality
 from app.modules.telemetry.schemas import (
+    IngestionSuccessResponse,
     TelemetryCreate,
     TelemetryResponse,
-    IngestionSuccessResponse
 )
+from app.modules.telemetry.session_models import MeasurementSession
 
 router = APIRouter(prefix="/telemetry", tags=["Telemetry Ingestion"])
+
 
 @router.post(
     "/",
     response_model=IngestionSuccessResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Tiếp nhận dữ liệu đo đạc thời gian thực từ ESP32"
+    summary="Tiếp nhận dữ liệu đo đạc thời gian thực từ ESP32",
 )
 def ingest_telemetry(payload: TelemetryCreate, db: Session = Depends(get_db)):
-    """
-    Endpoint nhận dữ liệu JSON 7-in-1 từ ESP32 và ghi vào Database.
-    """
+    """Endpoint nhận dữ liệu JSON 7-in-1 từ ESP32, gắn cờ chất lượng, áp dụng hiệu chuẩn và ghi DB."""
+    now = datetime.now(timezone.utc)
+
+    # Auto-provision device nếu chưa có (tương thích ngược ESP32 đang chạy thực địa)
+    device = db.query(Device).filter(Device.device_id == payload.device_id).first()
+    if not device:
+        device = Device(device_id=payload.device_id, name=payload.device_id, calibration_config={})
+        db.add(device)
+        db.flush()
+
+    device.last_seen_at = now
+
+    active_session = (
+        db.query(MeasurementSession)
+        .filter(MeasurementSession.device_id == payload.device_id, MeasurementSession.is_active.is_(True))
+        .first()
+    )
+    env_type = active_session.environment_type if active_session else None
+
+    raw_dict = {
+        "moisture": round(payload.moisture, 2),
+        "temperature": round(payload.temperature, 2),
+        "ec": round(payload.ec, 2),
+        "ph": round(payload.ph, 2),
+        "nitrogen": round(payload.nitrogen, 2) if payload.nitrogen is not None else None,
+        "phosphorus": round(payload.phosphorus, 2) if payload.phosphorus is not None else None,
+        "potassium": round(payload.potassium, 2) if payload.potassium is not None else None,
+    }
+
+    data_quality, is_clean = classify_telemetry_quality(
+        moisture=raw_dict["moisture"],
+        temperature=raw_dict["temperature"],
+        ec=raw_dict["ec"],
+        ph=raw_dict["ph"],
+        n=raw_dict["nitrogen"],
+        p=raw_dict["phosphorus"],
+        k=raw_dict["potassium"],
+        environment_type=env_type,
+    )
+
+    calibrated = apply_calibration(raw_dict, device.calibration_config)
+
     new_record = TelemetryRecord(
         device_id=payload.device_id,
-        moisture=round(payload.moisture, 2),
-        temperature=round(payload.temperature, 2),
-        ec=round(payload.ec, 2),
-        ph=round(payload.ph, 2),
-        nitrogen=round(payload.nitrogen, 2) if payload.nitrogen is not None else None,
-        phosphorus=round(payload.phosphorus, 2) if payload.phosphorus is not None else None,
-        potassium=round(payload.potassium, 2) if payload.potassium is not None else None,
+        session_id=active_session.id if active_session else None,
+        moisture=raw_dict["moisture"],
+        temperature=raw_dict["temperature"],
+        ec=raw_dict["ec"],
+        ph=raw_dict["ph"],
+        nitrogen=raw_dict["nitrogen"],
+        phosphorus=raw_dict["phosphorus"],
+        potassium=raw_dict["potassium"],
+        calibrated_data=calibrated,
+        data_quality=data_quality,
+        is_clean_for_training=is_clean,
     )
     if payload.timestamp is not None:
-        new_record.created_at = payload.timestamp
+        ts = payload.timestamp
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        new_record.created_at = ts
 
     db.add(new_record)
     db.commit()
@@ -47,16 +98,15 @@ def ingest_telemetry(payload: TelemetryCreate, db: Session = Depends(get_db)):
         status="success",
         message="Telemetry recorded",
         record_id=new_record.id,
-        device_id=new_record.device_id
+        device_id=new_record.device_id,
+        data_quality=new_record.data_quality,
     )
 
-@router.get(
-    "/latest",
-    summary="Lấy bản ghi đo đạc mới nhất"
-)
+
+@router.get("/latest", summary="Lấy bản ghi đo đạc mới nhất")
 def get_latest_telemetry(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị (vd: ESP32_SOIL_01)"),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     query = db.query(TelemetryRecord)
     if device_id:
@@ -64,57 +114,64 @@ def get_latest_telemetry(
 
     latest = query.order_by(desc(TelemetryRecord.created_at)).first()
     if not latest:
-        return JSONResponse(status_code=200, content={
-            "status": "NO_DATA",
-            "data": None,
-            "message": "Chưa có dữ liệu từ thiết bị"
-        })
+        return JSONResponse(
+            status_code=200,
+            content={"status": "NO_DATA", "data": None, "message": "Chưa có dữ liệu từ thiết bị"},
+        )
 
-    # Trả dữ liệu thật – giữ nguyên cấu trúc phẳng TelemetryResponse để tương thích 100% với Flutter App & test cũ
     return TelemetryResponse.model_validate(latest)
+
 
 @router.get(
     "/history",
     response_model=List[TelemetryResponse],
-    summary="Lấy lịch sử dữ liệu đo đạc gần đây"
+    summary="Lấy lịch sử dữ liệu đo đạc gần đây",
 )
 def get_telemetry_history(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
     limit: int = Query(50, ge=1, le=1000, description="Số lượng bản ghi tối đa"),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     query = db.query(TelemetryRecord)
     if device_id:
         query = query.filter(TelemetryRecord.device_id == device_id)
-    
-    records = query.order_by(desc(TelemetryRecord.created_at)).limit(limit).all()
-    return records
+
+    return query.order_by(desc(TelemetryRecord.created_at)).limit(limit).all()
+
 
 @router.get(
     "/export-csv",
-    summary="Xuất toàn bộ dữ liệu đo đạc ra file CSV để phục vụ huấn luyện AI sau này"
+    summary="Xuất dữ liệu đo đạc ra file CSV (hỗ trợ lọc sạch cho AI hoặc theo phiên đo)",
 )
 def export_telemetry_csv(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị nếu cần"),
-    db: Session = Depends(get_db)
+    clean_only: bool = Query(False, description="Chỉ xuất các bản ghi sạch đạt chuẩn train AI"),
+    session_id: Optional[int] = Query(None, description="Lọc theo ID phiên đo thử nghiệm"),
+    db: Session = Depends(get_db),
 ):
     query = db.query(TelemetryRecord).order_by(TelemetryRecord.created_at.asc())
     if device_id:
         query = query.filter(TelemetryRecord.device_id == device_id)
-    
+    if clean_only:
+        query = query.filter(TelemetryRecord.is_clean_for_training.is_(True))
+    if session_id is not None:
+        query = query.filter(TelemetryRecord.session_id == session_id)
+
     records = query.all()
 
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow([
-        "id", "device_id", "moisture", "temperature",
-        "ec", "ph", "nitrogen", "phosphorus", "potassium", "created_at"
+        "id", "device_id", "session_id", "moisture", "temperature",
+        "ec", "ph", "nitrogen", "phosphorus", "potassium",
+        "data_quality", "is_clean_for_training", "created_at",
     ])
 
     for r in records:
         writer.writerow([
-            r.id, r.device_id, r.moisture, r.temperature,
-            r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium, r.created_at
+            r.id, r.device_id, r.session_id, r.moisture, r.temperature,
+            r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
+            r.data_quality, r.is_clean_for_training, r.created_at,
         ])
 
     output.seek(0)
@@ -122,5 +179,5 @@ def export_telemetry_csv(
     return StreamingResponse(
         iter([output.getvalue()]),
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )

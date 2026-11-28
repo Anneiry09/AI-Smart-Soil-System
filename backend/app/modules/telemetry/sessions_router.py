@@ -1,0 +1,86 @@
+from datetime import datetime, timezone
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import desc
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.modules.farms.models import Device
+from app.modules.telemetry.schemas import SessionResponse, SessionStartRequest
+from app.modules.telemetry.session_models import MeasurementSession
+
+router = APIRouter(prefix="/sessions", tags=["Measurement Sessions"])
+
+
+@router.post(
+    "/start",
+    response_model=SessionResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Bắt đầu phiên đo thử nghiệm / gán nhãn dữ liệu mới",
+)
+def start_measurement_session(payload: SessionStartRequest, db: Session = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+
+    # Tự động đăng ký device nếu chưa có trong DB
+    device = db.query(Device).filter(Device.device_id == payload.device_id).first()
+    if not device:
+        device = Device(device_id=payload.device_id, name=payload.device_id, calibration_config={})
+        db.add(device)
+        db.flush()
+
+    # Tự động đóng phiên đang mở trước đó của thiết bị (đảm bảo tối đa 1 phiên active)
+    active_sessions = (
+        db.query(MeasurementSession)
+        .filter(MeasurementSession.device_id == payload.device_id, MeasurementSession.is_active.is_(True))
+        .all()
+    )
+    for old in active_sessions:
+        old.is_active = False
+        old.ended_at = now
+    db.flush()
+
+    new_session = MeasurementSession(
+        device_id=payload.device_id,
+        session_name=payload.session_name,
+        environment_type=payload.environment_type,
+        expected_health_label=payload.expected_health_label,
+        is_active=True,
+        started_at=now,
+        notes=payload.notes,
+    )
+    db.add(new_session)
+    db.commit()
+    db.refresh(new_session)
+    return new_session
+
+
+@router.post(
+    "/{session_id}/stop",
+    response_model=SessionResponse,
+    summary="Kết thúc một phiên đo đang mở",
+)
+def stop_measurement_session(session_id: int, db: Session = Depends(get_db)):
+    session_obj = db.query(MeasurementSession).filter(MeasurementSession.id == session_id).first()
+    if not session_obj:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phiên đo")
+    if session_obj.is_active:
+        session_obj.is_active = False
+        session_obj.ended_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(session_obj)
+    return session_obj
+
+
+@router.get(
+    "/",
+    response_model=List[SessionResponse],
+    summary="Liệt kê danh sách các phiên đo",
+)
+def list_measurement_sessions(
+    device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
+    db: Session = Depends(get_db),
+):
+    query = db.query(MeasurementSession)
+    if device_id:
+        query = query.filter(MeasurementSession.device_id == device_id)
+    return query.order_by(desc(MeasurementSession.started_at)).limit(100).all()
