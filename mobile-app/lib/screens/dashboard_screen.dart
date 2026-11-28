@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../models/ai_recommendation.dart';
+import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
 import '../services/api_service.dart';
+import '../widgets/ai_diagnosis_card.dart';
+import '../widgets/session_control_card.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -14,6 +18,9 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   SoilData? _latestData;
   List<SoilData> _history = [];
+  AiRecommendation? _aiRecommendation;
+  MeasurementSession? _activeSession;
+  bool _isSessionBusy = false;
   bool _isLoading = true;
   String? _errorMessage;
   Timer? _autoRefreshTimer;
@@ -65,10 +72,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       final latest = await ApiService.fetchLatestTelemetry();
       final history = await ApiService.fetchTelemetryHistory(limit: 10);
+      final aiRec = await ApiService.fetchAiRecommendation();
+      MeasurementSession? activeSess;
+      try {
+        final sessions = await ApiService.fetchSessions();
+        activeSess = sessions.where((s) => s.isActive).firstOrNull;
+      } catch (_) {}
+
       if (mounted) {
         setState(() {
           _latestData = latest;
           _history = history;
+          _aiRecommendation = aiRec;
+          _activeSession = activeSess;
           _isLoading = false;
           _errorMessage = null;
         });
@@ -254,6 +270,41 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
                       // Nhóm chỉ số dinh dưỡng NPK
                       _buildNpkSection(_latestData!),
+                      const SizedBox(height: 16),
+
+                      // Chẩn đoán AI & Gợi ý chăm sóc
+                      if (_aiRecommendation != null) ...[
+                        AiDiagnosisCard(recommendation: _aiRecommendation!),
+                        const SizedBox(height: 16),
+                      ],
+
+                      // Quản lý Phiên Đo Thực Tế
+                      SessionControlCard(
+                        activeSession: _activeSession,
+                        isBusy: _isSessionBusy,
+                        onStart: (name, envType) async {
+                          setState(() => _isSessionBusy = true);
+                          try {
+                            final s = await ApiService.startSession(
+                              deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+                              sessionName: name,
+                              environmentType: envType,
+                            );
+                            if (mounted) setState(() => _activeSession = s);
+                          } finally {
+                            if (mounted) setState(() => _isSessionBusy = false);
+                          }
+                        },
+                        onStop: (sid) async {
+                          setState(() => _isSessionBusy = true);
+                          try {
+                            await ApiService.stopSession(sid);
+                            if (mounted) setState(() => _activeSession = null);
+                          } finally {
+                            if (mounted) setState(() => _isSessionBusy = false);
+                          }
+                        },
+                      ),
                       const SizedBox(height: 16),
 
                       // Danh sách lịch sử đo đạc gần đây
