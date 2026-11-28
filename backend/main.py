@@ -8,7 +8,10 @@ from app.core.database import engine, Base
 from app.modules.telemetry.router import router as telemetry_router
 from app.modules.recommendations.router import router as recommendations_router
 from app.modules.soil_ai.router import router as soil_ai_router
+import app.modules.farms.models  # noqa: F401
 import app.modules.telemetry.models  # noqa: F401
+import app.modules.telemetry.session_models  # noqa: F401
+import app.modules.soil_ai.models  # noqa: F401
 
 TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "app", "templates", "index.html")
 
