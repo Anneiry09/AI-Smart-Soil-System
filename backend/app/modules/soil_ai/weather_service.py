@@ -1,38 +1,38 @@
-import time
 import json
 import logging
-from datetime import datetime
-from typing import Dict, Any, Optional
-import urllib.request
+import time
 import urllib.error
+import urllib.request
+from datetime import datetime
+from typing import Any, Dict, Tuple
 
 logger = logging.getLogger(__name__)
 
-# Tọa độ mặc định: TP. Hồ Chí Minh
 DEFAULT_LATITUDE = 10.8231
 DEFAULT_LONGITUDE = 106.6297
-CACHE_TTL_SECONDS = 900  # 15 phút (900 giây)
-REQUEST_TIMEOUT_SECONDS = 3.0  # Timeout 3 giây
+CACHE_TTL_SECONDS = 900  # 15 phút
+REQUEST_TIMEOUT_SECONDS = 3.0
 
-_cached_weather: Optional[Dict[str, Any]] = None
-_cache_timestamp: float = 0.0
+_weather_cache: Dict[Tuple[float, float], Tuple[float, Dict[str, Any]]] = {}
 
-def get_hcm_weather(force_refresh: bool = False) -> Dict[str, Any]:
-    """
-    Lấy dữ liệu thời tiết thực tế tại TP.HCM từ Open-Meteo API (không cần API Key).
-    - Cache trên RAM 15 phút để tăng tốc phản hồi và tránh giới hạn gọi API.
-    - Timeout tối đa 3 giây.
-    - Tự động fallback nếu mất mạng, trả cờ rõ ràng 'source': 'open-meteo-live' hoặc 'fallback'.
-    """
-    global _cached_weather, _cache_timestamp
 
+def get_weather_by_coords(
+    lat: float = DEFAULT_LATITUDE,
+    lon: float = DEFAULT_LONGITUDE,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    """Lấy dữ liệu thời tiết thực tế từ Open-Meteo theo tọa độ GPS (có cache 15 phút & fallback)."""
+    key = (round(float(lat), 3), round(float(lon), 3))
     now = time.time()
-    if not force_refresh and _cached_weather is not None and (now - _cache_timestamp < CACHE_TTL_SECONDS):
-        return _cached_weather
+
+    if not force_refresh and key in _weather_cache:
+        cached_ts, cached_data = _weather_cache[key]
+        if now - cached_ts < CACHE_TTL_SECONDS:
+            return cached_data
 
     url = (
         f"https://api.open-meteo.com/v1/forecast?"
-        f"latitude={DEFAULT_LATITUDE}&longitude={DEFAULT_LONGITUDE}&"
+        f"latitude={key[0]}&longitude={key[1]}&"
         f"current=temperature_2m,relative_humidity_2m,precipitation&"
         f"daily=precipitation_sum&timezone=Asia%2FBangkok"
     )
@@ -40,7 +40,7 @@ def get_hcm_weather(force_refresh: bool = False) -> Dict[str, Any]:
     try:
         req = urllib.request.Request(
             url,
-            headers={"User-Agent": "SmartSoilAI/1.0 (Agriculture Research System)"}
+            headers={"User-Agent": "SmartSoilAI/1.0 (Agriculture Research System)"},
         )
         with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             if response.status == 200:
@@ -52,7 +52,6 @@ def get_hcm_weather(force_refresh: bool = False) -> Dict[str, Any]:
                 humidity = float(current.get("relative_humidity_2m", 75.0))
                 precip = float(current.get("precipitation", 0.0))
 
-                # Tính toán lượng mưa mùa vụ ước lượng (mm) phục vụ Model B
                 daily_sums = daily.get("precipitation_sum", [])
                 if daily_sums:
                     week_sum = sum(daily_sums[:7])
@@ -66,28 +65,27 @@ def get_hcm_weather(force_refresh: bool = False) -> Dict[str, Any]:
                     "rainfall": rainfall_mm,
                     "precipitation_now": precip,
                     "source": "open-meteo-live",
-                    "location": "TP. Hồ Chí Minh",
+                    "location": f"GPS ({key[0]}, {key[1]})",
                     "fetched_at": datetime.now().isoformat(),
-                    "cache_ttl_remaining": CACHE_TTL_SECONDS
+                    "cache_ttl_remaining": CACHE_TTL_SECONDS,
                 }
-
-                _cached_weather = weather_data
-                _cache_timestamp = now
-                logger.info("Đã cập nhật thời tiết thật từ Open-Meteo: %s°C, ẩm %s%%, mưa %s mm", temp, humidity, rainfall_mm)
+                _weather_cache[key] = (now, weather_data)
                 return weather_data
-
     except Exception as e:
-        logger.warning("Không thể lấy thời tiết từ Open-Meteo (%s), chuyển sang fallback an toàn.", e)
+        logger.warning("Không thể lấy thời tiết Open-Meteo (%s), chuyển sang fallback.", e)
 
-    # Fallback nếu mạng ngắt hoặc timeout
-    fallback_data = {
+    return {
         "temperature": 29.5,
         "humidity": 75.0,
         "rainfall": 150.0,
         "precipitation_now": 0.0,
         "source": "fallback",
-        "location": "TP. Hồ Chí Minh (Dữ liệu đặc trưng mùa vụ)",
+        "location": f"GPS ({key[0]}, {key[1]}) - Dữ liệu mùa vụ",
         "fetched_at": datetime.now().isoformat(),
-        "cache_ttl_remaining": 0
+        "cache_ttl_remaining": 0,
     }
-    return fallback_data
+
+
+def get_hcm_weather(force_refresh: bool = False) -> Dict[str, Any]:
+    """Alias giữ tương thích ngược cho tọa độ mặc định TP.HCM."""
+    return get_weather_by_coords(DEFAULT_LATITUDE, DEFAULT_LONGITUDE, force_refresh=force_refresh)

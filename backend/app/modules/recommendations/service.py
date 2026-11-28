@@ -1,0 +1,167 @@
+import logging
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+import numpy as np
+from sqlalchemy import desc
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.modules.farms.models import Device, Farm, Zone
+from app.modules.soil_ai.evaluator import SoilAIEvaluator
+from app.modules.soil_ai.models import AIEvaluation
+from app.modules.soil_ai.weather_service import DEFAULT_LATITUDE, DEFAULT_LONGITUDE, get_weather_by_coords
+from app.modules.telemetry.models import TelemetryRecord
+
+logger = logging.getLogger("recommendations.service")
+
+
+def resolve_farm_coords(db: Session, device_id: str) -> Tuple[float, float]:
+    """Lấy tọa độ GPS của vườn gắn với thiết bị (nếu có), ngược lại dùng mặc định."""
+    device = db.query(Device).filter(Device.device_id == device_id).first()
+    if device and device.zone_id is not None:
+        zone = db.query(Zone).filter(Zone.id == device.zone_id).first()
+        if zone:
+            farm = db.query(Farm).filter(Farm.id == zone.farm_id).first()
+            if farm and farm.latitude is not None and farm.longitude is not None:
+                return float(farm.latitude), float(farm.longitude)
+    return DEFAULT_LATITUDE, DEFAULT_LONGITUDE
+
+
+def _extract_metric_values(record: TelemetryRecord) -> Dict[str, float]:
+    """Ưu tiên đọc giá trị đã hiệu chuẩn (nếu có), fallback về raw."""
+    cal = record.calibrated_data or {}
+    return {
+        "moisture": float(cal.get("moisture", record.moisture)),
+        "temperature": float(cal.get("temperature", record.temperature)),
+        "ec": float(cal.get("ec", record.ec)),
+        "ph": float(cal.get("ph", record.ph)),
+        "nitrogen": float(cal.get("nitrogen") if cal.get("nitrogen") is not None else (record.nitrogen or 0.0)),
+        "phosphorus": float(cal.get("phosphorus") if cal.get("phosphorus") is not None else (record.phosphorus or 0.0)),
+        "potassium": float(cal.get("potassium") if cal.get("potassium") is not None else (record.potassium or 0.0)),
+    }
+
+
+def compute_ai_evaluation_for_device(db: Session, device_id: str) -> Optional[Dict[str, Any]]:
+    """Tính toán trung vị 3-5 mẫu hợp lệ gần nhất và chạy SoilAIEvaluator (chế độ chỉ đọc)."""
+    recent_records = (
+        db.query(TelemetryRecord)
+        .filter(TelemetryRecord.device_id == device_id)
+        .order_by(desc(TelemetryRecord.created_at))
+        .limit(10)
+        .all()
+    )
+    if not recent_records:
+        return None
+
+    lat, lon = resolve_farm_coords(db, device_id)
+    weather = get_weather_by_coords(lat, lon)
+
+    valid_records: List[TelemetryRecord] = []
+    for r in recent_records:
+        vals = _extract_metric_values(r)
+        err = SoilAIEvaluator.check_hardware_error(
+            moisture=vals["moisture"],
+            temperature=vals["temperature"],
+            ec=vals["ec"],
+            ph=vals["ph"],
+            n=vals["nitrogen"],
+            p=vals["phosphorus"],
+            k=vals["potassium"],
+        )
+        if err is None and r.data_quality == "VALID":
+            valid_records.append(r)
+            if len(valid_records) >= 5:
+                break
+
+    if not valid_records:
+        return None
+
+    extracted = [_extract_metric_values(r) for r in valid_records]
+    m_med = float(np.median([v["moisture"] for v in extracted]))
+    t_med = float(np.median([v["temperature"] for v in extracted]))
+    ec_med = float(np.median([v["ec"] for v in extracted]))
+    ph_med = float(np.median([v["ph"] for v in extracted]))
+    n_med = float(np.median([v["nitrogen"] for v in extracted]))
+    p_med = float(np.median([v["phosphorus"] for v in extracted]))
+    k_med = float(np.median([v["potassium"] for v in extracted]))
+
+    sample_count = len(valid_records)
+    analysis_meta = {
+        "device_id": device_id,
+        "sample_count": sample_count,
+        "analyzed_at": datetime.now(timezone.utc).isoformat(),
+        "aggregation": f"median_of_{sample_count}_valid_samples",
+        "weather_source": weather.get("source", "open-meteo-live"),
+    }
+
+    evaluator = SoilAIEvaluator.get_instance()
+    ai_result = evaluator.evaluate(
+        moisture=m_med,
+        temperature=t_med,
+        ec=ec_med,
+        ph=ph_med,
+        n=n_med,
+        p=p_med,
+        k=k_med,
+        humidity=weather.get("humidity"),
+        rainfall=weather.get("rainfall"),
+        analysis_meta=analysis_meta,
+    )
+
+    return {
+        "telemetry_id": valid_records[0].id,
+        "sample_count": sample_count,
+        "weather": weather,
+        "telemetry": {
+            "moisture": round(m_med, 1),
+            "temperature": round(t_med, 1),
+            "ec": round(ec_med, 1),
+            "ph": round(ph_med, 2),
+            "nitrogen": round(n_med, 1),
+            "phosphorus": round(p_med, 1),
+            "potassium": round(k_med, 1),
+        },
+        "ai_evaluation": ai_result,
+    }
+
+
+def run_and_persist_ai_evaluation(telemetry_id: int, device_id: str, db_bind: Any) -> None:
+    """
+    Background task chạy sau khi POST /telemetry/ ghi nhận bản ghi VALID.
+    Tính và lưu snapshot vào bảng ai_evaluations.
+    """
+    SessionFactory = sessionmaker(autocommit=False, autoflush=False, bind=db_bind)
+    with SessionFactory() as db:
+        try:
+            computed = compute_ai_evaluation_for_device(db, device_id)
+            if not computed:
+                return
+
+            ai_res = computed["ai_evaluation"]
+            if ai_res.get("is_hardware_error"):
+                return
+
+            soil_health = ai_res.get("soil_health") or {}
+            soil_profile = ai_res.get("soil_profile") or {}
+            anomaly = ai_res.get("anomaly_detection") or {}
+
+            eval_row = AIEvaluation(
+                telemetry_id=telemetry_id,
+                device_id=device_id,
+                model_a_version=soil_health.get("model_version"),
+                model_b_version="rf-crop-v1.0",
+                health_code=str(soil_health.get("code", "UNKNOWN")),
+                health_score=soil_health.get("health_score"),
+                soil_profile_code=soil_profile.get("profile_code"),
+                risk_level=ai_res.get("risk_level"),
+                is_anomaly=bool(anomaly.get("is_anomaly", False)),
+                weather_snapshot=computed["weather"],
+                shap_explanation=ai_res.get("explanations"),
+                recommended_crops=ai_res.get("top_crops"),
+                action_plan=ai_res.get("action_plan"),
+                payload_snapshot=computed,
+            )
+            db.add(eval_row)
+            db.commit()
+        except Exception as exc:
+            logger.warning("Background AI evaluation failed for telemetry %s: %s", telemetry_id, exc)
+            db.rollback()

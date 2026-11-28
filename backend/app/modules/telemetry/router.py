@@ -2,7 +2,7 @@ import csv
 import io
 from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import verify_device_api_key
 from app.modules.farms.models import Device
+from app.modules.recommendations.service import run_and_persist_ai_evaluation
 from app.modules.telemetry.models import TelemetryRecord
 from app.modules.telemetry.quality import apply_calibration, classify_telemetry_quality
 from app.modules.telemetry.schemas import (
@@ -31,6 +32,7 @@ router = APIRouter(prefix="/telemetry", tags=["Telemetry Ingestion"])
 )
 def ingest_telemetry(
     payload: TelemetryCreate,
+    background_tasks: BackgroundTasks,
     x_device_key: Optional[str] = Header(None, alias="X-Device-Key"),
     db: Session = Depends(get_db),
 ):
@@ -104,6 +106,9 @@ def ingest_telemetry(
     db.add(new_record)
     db.commit()
     db.refresh(new_record)
+
+    if new_record.data_quality == "VALID":
+        background_tasks.add_task(run_and_persist_ai_evaluation, new_record.id, new_record.device_id, db.get_bind())
 
     return IngestionSuccessResponse(
         status="success",
