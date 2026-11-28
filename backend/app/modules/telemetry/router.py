@@ -2,12 +2,14 @@ import csv
 import io
 from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
+from app.core.security import verify_device_api_key
 from app.modules.farms.models import Device
 from app.modules.telemetry.models import TelemetryRecord
 from app.modules.telemetry.quality import apply_calibration, classify_telemetry_quality
@@ -27,13 +29,22 @@ router = APIRouter(prefix="/telemetry", tags=["Telemetry Ingestion"])
     status_code=status.HTTP_201_CREATED,
     summary="Tiếp nhận dữ liệu đo đạc thời gian thực từ ESP32",
 )
-def ingest_telemetry(payload: TelemetryCreate, db: Session = Depends(get_db)):
+def ingest_telemetry(
+    payload: TelemetryCreate,
+    x_device_key: Optional[str] = Header(None, alias="X-Device-Key"),
+    db: Session = Depends(get_db),
+):
     """Endpoint nhận dữ liệu JSON 7-in-1 từ ESP32, gắn cờ chất lượng, áp dụng hiệu chuẩn và ghi DB."""
     now = datetime.now(timezone.utc)
 
-    # Auto-provision device nếu chưa có (tương thích ngược ESP32 đang chạy thực địa)
+    # Auto-provision device nếu chưa có (chỉ khi không bật ENFORCE_DEVICE_KEY)
     device = db.query(Device).filter(Device.device_id == payload.device_id).first()
-    if not device:
+    if settings.ENFORCE_DEVICE_KEY:
+        if not x_device_key:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Thiếu header X-Device-Key")
+        if not device or not device.is_active or not verify_device_api_key(device.api_key_hash, x_device_key):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="X-Device-Key không hợp lệ")
+    elif not device:
         device = Device(device_id=payload.device_id, name=payload.device_id, calibration_config={})
         db.add(device)
         db.flush()
