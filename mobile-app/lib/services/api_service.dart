@@ -4,10 +4,11 @@ import '../models/soil_data.dart';
 
 class ApiService {
   static const List<String> candidateUrls = [
-    'http://221.121.4.208/api/v1/telemetry',       // VPS chính
-    'http://192.168.1.33:8000/api/v1/telemetry',  // Máy chủ nội bộ Wi-Fi
-    'http://10.0.2.2:8000/api/v1/telemetry',      // Android Emulator
-    'http://localhost:8000/api/v1/telemetry',     // Windows/Web
+    'http://smartsoil.duckdns.org/api/v1/telemetry', // Domain VPS DuckDNS
+    'http://221.121.4.208/api/v1/telemetry',         // IP VPS chính
+    'http://192.168.1.33:8000/api/v1/telemetry',     // Máy chủ nội bộ Wi-Fi
+    'http://10.0.2.2:8000/api/v1/telemetry',         // Android Emulator
+    'http://localhost:8000/api/v1/telemetry',        // Windows/Web
   ];
 
   static String activeUrl = candidateUrls.first;
@@ -19,8 +20,11 @@ class ApiService {
       try {
         final response = await http.get(uri).timeout(const Duration(seconds: 4));
         if (response.statusCode == 200) {
-          activeUrl = base;
           final Map<String, dynamic> data = json.decode(utf8.decode(response.bodyBytes));
+          if (data['status'] == 'NO_DATA') {
+            continue;
+          }
+          activeUrl = base;
           return SoilData.fromJson(data);
         }
       } catch (_) {
@@ -74,7 +78,7 @@ class ApiService {
         ec: 669.0 - i * 5,
         ph: 6.5,
         nitrogen: 99.0 - i,
-        phosphorus: 33.0,
+        phosphorus: 33.0 - i,
         potassium: 81.0 - i,
         createdAt: now.subtract(Duration(minutes: i * 5)),
       ),

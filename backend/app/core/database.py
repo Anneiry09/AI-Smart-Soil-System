@@ -1,11 +1,26 @@
+import os
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.engine.url import make_url
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from app.core.config import settings
+
+
+def _ensure_sqlite_parent_dir(db_url: str) -> None:
+    if "sqlite" in db_url:
+        try:
+            url_obj = make_url(db_url)
+            if url_obj.database and url_obj.database != ":memory:":
+                db_dir = os.path.dirname(os.path.abspath(url_obj.database))
+                if db_dir:
+                    os.makedirs(db_dir, exist_ok=True)
+        except Exception:
+            pass
 
 
 def _create_db_engine(db_url: str):
     is_sqlite = db_url.startswith("sqlite")
     if is_sqlite:
+        _ensure_sqlite_parent_dir(db_url)
         eng = create_engine(
             db_url,
             connect_args={"check_same_thread": False},
@@ -49,13 +64,20 @@ def _init_primary_or_fallback():
             print("[Storage Fallback] Chuyển sang lưu trữ phụ SQLite cục bộ.")
 
     fallback_eng = _create_db_engine(settings.OFFLINE_SQLITE_URL)
-    mode_label = "SQLite (Offline/Local Fallback)" if primary_url else "SQLite (Local Storage - Chưa cấu hình MySQL/SQL Server)"
+    mode_label = (
+        "SQLite (Offline/Local Fallback)"
+        if primary_url
+        else "SQLite (Local Storage - Chưa cấu hình MySQL/SQL Server)"
+    )
     return fallback_eng, mode_label, True
 
 
 engine, active_storage_backend, is_using_sqlite_fallback = _init_primary_or_fallback()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
+
+
+class Base(DeclarativeBase):
+    pass
 
 
 def get_db():

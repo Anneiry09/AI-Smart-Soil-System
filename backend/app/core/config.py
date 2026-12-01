@@ -1,5 +1,8 @@
 import os
 
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_DB_PATH = os.path.join(BASE_DIR, "soil_system.db").replace("\\", "/")
+
 
 class Settings:
     PROJECT_NAME: str = "AI Smart Soil System"
@@ -13,7 +16,7 @@ class Settings:
     PRIMARY_DB_URL: str = os.getenv("PRIMARY_DB_URL") or os.getenv("DATABASE_URL", "")
 
     # Kho lưu trữ phụ (Secondary / Offline Storage) khi mất mạng hoặc mất kết nối DB chính
-    OFFLINE_SQLITE_URL: str = os.getenv("OFFLINE_SQLITE_URL", "sqlite:///./soil_system.db")
+    OFFLINE_SQLITE_URL: str = os.getenv("OFFLINE_SQLITE_URL", f"sqlite:///{DEFAULT_DB_PATH}")
 
     @property
     def DATABASE_URL(self) -> str:
