@@ -104,3 +104,56 @@ def test_map_checkin_and_geojson_api_handles_1_2_and_4_points(client):
     geom_types = {f["geometry"]["type"] for f in g4["geojson"]["features"]}
     assert "Polygon" in geom_types
     assert "Point" in geom_types
+
+
+def test_checkin_is_one_shot_and_points_can_be_removed(client):
+    # Chốt 1 điểm chấm tay (mặc định one_shot=True)
+    chk = client.post("/api/v1/map/checkin", json={
+        "device_id": "ESP32_ONESHOT",
+        "latitude": 10.8235,
+        "longitude": 106.6299,
+        "location_label": "Chấm nhầm",
+        "location_source": "manual_pin",
+    })
+    assert chk.status_code == 200
+
+    # Bản ghi 1 nhận tọa độ vừa chốt
+    r1 = client.post("/api/v1/telemetry/", json={
+        "device_id": "ESP32_ONESHOT",
+        "moisture": 50.0, "temperature": 28.0, "ec": 600.0, "ph": 6.5,
+        "nitrogen": 40.0, "phosphorus": 20.0, "potassium": 60.0, "sample_count": 10,
+    })
+    assert r1.status_code == 201
+    id1 = r1.json()["record_id"]
+
+    # Bản ghi 2 KHÔNG được tự động dính tọa độ cũ nữa
+    r2 = client.post("/api/v1/telemetry/", json={
+        "device_id": "ESP32_ONESHOT",
+        "moisture": 51.0, "temperature": 28.0, "ec": 610.0, "ph": 6.5,
+        "nitrogen": 40.0, "phosphorus": 20.0, "potassium": 60.0, "sample_count": 10,
+    })
+    assert r2.status_code == 201
+
+    hist = client.get("/api/v1/telemetry/history?device_id=ESP32_ONESHOT&limit=5").json()
+    by_id = {x["id"]: x for x in hist}
+    assert by_id[id1]["latitude"] == 10.8235
+    assert by_id[r2.json()["record_id"]]["latitude"] is None
+
+    # Gỡ riêng 1 điểm khỏi bản đồ (vẫn giữ số đo cảm biến)
+    del_one = client.delete(f"/api/v1/map/points/{id1}")
+    assert del_one.status_code == 200
+    assert del_one.json()["cleared_count"] == 1
+
+    g_after = client.get("/api/v1/map/geojson?device_id=ESP32_ONESHOT").json()
+    assert g_after["point_count"] == 0
+
+    # Gỡ hàng loạt các điểm manual_pin
+    client.post("/api/v1/telemetry/", json={
+        "device_id": "ESP32_ONESHOT",
+        "moisture": 52.0, "temperature": 28.0, "ec": 620.0, "ph": 6.5,
+        "latitude": 10.8240, "longitude": 106.6300, "location_source": "manual_pin", "sample_count": 10,
+    })
+    del_bulk = client.delete("/api/v1/map/points?device_id=ESP32_ONESHOT&source=manual_pin")
+    assert del_bulk.status_code == 200
+    assert del_bulk.json()["cleared_count"] == 1
+    assert client.get("/api/v1/map/geojson?device_id=ESP32_ONESHOT").json()["point_count"] == 0

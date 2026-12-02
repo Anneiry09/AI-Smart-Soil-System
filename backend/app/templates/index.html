@@ -2044,10 +2044,13 @@
       <div class="geo-controls-row">
         <input type="text" id="geo-label-input" class="geo-input" placeholder="Tên góc/điểm (vd: Góc Tây Bắc)" />
         <button type="button" class="btn-action btn-api-primary" onclick="checkinWithBrowserGPS()">
-          <i class="fa-solid fa-location-dot"></i> Lấy GPS & Chốt điểm này
+          <i class="fa-solid fa-location-dot"></i> Lấy GPS & Chốt 1 điểm
         </button>
         <button type="button" class="btn-action btn-secondary" id="btn-manual-pin" onclick="toggleManualPinMode()">
           <i class="fa-solid fa-thumbtack"></i> Chấm tay trên bản đồ: TẮT
+        </button>
+        <button type="button" class="btn-action btn-secondary" onclick="clearManualPins()" style="border-color: rgba(239,68,68,0.4); color: #f87171;">
+          <i class="fa-solid fa-trash-can"></i> Gỡ các điểm chấm tay
         </button>
         <span id="geo-checkin-status" style="font-size: 0.78rem; color: #94a3b8;"></span>
       </div>
@@ -2931,30 +2934,66 @@
             location_accuracy_m: accuracy,
             location_label: label,
             location_source: source,
-            attach_to_latest: true
+            attach_to_latest: true,
+            one_shot: true
           })
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        if (statusEl) statusEl.innerHTML = `<span style="color:#34d399;">Đã chốt (${data.latitude.toFixed(6)}, ${data.longitude.toFixed(6)}) lúc ${formatTime(parseDateUTC(data.located_at))}</span>`;
+        const note = data.attached_record_id ? `đã gắn vào bản ghi #${data.attached_record_id}` : 'sẽ gắn vào bản ghi kế tiếp (1 lần duy nhất)';
+        if (statusEl) statusEl.innerHTML = `<span style="color:#34d399;">Đã chốt (${data.latitude.toFixed(6)}, ${data.longitude.toFixed(6)}) — ${note}</span>`;
         if (labelInput) labelInput.value = '';
+        if (manualPinMode) toggleManualPinMode();
         await Promise.all([fetchLatest(), fetchHistoryAndRender(), refreshSoilMap()]);
       } catch (err) {
         if (statusEl) statusEl.innerHTML = `<span style="color:#f87171;">Lỗi chốt vị trí: ${err.message}</span>`;
       }
     }
 
+    async function removeSingleMapPoint(recordId) {
+      const statusEl = document.getElementById('geo-checkin-status');
+      try {
+        const res = await fetch(`/api/v1/map/points/${recordId}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        if (statusEl) statusEl.innerHTML = `<span style="color:#34d399;">Đã gỡ điểm #${recordId} (${data.cleared_count} bản ghi) khỏi bản đồ</span>`;
+        mapInitializedBounds = false;
+        await Promise.all([fetchLatest(), fetchHistoryAndRender(), refreshSoilMap()]);
+      } catch (err) {
+        if (statusEl) statusEl.innerHTML = `<span style="color:#f87171;">Lỗi gỡ điểm: ${err.message}</span>`;
+      }
+    }
+
+    async function clearManualPins() {
+      const statusEl = document.getElementById('geo-checkin-status');
+      if (!confirm('Gỡ toàn bộ các điểm đã chấm tay (manual_pin) khỏi bản đồ? (Số đo cảm biến vẫn được giữ nguyên)')) return;
+      try {
+        const res = await fetch('/api/v1/map/points?device_id=ESP32_SOIL_01&source=manual_pin', { method: 'DELETE' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        if (statusEl) statusEl.innerHTML = `<span style="color:#34d399;">Đã gỡ toàn bộ điểm chấm tay (${data.cleared_count} bản ghi)</span>`;
+        mapInitializedBounds = false;
+        await Promise.all([fetchLatest(), fetchHistoryAndRender(), refreshSoilMap()]);
+      } catch (err) {
+        if (statusEl) statusEl.innerHTML = `<span style="color:#f87171;">Lỗi gỡ điểm chấm tay: ${err.message}</span>`;
+      }
+    }
+
     function checkinWithBrowserGPS() {
       const statusEl = document.getElementById('geo-checkin-status');
+      if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+        if (statusEl) statusEl.innerHTML = `<span style="color:#fbbf24;">Trình duyệt chỉ cho phép GPS trên HTTPS (<code>https://smartsoil.duckdns.org</code>). Hãy bật HTTPS trên VPS để lấy GPS trực tiếp!</span>`;
+        return;
+      }
       if (!navigator.geolocation) {
-        if (statusEl) statusEl.innerText = 'Trình duyệt không hỗ trợ GPS. Hãy dùng chế độ Chấm tay!';
+        if (statusEl) statusEl.innerText = 'Trình duyệt không hỗ trợ GPS.';
         return;
       }
       if (statusEl) statusEl.innerText = 'Đang lấy tọa độ GPS chính xác...';
       navigator.geolocation.getCurrentPosition(
         (pos) => submitLocationCheckin(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, 'web_gps'),
         (err) => {
-          if (statusEl) statusEl.innerHTML = `<span style="color:#fbbf24;">Không lấy được GPS (${err.message}). Bạn có thể bật Chấm tay trên bản đồ!</span>`;
+          if (statusEl) statusEl.innerHTML = `<span style="color:#fbbf24;">Không lấy được GPS (${err.message}).</span>`;
         },
         { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
       );
@@ -3021,6 +3060,11 @@
                 Ẩm: <b>${p.moisture}%</b> | Nhiệt: <b>${p.temperature}°C</b><br/>
                 pH: <b>${p.ph}</b> | EC: <b>${Math.round(p.ec)} µS/cm</b><br/>
                 NPK: <b>${Math.round(p.nitrogen || 0)} - ${Math.round(p.phosphorus || 0)} - ${Math.round(p.potassium || 0)}</b>
+                <div style="margin-top:8px;">
+                  <button type="button" onclick="removeSingleMapPoint(${p.id})" style="background:#ef4444;color:#fff;border:none;border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;width:100%;">
+                    Gỡ điểm này khỏi bản đồ
+                  </button>
+                </div>
               </div>
             `);
           }

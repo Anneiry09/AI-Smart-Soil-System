@@ -15,6 +15,10 @@ class MapCheckinRequest(BaseModel):
         default=False,
         description="Nếu True, gắn ngay tọa độ vào bản ghi telemetry mới nhất chưa có tọa độ",
     )
+    one_shot: bool = Field(
+        default=True,
+        description="Nếu True, chỉ gắn cho đúng 1 bản ghi rồi tự hủy để tránh dính vĩnh viễn vào các bản ghi sau",
+    )
 
 
 class MapCheckinResponse(BaseModel):
