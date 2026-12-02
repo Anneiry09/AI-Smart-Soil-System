@@ -17,6 +17,10 @@
   <!-- Chart.js -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
+  <!-- Leaflet.js (Open-Source Map) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
   <style>
     :root {
       --bg-base: #070d18;
@@ -1511,6 +1515,88 @@
         justify-content: center;
       }
     }
+
+    /* GEO MAP & LOCATION PANEL */
+    .geo-map-panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 22px 24px;
+      margin-bottom: 26px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    }
+    .geo-map-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .geo-map-head h3 {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .geo-map-head p {
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+      margin-top: 3px;
+    }
+    .geo-stats-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .geo-stat-chip {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .geo-stat-chip strong {
+      color: #38bdf8;
+    }
+    .geo-controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .geo-input, .geo-select {
+      background: #0b1424;
+      border: 1px solid var(--border-subtle);
+      color: #f8fafc;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 0.82rem;
+      font-family: inherit;
+    }
+    .geo-input { min-width: 190px; }
+    .geo-map-box {
+      width: 100%;
+      height: 420px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border-subtle);
+      z-index: 1;
+    }
+    .geo-pin-active {
+      border-color: #f59e0b !important;
+      color: #fbbf24 !important;
+      background: rgba(245, 158, 11, 0.14) !important;
+    }
   </style>
 </head>
 <body>
@@ -1910,6 +1996,65 @@
       </div>
     </section>
 
+    <!-- 3B. BẢN ĐỒ KHU ĐẤT & ĐỊNH VỊ ĐIỂM ĐO (CONVEX HULL + IDW + LEAFLET) -->
+    <section class="geo-map-panel" id="geo-map-section">
+      <div class="geo-map-head">
+        <div>
+          <h3><i class="fa-solid fa-map-location-dot" style="color: #38bdf8;"></i> Bản Đồ Khu Đất & Lịch Sử Vị Trí Đo (GPS)</h3>
+          <p>Tự động dựng ranh giới khu đất (Convex Hull) từ các góc/điểm cắm thiết bị và hiển thị phân bố chỉ số đất (trung vị 10 mẫu)</p>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <select id="map-metric-select" class="geo-select" onchange="refreshSoilMap()">
+            <option value="moisture">Tô màu theo: Độ ẩm (%)</option>
+            <option value="ph">Tô màu theo: Độ chua pH</option>
+            <option value="ec">Tô màu theo: EC (µS/cm)</option>
+            <option value="temperature">Tô màu theo: Nhiệt độ (°C)</option>
+          </select>
+          <button type="button" class="btn-action btn-secondary" onclick="refreshSoilMap()">
+            <i class="fa-solid fa-rotate"></i> Cập nhật bản đồ
+          </button>
+        </div>
+      </div>
+
+      <!-- Thẻ thông tin vị trí & thời gian đo gần nhất -->
+      <div class="geo-stats-bar">
+        <div class="geo-stat-chip">
+          <i class="fa-solid fa-location-crosshairs" style="color:#10b981;"></i>
+          <span>Vị trí gần nhất:</span>
+          <strong id="geo-latest-coords">Chưa có tọa độ</strong>
+        </div>
+        <div class="geo-stat-chip">
+          <i class="fa-solid fa-clock" style="color:#fbbf24;"></i>
+          <span>Thời gian vị trí:</span>
+          <strong id="geo-latest-time">--:--:--</strong>
+        </div>
+        <div class="geo-stat-chip">
+          <i class="fa-solid fa-layer-group" style="color:#a78bfa;"></i>
+          <span>Số mẫu trung vị:</span>
+          <strong id="geo-sample-count">-- mẫu</strong>
+        </div>
+        <div class="geo-stat-chip">
+          <i class="fa-solid fa-draw-polygon" style="color:#38bdf8;"></i>
+          <span>Khu đất:</span>
+          <strong id="geo-area-info">0 điểm</strong>
+        </div>
+      </div>
+
+      <!-- Thanh chốt tọa độ GPS hoặc chấm tay trên bản đồ -->
+      <div class="geo-controls-row">
+        <input type="text" id="geo-label-input" class="geo-input" placeholder="Tên góc/điểm (vd: Góc Tây Bắc)" />
+        <button type="button" class="btn-action btn-api-primary" onclick="checkinWithBrowserGPS()">
+          <i class="fa-solid fa-location-dot"></i> Lấy GPS & Chốt điểm này
+        </button>
+        <button type="button" class="btn-action btn-secondary" id="btn-manual-pin" onclick="toggleManualPinMode()">
+          <i class="fa-solid fa-thumbtack"></i> Chấm tay trên bản đồ: TẮT
+        </button>
+        <span id="geo-checkin-status" style="font-size: 0.78rem; color: #94a3b8;"></span>
+      </div>
+
+      <div id="soil-leaflet-map" class="geo-map-box"></div>
+    </section>
+
     <!-- 4. BẢNG NHẬT KÝ ĐO ĐẠC GẦN ĐÂY -->
     <section class="history-card">
       <div class="history-card-header">
@@ -1921,7 +2066,9 @@
         <thead>
           <tr>
             <th>Mã Số</th>
-            <th>Thời Gian (Giờ VN)</th>
+            <th>Thời Gian Đo (VN)</th>
+            <th>Vị Trí (Lat, Lon) & Thời Gian Vị Trí</th>
+            <th>Mẫu</th>
             <th>Độ Ẩm (%)</th>
             <th>Nhiệt Độ (°C)</th>
             <th>Độ pH</th>
@@ -1931,7 +2078,7 @@
         </thead>
         <tbody id="logs-tbody">
           <tr>
-            <td colspan="7" style="text-align: center; padding: 24px;">Đang tải dữ liệu từ máy chủ...</td>
+            <td colspan="9" style="text-align: center; padding: 24px;">Đang tải dữ liệu từ máy chủ...</td>
           </tr>
         </tbody>
       </table>
@@ -2491,6 +2638,26 @@
         document.getElementById('val-p').innerText = Math.round(data.phosphorus);
         document.getElementById('val-k').innerText = Math.round(data.potassium);
 
+        // Update location & sample count summary
+        const coordsEl = document.getElementById('geo-latest-coords');
+        const locTimeEl = document.getElementById('geo-latest-time');
+        const sampleEl = document.getElementById('geo-sample-count');
+        if (coordsEl) {
+          if (data.latitude != null && data.longitude != null) {
+            const lbl = data.location_label ? `${data.location_label} • ` : '';
+            const acc = data.location_accuracy_m != null ? ` (±${Math.round(data.location_accuracy_m)}m)` : '';
+            coordsEl.innerText = `${lbl}${Number(data.latitude).toFixed(6)}, ${Number(data.longitude).toFixed(6)}${acc}`;
+          } else {
+            coordsEl.innerText = 'Chưa gắn tọa độ';
+          }
+        }
+        if (locTimeEl) {
+          locTimeEl.innerText = data.located_at ? formatTime(parseDateUTC(data.located_at)) : formatTime(recordDate);
+        }
+        if (sampleEl) {
+          sampleEl.innerText = `${data.sample_count || 1} mẫu`;
+        }
+
         updateMetricStatus(data.moisture, data.temperature, data.ph, data.ec);
         await fetchAIDiagnostic();
       } catch (err) {
@@ -2510,15 +2677,21 @@
         const tbody = document.getElementById('logs-tbody');
         tbody.innerHTML = list.slice(0, 10).map(row => {
           const rowDate = parseDateUTC(row.created_at);
+          const locDate = row.located_at ? parseDateUTC(row.located_at) : null;
+          const locHtml = (row.latitude != null && row.longitude != null)
+            ? `<div style="color:#34d399; font-weight:600;">${row.location_label || 'Điểm đo'}: ${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}</div><div style="font-size:0.72rem; color:#94a3b8;">${locDate ? formatTime(locDate) : '--'}</div>`
+            : `<span style="color:#64748b;">Chưa định vị</span>`;
           return `
             <tr>
               <td style="color: #38bdf8; font-weight: 700;">#${row.id}</td>
               <td>${formatTime(rowDate)}</td>
+              <td>${locHtml}</td>
+              <td><span style="color:#a78bfa; font-weight:600;">${row.sample_count || 1}</span></td>
               <td><strong style="color: #38bdf8;">${row.moisture.toFixed(1)}%</strong></td>
               <td>${row.temperature.toFixed(1)}°C</td>
               <td><span style="color: #10b981; font-weight: 600;">${row.ph.toFixed(1)}</span></td>
               <td>${Math.round(row.ec)}</td>
-              <td>${Math.round(row.nitrogen)} - ${Math.round(row.phosphorus)} - ${Math.round(row.potassium)}</td>
+              <td>${Math.round(row.nitrogen || 0)} - ${Math.round(row.phosphorus || 0)} - ${Math.round(row.potassium || 0)}</td>
             </tr>
           `;
         }).join('');
@@ -2683,11 +2856,190 @@
       }
     }
 
+    // =========================================================================
+    // BẢN ĐỒ KHU ĐẤT (LEAFLET + CONVEX HULL + IDW HEATMAP + GPS CHECK-IN)
+    // =========================================================================
+    let soilMap = null;
+    let mapLayerGroup = null;
+    let manualPinMode = false;
+    let mapInitializedBounds = false;
+
+    function getMetricColor(metric, val) {
+      if (val == null) return '#94a3b8';
+      if (metric === 'moisture') {
+        if (val < 35) return '#ef4444';
+        if (val <= 75) return '#10b981';
+        return '#38bdf8';
+      }
+      if (metric === 'ph') {
+        if (val < 5.5) return '#ef4444';
+        if (val <= 7.2) return '#10b981';
+        return '#a855f7';
+      }
+      if (metric === 'ec') {
+        if (val < 400) return '#f59e0b';
+        if (val <= 1500) return '#10b981';
+        return '#ef4444';
+      }
+      return val > 34 ? '#ef4444' : '#38bdf8';
+    }
+
+    function initSoilMap() {
+      if (soilMap || typeof L === 'undefined') return;
+      const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 20, attribution: '&copy; OpenStreetMap'
+      });
+      const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+        maxZoom: 20, attribution: '&copy; Esri Satellite'
+      });
+      soilMap = L.map('soil-leaflet-map', {
+        center: [10.8231, 106.6297],
+        zoom: 17,
+        layers: [sat]
+      });
+      L.control.layers({ 'Ảnh Vệ Tinh (Esri)': sat, 'Bản Đồ Đường (OSM)': osm }).addTo(soilMap);
+      mapLayerGroup = L.layerGroup().addTo(soilMap);
+
+      soilMap.on('click', async (e) => {
+        if (!manualPinMode) return;
+        await submitLocationCheckin(e.latlng.lat, e.latlng.lng, null, 'manual_pin');
+      });
+    }
+
+    function toggleManualPinMode() {
+      manualPinMode = !manualPinMode;
+      const btn = document.getElementById('btn-manual-pin');
+      if (btn) {
+        btn.classList.toggle('geo-pin-active', manualPinMode);
+        btn.innerHTML = `<i class="fa-solid fa-thumbtack"></i> Chấm tay trên bản đồ: ${manualPinMode ? 'BẬT (Click bản đồ)' : 'TẮT'}`;
+      }
+    }
+
+    async function submitLocationCheckin(lat, lon, accuracy, source) {
+      const statusEl = document.getElementById('geo-checkin-status');
+      const labelInput = document.getElementById('geo-label-input');
+      const label = (labelInput && labelInput.value.trim()) ? labelInput.value.trim() : null;
+      if (statusEl) statusEl.innerText = 'Đang chốt vị trí...';
+      try {
+        const res = await fetch('/api/v1/map/checkin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            device_id: 'ESP32_SOIL_01',
+            latitude: lat,
+            longitude: lon,
+            location_accuracy_m: accuracy,
+            location_label: label,
+            location_source: source,
+            attach_to_latest: true
+          })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        if (statusEl) statusEl.innerHTML = `<span style="color:#34d399;">Đã chốt (${data.latitude.toFixed(6)}, ${data.longitude.toFixed(6)}) lúc ${formatTime(parseDateUTC(data.located_at))}</span>`;
+        if (labelInput) labelInput.value = '';
+        await Promise.all([fetchLatest(), fetchHistoryAndRender(), refreshSoilMap()]);
+      } catch (err) {
+        if (statusEl) statusEl.innerHTML = `<span style="color:#f87171;">Lỗi chốt vị trí: ${err.message}</span>`;
+      }
+    }
+
+    function checkinWithBrowserGPS() {
+      const statusEl = document.getElementById('geo-checkin-status');
+      if (!navigator.geolocation) {
+        if (statusEl) statusEl.innerText = 'Trình duyệt không hỗ trợ GPS. Hãy dùng chế độ Chấm tay!';
+        return;
+      }
+      if (statusEl) statusEl.innerText = 'Đang lấy tọa độ GPS chính xác...';
+      navigator.geolocation.getCurrentPosition(
+        (pos) => submitLocationCheckin(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, 'web_gps'),
+        (err) => {
+          if (statusEl) statusEl.innerHTML = `<span style="color:#fbbf24;">Không lấy được GPS (${err.message}). Bạn có thể bật Chấm tay trên bản đồ!</span>`;
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      );
+    }
+
+    async function refreshSoilMap() {
+      initSoilMap();
+      if (!soilMap || !mapLayerGroup) return;
+      const metric = document.getElementById('map-metric-select')?.value || 'moisture';
+      try {
+        const res = await fetch(`/api/v1/map/geojson?metric=${encodeURIComponent(metric)}`);
+        if (!res.ok) return;
+        const payload = await res.json();
+        mapLayerGroup.clearLayers();
+
+        const areaEl = document.getElementById('geo-area-info');
+        if (areaEl) {
+          if (payload.geometry_mode === 'polygon') {
+            areaEl.innerText = `${payload.point_count} điểm • ~${payload.area_m2} m²`;
+          } else if (payload.geometry_mode === 'line') {
+            areaEl.innerText = `2 điểm • Cách nhau ${payload.distance_m} m`;
+          } else {
+            areaEl.innerText = `${payload.point_count} điểm`;
+          }
+        }
+
+        // Vẽ lưới nội suy IDW bên trong đa giác
+        (payload.idw_grid || []).forEach(cell => {
+          L.circleMarker([cell.lat, cell.lon], {
+            radius: 10,
+            stroke: false,
+            fillColor: getMetricColor(metric, cell.value),
+            fillOpacity: 0.28
+          }).addTo(mapLayerGroup);
+        });
+
+        const bounds = [];
+        (payload.geojson?.features || []).forEach(feat => {
+          const g = feat.geometry;
+          const p = feat.properties || {};
+          if (g.type === 'Polygon') {
+            const latlngs = g.coordinates[0].map(c => [c[1], c[0]]);
+            L.polygon(latlngs, { color: '#38bdf8', weight: 2.5, fillColor: '#0ea5e9', fillOpacity: 0.14 }).addTo(mapLayerGroup);
+            latlngs.forEach(ll => bounds.push(ll));
+          } else if (g.type === 'LineString') {
+            const latlngs = g.coordinates.map(c => [c[1], c[0]]);
+            L.polyline(latlngs, { color: '#fbbf24', weight: 2.5, dashArray: '6, 6' }).addTo(mapLayerGroup);
+            latlngs.forEach(ll => bounds.push(ll));
+          } else if (g.type === 'Point') {
+            const ll = [g.coordinates[1], g.coordinates[0]];
+            bounds.push(ll);
+            const color = getMetricColor(metric, p[metric]);
+            const marker = L.circleMarker(ll, {
+              radius: 8, color: '#ffffff', weight: 2, fillColor: color, fillOpacity: 0.95
+            }).addTo(mapLayerGroup);
+            const locTime = p.located_at ? formatTime(parseDateUTC(p.located_at)) : (p.created_at ? formatTime(parseDateUTC(p.created_at)) : '--');
+            marker.bindPopup(`
+              <div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 200px;">
+                <strong>${p.location_label || 'Điểm đo'}</strong> (#${p.id})<br/>
+                <small>Thiết bị: ${p.device_id} • ${p.sample_count || 1} mẫu trung vị</small><br/>
+                <small>Tọa độ: ${Number(p.latitude).toFixed(6)}, ${Number(p.longitude).toFixed(6)}</small><br/>
+                <small>Thời gian vị trí: ${locTime}</small>
+                <hr style="margin:6px 0;"/>
+                Ẩm: <b>${p.moisture}%</b> | Nhiệt: <b>${p.temperature}°C</b><br/>
+                pH: <b>${p.ph}</b> | EC: <b>${Math.round(p.ec)} µS/cm</b><br/>
+                NPK: <b>${Math.round(p.nitrogen || 0)} - ${Math.round(p.phosphorus || 0)} - ${Math.round(p.potassium || 0)}</b>
+              </div>
+            `);
+          }
+        });
+
+        if (bounds.length > 0 && !mapInitializedBounds) {
+          soilMap.fitBounds(bounds, { padding: [36, 36], maxZoom: 19 });
+          mapInitializedBounds = true;
+        }
+      } catch (err) {
+        console.warn('Soil map fetch warning:', err);
+      }
+    }
+
     // Manual Refresh Trigger
     function manualRefresh() {
       const spinner = document.getElementById('refresh-spinner');
       if (spinner) spinner.classList.add('fa-spin');
-      Promise.all([fetchLatest(), fetchHistoryAndRender()]).finally(() => {
+      Promise.all([fetchLatest(), fetchHistoryAndRender(), refreshSoilMap()]).finally(() => {
         if (spinner) setTimeout(() => spinner.classList.remove('fa-spin'), 400);
       });
     }
@@ -2695,10 +3047,14 @@
     // Auto-update every 3 seconds
     fetchLatest();
     fetchHistoryAndRender();
+    refreshSoilMap();
     setInterval(() => {
       fetchLatest();
       fetchHistoryAndRender();
     }, 3000);
+    setInterval(() => {
+      refreshSoilMap();
+    }, 10000);
   </script>
 </body>
 </html>
