@@ -6,9 +6,15 @@ from contextlib import asynccontextmanager
 
 from app.core.database import engine, Base
 from app.modules.telemetry.router import router as telemetry_router
+from app.modules.telemetry.sessions_router import router as sessions_router
+from app.modules.farms.router import router as farms_router
+from app.modules.geo_map.router import router as geo_map_router
 from app.modules.recommendations.router import router as recommendations_router
 from app.modules.soil_ai.router import router as soil_ai_router
+import app.modules.farms.models  # noqa: F401
 import app.modules.telemetry.models  # noqa: F401
+import app.modules.telemetry.session_models  # noqa: F401
+import app.modules.soil_ai.models  # noqa: F401
 
 TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "app", "templates", "index.html")
 
@@ -41,6 +47,9 @@ app.add_middleware(
 
 # Đăng ký router telemetry, recommendations và soil_ai
 app.include_router(telemetry_router, prefix="/api/v1")
+app.include_router(sessions_router, prefix="/api/v1")
+app.include_router(farms_router, prefix="/api/v1")
+app.include_router(geo_map_router, prefix="/api/v1")
 app.include_router(recommendations_router, prefix="/api/v1")
 app.include_router(soil_ai_router, prefix="/api/v1")
 

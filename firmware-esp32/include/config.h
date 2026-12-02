@@ -11,7 +11,7 @@
 // ==========================================
 // 2. Cấu hình Backend Server (VPS wiservices)
 // ==========================================
-#define API_SERVER_URL      "http://221.121.4.208/api/v1/telemetry/"
+#define API_SERVER_URL      "http://smartsoil.duckdns.org/api/v1/telemetry/"
 #define DEVICE_ID           "ESP32_SOIL_01"
 
 // ==========================================
@@ -27,7 +27,7 @@
 // ==========================================
 // 4. Cấu hình Bộ lọc trung vị & Chu kỳ gửi
 // ==========================================
-#define MEDIAN_SAMPLE_SIZE  5       // Số mẫu đọc liên tiếp để lọc trung vị (lấy số lẻ: 5 mẫu)
+#define MEDIAN_SAMPLE_SIZE  10      // Số mẫu đọc liên tiếp để lọc trung vị (10 mẫu -> lưu 1 bản ghi)
 #define SAMPLE_DELAY_MS     150     // Khoảng cách giữa các lần đọc mẫu (ms)
 #define SEND_INTERVAL_MS    5000    // Chu kỳ gửi dữ liệu lên VPS (5 giây / lần)
 

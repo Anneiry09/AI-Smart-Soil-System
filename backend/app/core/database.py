@@ -1,11 +1,33 @@
 import os
-from sqlalchemy import create_engine, event
+from typing import Any, Dict
+from sqlalchemy import JSON, create_engine, event
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from app.core.config import settings
 
+# Kiểu JSON tự động dùng JSONB trên PostgreSQL và JSON chuẩn trên SQLite
+JSONVariant = JSON().with_variant(JSONB(), "postgresql")
+
+
+def build_engine_kwargs(database_url: str) -> Dict[str, Any]:
+    """Xây dựng tham số SQLAlchemy engine phù hợp với SQLite (WAL) hoặc PostgreSQL (bounded pool)."""
+    if database_url.startswith("sqlite"):
+        return {
+            "connect_args": {"check_same_thread": False},
+            "echo": False,
+        }
+    return {
+        "pool_pre_ping": True,
+        "pool_size": settings.DB_POOL_SIZE,
+        "max_overflow": 5,
+        "pool_recycle": 1800,
+        "echo": False,
+    }
+
+
 # Đảm bảo thư mục cha chứa file SQLite tồn tại (nếu dùng đường dẫn file SQLite)
-if "sqlite" in settings.DATABASE_URL:
+if settings.DATABASE_URL.startswith("sqlite"):
     try:
         url_obj = make_url(settings.DATABASE_URL)
         if url_obj.database and url_obj.database != ":memory:":
@@ -15,17 +37,10 @@ if "sqlite" in settings.DATABASE_URL:
     except Exception:
         pass
 
-# Cấu hình engine kết nối SQLite
-connect_args = {"check_same_thread": False} if "sqlite" in settings.DATABASE_URL else {}
+engine = create_engine(settings.DATABASE_URL, **build_engine_kwargs(settings.DATABASE_URL))
 
-engine = create_engine(
-    settings.DATABASE_URL,
-    connect_args=connect_args,
-    echo=False
-)
-
-# Kích hoạt WAL (Write-Ahead Logging) cho SQLite để tối ưu hóa đọc/ghi đồng thời
-if "sqlite" in settings.DATABASE_URL:
+# Kích hoạt WAL (Write-Ahead Logging) & FK cho SQLite
+if settings.DATABASE_URL.startswith("sqlite"):
     @event.listens_for(engine, "connect")
     def set_sqlite_pragma(dbapi_connection, connection_record):
         cursor = dbapi_connection.cursor()

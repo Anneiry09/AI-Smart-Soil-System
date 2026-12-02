@@ -1,24 +1,61 @@
-from datetime import datetime
-from typing import Optional
-from sqlalchemy import DateTime, Float, Index, Integer, String
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
-from app.core.database import Base
+from app.core.database import Base, JSONVariant
+
+BigIntPK = BigInteger().with_variant(Integer, "sqlite")
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class TelemetryRecord(Base):
     __tablename__ = "telemetry_records"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
-    device_id: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, index=True, autoincrement=True)
+    device_id: Mapped[str] = mapped_column(
+        String(50),
+        ForeignKey("devices.device_id", onupdate="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    session_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("measurement_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # Các cột raw không đặt CHECK constraint dải vật lý cứng để vẫn lưu được mẫu lỗi phần cứng
     moisture: Mapped[float] = mapped_column(Float, nullable=False)        # Độ ẩm đất (%)
     temperature: Mapped[float] = mapped_column(Float, nullable=False)     # Nhiệt độ (°C)
-    ec: Mapped[float] = mapped_column(Float, nullable=False)              # Độ dẫn điện (us/cm)
+    ec: Mapped[float] = mapped_column(Float, nullable=False)              # Độ dẫn điện (uS/cm)
     ph: Mapped[float] = mapped_column(Float, nullable=False)              # Độ pH
     nitrogen: Mapped[Optional[float]] = mapped_column(Float, nullable=True)     # N (mg/kg)
     phosphorus: Mapped[Optional[float]] = mapped_column(Float, nullable=True)   # P (mg/kg)
     potassium: Mapped[Optional[float]] = mapped_column(Float, nullable=True)    # K (mg/kg)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+    calibrated_data: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONVariant, nullable=True)
+    data_quality: Mapped[str] = mapped_column(String(20), nullable=False, default="VALID", server_default="VALID")
+    is_clean_for_training: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+
+    # Thông tin vị trí GPS & thời gian định vị tại điểm đo + số mẫu trung vị
+    latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    location_accuracy_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    location_label: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    location_source: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    located_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    sample_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), index=True
+    )
 
     __table_args__ = (
         Index("idx_device_created_at", "device_id", "created_at"),
+        Index("idx_telemetry_clean_training", "is_clean_for_training", "data_quality", "created_at"),
+        Index("idx_telemetry_created_brin", "created_at", postgresql_using="brin"),
+        Index("idx_telemetry_device_located", "device_id", "located_at"),
     )
