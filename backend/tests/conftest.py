@@ -16,6 +16,10 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 from app.core.database import Base, get_db  # noqa: E402
+import app.modules.farms.models  # noqa: E402, F401
+import app.modules.telemetry.models  # noqa: E402, F401
+import app.modules.telemetry.session_models  # noqa: E402, F401
+import app.modules.soil_ai.models  # noqa: E402, F401
 from main import app  # noqa: E402
 
 
