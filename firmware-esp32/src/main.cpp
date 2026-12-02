@@ -18,6 +18,7 @@ struct SoilData {
     float nitrogen;     // Nitơ (mg/kg)
     float phosphorus;   // Photpho (mg/kg)
     float potassium;    // Kali (mg/kg)
+    int sampleCount;    // Số mẫu hợp lệ dùng để tính trung vị
     bool isValid;       // Trạng thái đọc thành công
 };
 
@@ -89,7 +90,7 @@ SoilData readFilteredSoilData() {
     float kArr[MEDIAN_SAMPLE_SIZE];
 
     int validCount = 0;
-    int maxAttempts = MEDIAN_SAMPLE_SIZE + 3; // Cho phép thử tối đa nếu có 1-2 lần lỗi timeout
+    int maxAttempts = MEDIAN_SAMPLE_SIZE + 5; // Cho phép thử thêm nếu có lỗi timeout thoáng qua
 
     for (int i = 0; i < maxAttempts && validCount < MEDIAN_SAMPLE_SIZE; i++) {
         SoilData sample = readModbusSingleSample();
@@ -107,8 +108,10 @@ SoilData readFilteredSoilData() {
     }
 
     SoilData filtered;
-    if (validCount < 3) {
+    int minRequired = (MEDIAN_SAMPLE_SIZE >= 10) ? 6 : 3;
+    if (validCount < minRequired) {
         // Không đủ mẫu hợp lệ
+        filtered.sampleCount = validCount;
         filtered.isValid = false;
         return filtered;
     }
@@ -122,15 +125,20 @@ SoilData readFilteredSoilData() {
     std::sort(pArr,     pArr     + validCount);
     std::sort(kArr,     kArr     + validCount);
 
-    // Lấy giá trị phần tử nằm chính giữa (Trung vị)
-    int mid = validCount / 2;
-    filtered.moisture    = moistArr[mid];
-    filtered.temperature = tempArr[mid];
-    filtered.ec          = ecArr[mid];
-    filtered.ph          = phArr[mid];
-    filtered.nitrogen    = nArr[mid];
-    filtered.phosphorus  = pArr[mid];
-    filtered.potassium   = kArr[mid];
+    // Tính trung vị chuẩn cho cả số mẫu chẵn (10 mẫu) và số mẫu lẻ
+    auto calcMedian = [](float* arr, int n) -> float {
+        int mid = n / 2;
+        return (n % 2 == 0) ? (arr[mid - 1] + arr[mid]) / 2.0f : arr[mid];
+    };
+
+    filtered.moisture    = calcMedian(moistArr, validCount);
+    filtered.temperature = calcMedian(tempArr,  validCount);
+    filtered.ec          = calcMedian(ecArr,    validCount);
+    filtered.ph          = calcMedian(phArr,    validCount);
+    filtered.nitrogen    = calcMedian(nArr,     validCount);
+    filtered.phosphorus  = calcMedian(pArr,     validCount);
+    filtered.potassium   = calcMedian(kArr,     validCount);
+    filtered.sampleCount = validCount;
     filtered.isValid     = true;
 
     return filtered;
@@ -155,6 +163,7 @@ bool sendTelemetryToServer(const SoilData& data) {
     doc["nitrogen"]     = data.nitrogen;
     doc["phosphorus"]   = data.phosphorus;
     doc["potassium"]    = data.potassium;
+    doc["sample_count"] = data.sampleCount;
 
     String jsonPayload;
     serializeJson(doc, jsonPayload);
