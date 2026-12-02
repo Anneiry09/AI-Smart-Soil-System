@@ -1,6 +1,8 @@
 from typing import Any, Dict, Optional, Tuple
 
 TEST_ENVIRONMENT_TYPES = {
+    "water_distilled",
+    "water_mineral",
     "water_tap",
     "water_acid",
     "water_alkaline",
