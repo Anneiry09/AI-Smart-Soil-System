@@ -39,6 +39,16 @@ class TelemetryRecord(Base):
     calibrated_data: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONVariant, nullable=True)
     data_quality: Mapped[str] = mapped_column(String(20), nullable=False, default="VALID", server_default="VALID")
     is_clean_for_training: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+
+    # Thông tin vị trí GPS & thời gian định vị tại điểm đo + số mẫu trung vị
+    latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    location_accuracy_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    location_label: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    location_source: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    located_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    sample_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now(), index=True
     )
@@ -47,4 +57,5 @@ class TelemetryRecord(Base):
         Index("idx_device_created_at", "device_id", "created_at"),
         Index("idx_telemetry_clean_training", "is_clean_for_training", "data_quality", "created_at"),
         Index("idx_telemetry_created_brin", "created_at", postgresql_using="brin"),
+        Index("idx_telemetry_device_located", "device_id", "located_at"),
     )

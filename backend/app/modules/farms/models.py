@@ -46,6 +46,7 @@ class Device(Base):
     api_key_hash: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     firmware_version: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     calibration_config: Mapped[Dict[str, Any]] = mapped_column(JSONVariant, nullable=False, default=dict)
+    current_location: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONVariant, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())

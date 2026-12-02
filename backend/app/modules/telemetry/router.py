@@ -83,6 +83,33 @@ def ingest_telemetry(
 
     calibrated = apply_calibration(raw_dict, device.calibration_config)
 
+    # Giải quyết tọa độ GPS & thời gian định vị (ưu tiên payload, fallback sang device.current_location đã check-in)
+    lat = payload.latitude
+    lon = payload.longitude
+    loc_acc = payload.location_accuracy_m
+    loc_label = payload.location_label
+    loc_source = payload.location_source
+    loc_at = payload.located_at
+
+    if lat is None and lon is None and device.current_location:
+        cur = device.current_location
+        lat = cur.get("latitude")
+        lon = cur.get("longitude")
+        loc_acc = cur.get("location_accuracy_m")
+        loc_label = cur.get("location_label")
+        loc_source = cur.get("location_source")
+        raw_loc_at = cur.get("located_at")
+        if raw_loc_at:
+            try:
+                loc_at = datetime.fromisoformat(str(raw_loc_at).replace("Z", "+00:00"))
+            except Exception:
+                loc_at = now
+    elif lat is not None and lon is not None and loc_at is None:
+        loc_at = now
+
+    if loc_at is not None and loc_at.tzinfo is None:
+        loc_at = loc_at.replace(tzinfo=timezone.utc)
+
     new_record = TelemetryRecord(
         device_id=payload.device_id,
         session_id=active_session.id if active_session else None,
@@ -96,6 +123,13 @@ def ingest_telemetry(
         calibrated_data=calibrated,
         data_quality=data_quality,
         is_clean_for_training=is_clean,
+        latitude=lat,
+        longitude=lon,
+        location_accuracy_m=loc_acc,
+        location_label=loc_label,
+        location_source=loc_source,
+        located_at=loc_at,
+        sample_count=payload.sample_count,
     )
     if payload.timestamp is not None:
         ts = payload.timestamp
@@ -180,14 +214,18 @@ def export_telemetry_csv(
     writer.writerow([
         "id", "device_id", "session_id", "moisture", "temperature",
         "ec", "ph", "nitrogen", "phosphorus", "potassium",
-        "data_quality", "is_clean_for_training", "created_at",
+        "data_quality", "is_clean_for_training",
+        "latitude", "longitude", "location_accuracy_m", "location_label", "location_source", "located_at", "sample_count",
+        "created_at",
     ])
 
     for r in records:
         writer.writerow([
             r.id, r.device_id, r.session_id, r.moisture, r.temperature,
             r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
-            r.data_quality, r.is_clean_for_training, r.created_at,
+            r.data_quality, r.is_clean_for_training,
+            r.latitude, r.longitude, r.location_accuracy_m, r.location_label, r.location_source, r.located_at, r.sample_count,
+            r.created_at,
         ])
 
     output.seek(0)

@@ -14,6 +14,13 @@ class TelemetryCreate(BaseModel):
     phosphorus: Optional[float] = Field(None, description="Hàm lượng Photpho (mg/kg)")
     potassium: Optional[float] = Field(None, description="Hàm lượng Kali (mg/kg)")
     timestamp: Optional[datetime] = None
+    latitude: Optional[float] = Field(None, ge=-90.0, le=90.0, description="Vĩ độ GPS")
+    longitude: Optional[float] = Field(None, ge=-180.0, le=180.0, description="Kinh độ GPS")
+    location_accuracy_m: Optional[float] = Field(None, ge=0.0, description="Sai số GPS (mét)")
+    location_label: Optional[str] = Field(None, max_length=100, description="Nhãn vị trí (vd: Góc Tây Bắc)")
+    location_source: Optional[str] = Field(None, max_length=30, description="Nguồn tọa độ (web_gps, mobile_gps, esp32_gps, manual_pin)")
+    located_at: Optional[datetime] = Field(None, description="Thời điểm chốt tọa độ tại điểm đo")
+    sample_count: int = Field(default=1, ge=1, le=100, description="Số mẫu dùng để tính trung vị")
 
 
 class TelemetryResponse(BaseModel):
@@ -28,6 +35,14 @@ class TelemetryResponse(BaseModel):
     nitrogen: Optional[float]
     phosphorus: Optional[float]
     potassium: Optional[float]
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    location_accuracy_m: Optional[float] = None
+    location_label: Optional[str] = None
+    location_source: Optional[str] = None
+    located_at: Optional[datetime] = None
+    sample_count: int = 1
+    data_quality: Optional[str] = None
     created_at: datetime
 
 
