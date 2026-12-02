@@ -37,15 +37,6 @@ def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(ge
         db.add(device)
         db.flush()
 
-    device.current_location = {
-        "latitude": round(payload.latitude, 7),
-        "longitude": round(payload.longitude, 7),
-        "location_accuracy_m": payload.location_accuracy_m,
-        "location_label": payload.location_label,
-        "location_source": payload.location_source,
-        "located_at": loc_at.isoformat(),
-    }
-
     attached_id: Optional[int] = None
     if payload.attach_to_latest:
         latest = (
@@ -62,6 +53,20 @@ def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(ge
             latest.location_source = payload.location_source
             latest.located_at = loc_at
             attached_id = latest.id
+
+    # Nếu one_shot và đã gắn xong vào bản ghi mới nhất thì không để treo current_location nữa
+    if payload.one_shot and attached_id is not None:
+        device.current_location = None
+    else:
+        device.current_location = {
+            "latitude": round(payload.latitude, 7),
+            "longitude": round(payload.longitude, 7),
+            "location_accuracy_m": payload.location_accuracy_m,
+            "location_label": payload.location_label,
+            "location_source": payload.location_source,
+            "located_at": loc_at.isoformat(),
+            "one_shot": payload.one_shot,
+        }
 
     db.commit()
     return MapCheckinResponse(
@@ -83,6 +88,89 @@ def clear_device_location(device_id: str, db: Session = Depends(get_db)):
         device.current_location = None
         db.commit()
     return {"status": "cleared", "device_id": device_id}
+
+
+@router.delete(
+    "/points/{record_id}",
+    summary="Gỡ bỏ vị trí của 1 điểm cụ thể khỏi bản đồ (giữ nguyên số đo cảm biến)",
+)
+def remove_single_map_point(record_id: int, db: Session = Depends(get_db)):
+    rec = db.query(TelemetryRecord).filter(TelemetryRecord.id == record_id).first()
+    if not rec:
+        return {"status": "not_found", "cleared_count": 0}
+
+    # Gỡ tọa độ trên tất cả các bản ghi trùng tọa độ này của cùng thiết bị (nếu trước đó bị dính nhiều dòng)
+    cleared = 0
+    if rec.latitude is not None and rec.longitude is not None:
+        lat_r = round(float(rec.latitude), 6)
+        lon_r = round(float(rec.longitude), 6)
+        rows = (
+            db.query(TelemetryRecord)
+            .filter(
+                TelemetryRecord.device_id == rec.device_id,
+                TelemetryRecord.latitude.is_not(None),
+                TelemetryRecord.longitude.is_not(None),
+            )
+            .all()
+        )
+        for row in rows:
+            if round(float(row.latitude), 6) == lat_r and round(float(row.longitude), 6) == lon_r:
+                row.latitude = None
+                row.longitude = None
+                row.location_accuracy_m = None
+                row.location_label = None
+                row.location_source = None
+                row.located_at = None
+                cleared += 1
+
+        dev = db.query(Device).filter(Device.device_id == rec.device_id).first()
+        if dev and dev.current_location:
+            cur_lat = dev.current_location.get("latitude")
+            cur_lon = dev.current_location.get("longitude")
+            if cur_lat is not None and cur_lon is not None and round(float(cur_lat), 6) == lat_r and round(float(cur_lon), 6) == lon_r:
+                dev.current_location = None
+        db.commit()
+
+    return {"status": "ok", "record_id": record_id, "cleared_count": cleared}
+
+
+@router.delete(
+    "/points",
+    summary="Gỡ bỏ hàng loạt điểm tọa độ khỏi bản đồ (mặc định có thể lọc theo source=manual_pin)",
+)
+def remove_map_points(
+    device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
+    source: Optional[str] = Query(None, description="Lọc theo nguồn tọa độ (vd: manual_pin)"),
+    db: Session = Depends(get_db),
+):
+    query = db.query(TelemetryRecord).filter(
+        TelemetryRecord.latitude.is_not(None),
+        TelemetryRecord.longitude.is_not(None),
+    )
+    if device_id:
+        query = query.filter(TelemetryRecord.device_id == device_id)
+    if source:
+        query = query.filter(TelemetryRecord.location_source == source)
+
+    rows = query.all()
+    for row in rows:
+        row.latitude = None
+        row.longitude = None
+        row.location_accuracy_m = None
+        row.location_label = None
+        row.location_source = None
+        row.located_at = None
+
+    # Đồng thời xóa current_location đang treo trên device nếu khớp nguồn
+    dev_query = db.query(Device)
+    if device_id:
+        dev_query = dev_query.filter(Device.device_id == device_id)
+    for dev in dev_query.all():
+        if dev.current_location and (source is None or dev.current_location.get("location_source") == source):
+            dev.current_location = None
+
+    db.commit()
+    return {"status": "ok", "cleared_count": len(rows)}
 
 
 @router.get(

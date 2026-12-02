@@ -104,6 +104,9 @@ def ingest_telemetry(
                 loc_at = datetime.fromisoformat(str(raw_loc_at).replace("Z", "+00:00"))
             except Exception:
                 loc_at = now
+        # Nếu check-in là one_shot (mặc định), chỉ gắn cho đúng 1 bản ghi này rồi tự xóa
+        if cur.get("one_shot", True):
+            device.current_location = None
     elif lat is not None and lon is not None and loc_at is None:
         loc_at = now
 
