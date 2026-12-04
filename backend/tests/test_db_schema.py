@@ -92,3 +92,39 @@ def test_raw_extreme_values_persist_without_check_error():
         db.commit()
         assert rec.id is not None
         assert rec.moisture == 6553.5
+
+
+def test_raw_telemetry_table_and_device_control_columns_exist():
+    import app.modules.farms.models  # noqa: F401
+    import app.modules.telemetry.models  # noqa: F401
+
+    eng = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    insp = inspect(eng)
+
+    tables = set(insp.get_table_names())
+    assert "raw_telemetry_records" in tables
+
+    device_cols = {c["name"] for c in insp.get_columns("devices")}
+    assert {
+        "is_measuring",
+        "target_sample_count",
+        "collected_in_batch",
+        "control_epoch",
+        "sample_interval_ms",
+    }.issubset(device_cols)
+
+    tel_cols = {c["name"] for c in insp.get_columns("telemetry_records")}
+    assert {"raw_start_id", "raw_end_id"}.issubset(tel_cols)
+
+    raw_cols = {c["name"] for c in insp.get_columns("raw_telemetry_records")}
+    assert {
+        "id",
+        "device_id",
+        "control_epoch",
+        "moisture",
+        "ph",
+        "data_quality",
+        "median_record_id",
+        "created_at",
+    }.issubset(raw_cols)

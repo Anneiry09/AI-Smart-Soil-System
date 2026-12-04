@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import asc, desc
 from sqlalchemy.orm import Session
 
@@ -20,7 +20,9 @@ from app.modules.farms.schemas import (
 )
 from app.modules.geo_map.geometry import compute_convex_hull, compute_spherical_area_m2
 from app.modules.soil_ai.models import AIEvaluation
+from app.modules.telemetry.control_service import apply_device_control_command, get_device_control_state
 from app.modules.telemetry.models import TelemetryRecord
+from app.modules.telemetry.schemas import DeviceControlCommand, DeviceControlState
 
 router = APIRouter(prefix="/farms", tags=["Farms & Devices"])
 
@@ -363,3 +365,32 @@ def get_zone_map_summary(zone_id: int, db: Session = Depends(get_db)):
         "point_count": len(points_out),
         "points": points_out,
     }
+
+
+@router.get(
+    "/devices/{device_id}/control",
+    response_model=DeviceControlState,
+    summary="ESP32/Web/App đọc trạng thái bật-tắt đo của thiết bị (HTTP Polling)",
+)
+def read_device_control(
+    device_id: str,
+    heartbeat: bool = Query(
+        True,
+        description="ESP32 giữ true để cập nhật last_seen_at; Web/App truyền false để chỉ đọc trạng thái",
+    ),
+    db: Session = Depends(get_db),
+):
+    return get_device_control_state(db=db, device_id=device_id, touch_last_seen=heartbeat)
+
+
+@router.post(
+    "/devices/{device_id}/control",
+    response_model=DeviceControlState,
+    summary="Bật đo liên tục, đo 1 lô 10 mẫu tự tắt, hoặc tắt/tạm dừng ESP32",
+)
+def update_device_control(
+    device_id: str,
+    payload: DeviceControlCommand,
+    db: Session = Depends(get_db),
+):
+    return apply_device_control_command(db=db, device_id=device_id, cmd=payload)

@@ -10,6 +10,10 @@ class SoilData {
   final double nitrogen;
   final double phosphorus;
   final double potassium;
+  final int sampleCount;
+  final int? rawStartId;
+  final int? rawEndId;
+  final String? dataQuality;
   final DateTime createdAt;
 
   SoilData({
@@ -22,6 +26,10 @@ class SoilData {
     required this.nitrogen,
     required this.phosphorus,
     required this.potassium,
+    this.sampleCount = 1,
+    this.rawStartId,
+    this.rawEndId,
+    this.dataQuality,
     required this.createdAt,
   });
 
@@ -34,7 +42,7 @@ class SoilData {
     }
 
     return SoilData(
-      id: json['id'],
+      id: (json['id'] as num?)?.toInt(),
       deviceId: json['device_id'] ?? 'ESP32_SOIL_01',
       moisture: (json['moisture'] as num?)?.toDouble() ?? 0.0,
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.0,
@@ -43,6 +51,10 @@ class SoilData {
       nitrogen: (json['nitrogen'] as num?)?.toDouble() ?? 0.0,
       phosphorus: (json['phosphorus'] as num?)?.toDouble() ?? 0.0,
       potassium: (json['potassium'] as num?)?.toDouble() ?? 0.0,
+      sampleCount: (json['sample_count'] as num?)?.toInt() ?? 1,
+      rawStartId: (json['raw_start_id'] as num?)?.toInt(),
+      rawEndId: (json['raw_end_id'] as num?)?.toInt(),
+      dataQuality: json['data_quality']?.toString(),
       createdAt: parsedDate,
     );
   }

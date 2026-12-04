@@ -57,6 +57,8 @@ class TelemetryRecord(Base):
     location_source: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     located_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     sample_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    raw_start_id: Mapped[Optional[int]] = mapped_column(BigIntPK, nullable=True)
+    raw_end_id: Mapped[Optional[int]] = mapped_column(BigIntPK, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now(), index=True
@@ -67,4 +69,45 @@ class TelemetryRecord(Base):
         Index("idx_telemetry_clean_training", "is_clean_for_training", "data_quality", "created_at"),
         Index("idx_telemetry_created_brin", "created_at", postgresql_using="brin"),
         Index("idx_telemetry_device_located", "device_id", "located_at"),
+    )
+
+
+class RawTelemetryRecord(Base):
+    __tablename__ = "raw_telemetry_records"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, index=True, autoincrement=True)
+    device_id: Mapped[str] = mapped_column(
+        String(50),
+        ForeignKey("devices.device_id", onupdate="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    session_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("measurement_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    control_epoch: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    moisture: Mapped[float] = mapped_column(Float, nullable=False)
+    temperature: Mapped[float] = mapped_column(Float, nullable=False)
+    ec: Mapped[float] = mapped_column(Float, nullable=False)
+    ph: Mapped[float] = mapped_column(Float, nullable=False)
+    nitrogen: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    phosphorus: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    potassium: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
+    data_quality: Mapped[str] = mapped_column(String(20), nullable=False, default="VALID", server_default="VALID")
+    median_record_id: Mapped[Optional[int]] = mapped_column(
+        BigIntPK,
+        ForeignKey("telemetry_records.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), index=True
+    )
+
+    __table_args__ = (
+        Index("idx_raw_device_epoch_median", "device_id", "control_epoch", "median_record_id"),
     )

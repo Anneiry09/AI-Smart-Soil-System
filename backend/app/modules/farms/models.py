@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, false, func
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JSONVariant
 
@@ -53,6 +53,11 @@ class Device(Base):
     latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     location_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_measuring: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    target_sample_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    collected_in_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    control_epoch: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    sample_interval_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=1000, server_default="1000")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())

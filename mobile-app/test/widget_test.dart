@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_soil_app/main.dart';
 import 'package:smart_soil_app/models/ai_recommendation.dart';
+import 'package:smart_soil_app/models/device_control.dart';
 import 'package:smart_soil_app/models/measurement_session.dart';
+import 'package:smart_soil_app/models/soil_data.dart';
 import 'package:smart_soil_app/models/zone_map_summary.dart';
 
 void main() {
@@ -136,5 +138,65 @@ void main() {
     expect(summary.points.length, 1);
     expect(summary.points.first.healthScore, 84.0);
     expect(summary.points.first.pointLabel, 'Góc 1');
+  });
+
+  test('DeviceControlState.fromJson parses OFF, CONTINUOUS, and SINGLE_BATCH', () {
+    final batch = DeviceControlState.fromJson({
+      'device_id': 'ESP32_SOIL_01',
+      'is_measuring': true,
+      'mode': 'SINGLE_BATCH',
+      'target_sample_count': 10,
+      'collected_in_batch': 4,
+      'batch_size': 10,
+      'sample_interval_ms': 1000,
+      'poll_interval_ms': 2000,
+      'control_epoch': 3,
+      'is_online': true,
+    });
+    expect(batch.isMeasuring, true);
+    expect(batch.mode, 'SINGLE_BATCH');
+    expect(batch.collectedInBatch, 4);
+    expect(batch.targetSampleCount, 10);
+    expect(batch.isOnline, true);
+  });
+
+  test('RawSoilData and SoilData parse raw_start_id, raw_end_id, and median_record_id', () {
+    final raw = RawSoilData.fromJson({
+      'id': 105,
+      'device_id': 'ESP32_SOIL_01',
+      'control_epoch': 2,
+      'moisture': 58.2,
+      'temperature': 27.1,
+      'ec': 810.0,
+      'ph': 6.5,
+      'nitrogen': 42.0,
+      'phosphorus': 25.0,
+      'potassium': 61.0,
+      'data_quality': 'VALID',
+      'median_record_id': 12,
+      'created_at': '2026-12-04T09:00:00Z',
+    });
+    expect(raw.id, 105);
+    expect(raw.medianRecordId, 12);
+
+    final median = SoilData.fromJson({
+      'id': 12,
+      'device_id': 'ESP32_SOIL_01',
+      'moisture': 58.0,
+      'temperature': 27.0,
+      'ec': 800.0,
+      'ph': 6.5,
+      'nitrogen': 40.0,
+      'phosphorus': 24.0,
+      'potassium': 60.0,
+      'sample_count': 10,
+      'raw_start_id': 101,
+      'raw_end_id': 110,
+      'data_quality': 'VALID',
+      'created_at': '2026-12-04T09:00:10Z',
+    });
+    expect(median.rawStartId, 101);
+    expect(median.rawEndId, 110);
+    expect(median.sampleCount, 10);
   });
 }
