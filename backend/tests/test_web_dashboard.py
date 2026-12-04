@@ -1,4 +1,6 @@
 from pathlib import Path
+import shutil
+import subprocess
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "app" / "static"
 
@@ -121,3 +123,36 @@ def test_ai_js_handles_hardware_fault_and_preserves_checklist_state(client):
     assert "#34d399" not in js.lower()
     assert "#fca5a5" not in js.lower()
     assert "#fde68a" not in js.lower()
+
+
+def test_map_js_handles_tab_activation_and_light_popups(client):
+    res = client.get("/static/js/map.js")
+    assert res.status_code == 200
+    js = res.text
+    for symbol in (
+        "invalidateSize",
+        "onTabChange",
+        "maxNativeZoom: 17",
+        "maxZoom: 22",
+        "confirmPinAction",
+        "rebuildZoneBoundaryAction",
+        "removeSingleMapPoint",
+        "clearManualPins",
+    ):
+        assert symbol in js
+    assert "#0f172a" not in js.lower()
+    assert "#34d399" not in js.lower()
+
+
+def test_all_dashboard_js_files_have_valid_syntax():
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return
+    js_dir = STATIC_DIR / "js"
+    for name in ("core.js", "telemetry.js", "ai.js", "map.js"):
+        proc = subprocess.run(
+            [node_bin, "--check", str(js_dir / name)],
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, f"Lỗi cú pháp JS ở {name}: {proc.stderr}"
