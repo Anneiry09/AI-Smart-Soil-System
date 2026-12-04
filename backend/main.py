@@ -2,6 +2,7 @@ import os
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
 
 from app.core.database import engine, Base
@@ -17,6 +18,7 @@ import app.modules.telemetry.session_models  # noqa: F401
 import app.modules.soil_ai.models  # noqa: F401
 
 TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "app", "templates", "index.html")
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "app", "static")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -44,6 +46,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+os.makedirs(STATIC_DIR, exist_ok=True)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 # Đăng ký router telemetry, recommendations và soil_ai
 app.include_router(telemetry_router, prefix="/api/v1")
