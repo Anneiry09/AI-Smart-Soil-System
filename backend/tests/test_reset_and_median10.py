@@ -7,7 +7,7 @@ import app.modules.telemetry.models  # noqa: F401
 import app.modules.telemetry.session_models  # noqa: F401
 import app.modules.soil_ai.models  # noqa: F401
 from app.modules.farms.models import Device
-from app.modules.telemetry.models import TelemetryRecord
+from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
 from app.modules.telemetry.quality import classify_telemetry_quality
 
 
@@ -32,16 +32,21 @@ def test_reset_all_data_clears_tables_and_resets_ids(tmp_path):
     with Session() as db:
         db.add(Device(device_id="ESP32_RESET_1", name="Node 1"))
         db.flush()
+        db.add(RawTelemetryRecord(
+            device_id="ESP32_RESET_1", moisture=55.0, temperature=28.0, ec=600.0, ph=6.5
+        ))
         db.add(TelemetryRecord(
             device_id="ESP32_RESET_1", moisture=55.0, temperature=28.0, ec=600.0, ph=6.5
         ))
         db.commit()
 
     summary = reset_all_data(eng, keep_devices=False)
+    assert summary["raw_telemetry_records"] == 1
     assert summary["telemetry_records"] == 1
     assert summary["devices"] == 1
 
     with Session() as db:
+        assert db.query(RawTelemetryRecord).count() == 0
         assert db.query(TelemetryRecord).count() == 0
         assert db.query(Device).count() == 0
     eng.dispose()

@@ -21,6 +21,7 @@ if BACKEND_DIR not in sys.path:
 from app.core.database import engine as default_engine  # noqa: E402
 
 DATA_TABLES_ORDER = [
+    "raw_telemetry_records",
     "care_actions",
     "ai_evaluations",
     "telemetry_records",
@@ -65,6 +66,16 @@ def reset_all_data(db_engine: Engine, keep_devices: bool = False) -> Dict[str, i
             if "sqlite_sequence" in existing_tables:
                 for tbl in tables_to_clear:
                     conn.execute(text("DELETE FROM sqlite_sequence WHERE name = :t"), {"t": tbl})
+
+        if keep_devices and "devices" in existing_tables:
+            device_cols = {c["name"] for c in inspect(conn).get_columns("devices")}
+            if {"is_measuring", "target_sample_count", "collected_in_batch", "control_epoch"}.issubset(device_cols):
+                conn.execute(
+                    text(
+                        "UPDATE devices SET is_measuring = FALSE, target_sample_count = NULL, "
+                        "collected_in_batch = 0, control_epoch = control_epoch + 1"
+                    )
+                )
 
     return deleted_counts
 
