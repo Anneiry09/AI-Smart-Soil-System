@@ -260,12 +260,36 @@
     return `<span class="metric-badge badge-neutral">${SD.escapeHtml(quality || 'RAW')}</span>`;
   }
 
+  const ENV_DEFAULT_LABELS = {
+    field_production: 'Đất trồng thực tế',
+    water_distilled: 'Nước cất',
+    water_mineral: 'Nước khoáng',
+    water_tap: 'Nước máy',
+    water_acid: 'Nước chanh / Axit',
+    water_alkaline: 'Nước kiềm / Baking soda',
+    water_saline: 'Nước muối',
+    air_idle: 'Ngoài không khí',
+    other_test: 'Môi trường thử nghiệm',
+  };
+
+  function onEsp32EnvTypeChange() {
+    const sel = document.getElementById('esp32-env-type');
+    const inp = document.getElementById('esp32-env-label');
+    if (!sel || !inp) return;
+    const defLabel = ENV_DEFAULT_LABELS[sel.value] || '';
+    const current = inp.value.trim();
+    const isOldDefault = !current || Object.values(ENV_DEFAULT_LABELS).includes(current);
+    if (isOldDefault) {
+      inp.value = defLabel;
+    }
+  }
+
   function renderRawHistoryTable(list) {
     const tbody = document.getElementById('raw-logs-tbody');
     if (!tbody) return;
     if (!list || list.length === 0) {
       tbody.innerHTML =
-        '<tr><td colspan="6" style="text-align:center; padding:24px; color:var(--ink-secondary);">Chưa có mẫu đo thô. Hãy bấm "Đo 1 lô (10 mẫu)" hoặc "Bật đo liên tục".</td></tr>';
+        '<tr><td colspan="7" style="text-align:center; padding:24px; color:var(--ink-secondary);">Chưa có mẫu đo thô. Hãy chọn môi trường rồi bấm "Đo 1 lô (10 mẫu)" hoặc "Bật đo liên tục".</td></tr>';
       return;
     }
 
@@ -276,17 +300,25 @@
         const timeOnly = rowDate
           ? rowDate.toLocaleTimeString('vi-VN', { hour12: false })
           : '--:--:--';
+        const envHtml = row.environment_label
+          ? `<div class="env-tag-pill">${SD.escapeHtml(row.environment_label)}</div>`
+          : '';
         const linkHtml = row.median_record_id
           ? `<span class="raw-range-pill">→ TV #${SD.escapeHtml(row.median_record_id)}</span>`
           : '<span class="log-muted">Đang gom...</span>';
         return `
           <tr data-raw-id="${SD.escapeHtml(row.id)}" data-median-id="${SD.escapeHtml(row.median_record_id || '')}">
             <td class="log-id mono-code">#${SD.escapeHtml(row.id)}</td>
-            <td class="tabular-nums">${SD.escapeHtml(timeOnly)}</td>
+            <td>${envHtml}<div class="tabular-nums log-loc-sub">${SD.escapeHtml(timeOnly)}</div></td>
             <td class="num-col"><span class="log-moisture">${Number(row.moisture).toFixed(1)}%</span> / ${Number(row.temperature).toFixed(1)}°C</td>
             <td class="num-col"><span class="log-ph">${Number(row.ph).toFixed(1)}</span> / ${Math.round(row.ec)}</td>
             <td class="num-col">${Math.round(row.nitrogen || 0)}-${Math.round(row.phosphorus || 0)}-${Math.round(row.potassium || 0)}</td>
             <td>${formatQualityBadge(row.data_quality)} ${linkHtml}</td>
+            <td>
+              <button type="button" class="btn-row-delete" onclick="deleteRawRecord(${SD.escapeHtml(row.id)})" title="Xóa mẫu thô #${SD.escapeHtml(row.id)}">
+                <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+              </button>
+            </td>
           </tr>
         `;
       })
@@ -336,6 +368,15 @@
         badge.textContent = 'ESP32 Ngoại tuyến • Đang tắt';
       }
     }
+    const envSel = document.getElementById('esp32-env-type');
+    const envInp = document.getElementById('esp32-env-label');
+    if (envSel && document.activeElement !== envSel && ctrl.current_environment_type) {
+      envSel.value = ctrl.current_environment_type;
+    }
+    if (envInp && document.activeElement !== envInp && ctrl.current_environment_label && !envInp.dataset.userEdited) {
+      envInp.value = ctrl.current_environment_label;
+    }
+
     if (noteEl) {
       if (ctrl.is_measuring) {
         noteEl.textContent =
@@ -363,10 +404,17 @@
 
   async function sendEsp32Control(action, targetSampleCount) {
     const noteEl = document.getElementById('esp32-ctrl-note');
+    const envSel = document.getElementById('esp32-env-type');
+    const envInp = document.getElementById('esp32-env-label');
     if (noteEl) noteEl.textContent = 'Đang gửi lệnh điều khiển tới máy chủ...';
     try {
       const body = { action };
       if (targetSampleCount != null) body.target_sample_count = targetSampleCount;
+      if (envSel && envSel.value) body.environment_type = envSel.value;
+      if (envInp) {
+        body.environment_label = envInp.value.trim();
+        delete envInp.dataset.userEdited;
+      }
       const res = await fetch('/api/v1/farms/devices/ESP32_SOIL_01/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -375,9 +423,45 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const ctrl = await res.json();
       renderDeviceControlState(ctrl);
+      if (action === 'set_environment' && noteEl) {
+        noteEl.textContent = `Đã gắn nhãn môi trường đo: "${ctrl.current_environment_label || ''}".`;
+      }
       await Promise.all([fetchRawHistoryAndRender(), fetchHistoryAndRender()]);
     } catch (err) {
       if (noteEl) noteEl.textContent = `Lỗi gửi lệnh điều khiển: ${err.message}`;
+    }
+  }
+
+  async function deleteRawRecord(rawId) {
+    if (!window.confirm(`Xóa mẫu đo thô #${rawId}? (Các bản ghi Trung vị đã chốt vẫn được giữ nguyên)`)) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/v1/telemetry/raw/${encodeURIComponent(rawId)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await Promise.all([fetchDeviceControl(), fetchRawHistoryAndRender()]);
+    } catch (err) {
+      console.error('Lỗi xóa mẫu thô:', err);
+    }
+  }
+
+  async function deleteRawBulk(scope) {
+    const msg =
+      scope === 'all'
+        ? 'Xóa TOÀN BỘ dữ liệu ở cột Thô? (Cột Trung vị đã tính vẫn được giữ nguyên)'
+        : 'Xóa tất cả mẫu thô đang gom dở (chưa chốt trung vị)?';
+    if (!window.confirm(msg)) return;
+    try {
+      const res = await fetch(
+        `/api/v1/telemetry/raw?device_id=ESP32_SOIL_01&scope=${encodeURIComponent(scope)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await Promise.all([fetchDeviceControl(), fetchRawHistoryAndRender()]);
+    } catch (err) {
+      console.error('Lỗi xóa hàng loạt mẫu thô:', err);
     }
   }
 
@@ -394,6 +478,9 @@
       .slice(0, 12)
       .map((row) => {
         const rowDate = SD.parseDateUTC(row.created_at);
+        const envHtml = row.environment_label
+          ? `<div class="env-tag-pill">${SD.escapeHtml(row.environment_label)}</div>`
+          : '';
         const rangePill =
           row.raw_start_id != null && row.raw_end_id != null
             ? `<span class="raw-range-pill mono-code">Từ #${SD.escapeHtml(row.raw_start_id)} → #${SD.escapeHtml(
@@ -411,7 +498,7 @@
               onmouseleave="highlightRawRange(null, null)"
               onclick="highlightRawRange(${row.raw_start_id ?? 'null'}, ${row.raw_end_id ?? 'null'})">
             <td class="log-id mono-code">#${SD.escapeHtml(row.id)}</td>
-            <td>${rangePill} ${formatQualityBadge(row.data_quality)}</td>
+            <td>${envHtml}<div>${rangePill} ${formatQualityBadge(row.data_quality)}</div></td>
             <td><div>${SD.escapeHtml(SD.formatTime(rowDate))}</div>${locHtml}</td>
             <td class="num-col"><span class="log-moisture">${Number(row.moisture).toFixed(1)}%</span> / ${Number(row.temperature).toFixed(1)}°C</td>
             <td class="num-col"><span class="log-ph">${Number(row.ph).toFixed(1)}</span> / ${Math.round(row.ec)}</td>
@@ -555,12 +642,24 @@
     }
   });
 
+  document.addEventListener('DOMContentLoaded', () => {
+    const envInp = document.getElementById('esp32-env-label');
+    if (envInp) {
+      envInp.addEventListener('input', () => {
+        envInp.dataset.userEdited = '1';
+      });
+    }
+  });
+
   const api = {
     fetchLatest,
     fetchHistoryAndRender,
     fetchRawHistoryAndRender,
     fetchDeviceControl,
     sendEsp32Control,
+    deleteRawRecord,
+    deleteRawBulk,
+    onEsp32EnvTypeChange,
     highlightRawRange,
     updateMetricStatus,
   };
@@ -568,5 +667,8 @@
   SD.telemetry = api;
   SD.registerModule('telemetry', api);
   window.sendEsp32Control = sendEsp32Control;
+  window.deleteRawRecord = deleteRawRecord;
+  window.deleteRawBulk = deleteRawBulk;
+  window.onEsp32EnvTypeChange = onEsp32EnvTypeChange;
   window.highlightRawRange = highlightRawRange;
 })();
