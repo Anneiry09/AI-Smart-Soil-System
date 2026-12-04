@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/ai_recommendation.dart';
+import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
 import '../models/zone_map_summary.dart';
@@ -272,5 +273,53 @@ class ApiService {
       return ZoneMapSummary.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
     }
     throw Exception(_extractError(res, 'Không thể tải bản đồ khu đất'));
+  }
+
+  static Future<DeviceControlState> fetchDeviceControl({
+    String deviceId = 'ESP32_SOIL_01',
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.get(Uri.parse('$root/farms/devices/$deviceId/control?heartbeat=false')),
+    );
+    if (res.statusCode == 200) {
+      return DeviceControlState.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+    }
+    throw Exception(_extractError(res, 'Không thể đọc trạng thái điều khiển ESP32'));
+  }
+
+  static Future<DeviceControlState> sendDeviceControl({
+    String deviceId = 'ESP32_SOIL_01',
+    required String action,
+    int? targetSampleCount,
+  }) async {
+    final payload = <String, dynamic>{'action': action};
+    if (targetSampleCount != null) {
+      payload['target_sample_count'] = targetSampleCount;
+    }
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/farms/devices/$deviceId/control'),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode(payload),
+      ),
+    );
+    if (res.statusCode == 200) {
+      return DeviceControlState.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+    }
+    throw Exception(_extractError(res, 'Không thể gửi lệnh điều khiển ESP32'));
+  }
+
+  static Future<List<RawSoilData>> fetchRawTelemetryHistory({
+    String deviceId = 'ESP32_SOIL_01',
+    int limit = 25,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.get(Uri.parse('$root/telemetry/raw/history?device_id=$deviceId&limit=$limit')),
+    );
+    if (res.statusCode == 200) {
+      final list = _decodeBody(res) as List<dynamic>;
+      return list.map((e) => RawSoilData.fromJson(Map<String, dynamic>.from(e))).toList();
+    }
+    throw Exception(_extractError(res, 'Không thể tải dữ liệu đo thô'));
   }
 }

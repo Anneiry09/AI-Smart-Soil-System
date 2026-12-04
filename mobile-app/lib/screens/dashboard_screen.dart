@@ -2,10 +2,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../models/ai_recommendation.dart';
+import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
 import '../services/api_service.dart';
 import '../widgets/ai_diagnosis_card.dart';
+import '../widgets/esp32_control_card.dart';
 import '../widgets/session_control_card.dart';
 import 'soil_map_screen.dart';
 
@@ -19,6 +21,10 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   SoilData? _latestData;
   List<SoilData> _history = [];
+  List<RawSoilData> _rawHistory = [];
+  DeviceControlState? _controlState;
+  bool _isControlBusy = false;
+  int _historyTabIndex = 0; // 0: Đã tính trung vị, 1: Dữ liệu thô
   AiRecommendation? _aiRecommendation;
   MeasurementSession? _activeSession;
   bool _isSessionBusy = false;
@@ -72,18 +78,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     try {
       final latest = await ApiService.fetchLatestTelemetry();
-      final history = await ApiService.fetchTelemetryHistory(limit: 10);
+      final history = await ApiService.fetchTelemetryHistory(limit: 12);
       final aiRec = await ApiService.fetchAiRecommendation();
       MeasurementSession? activeSess;
+      DeviceControlState? ctrlState;
+      List<RawSoilData> rawList = _rawHistory;
       try {
         final sessions = await ApiService.fetchSessions();
         activeSess = sessions.where((s) => s.isActive).firstOrNull;
+      } catch (_) {}
+      try {
+        ctrlState = await ApiService.fetchDeviceControl();
+      } catch (_) {}
+      try {
+        rawList = await ApiService.fetchRawTelemetryHistory(limit: 25);
       } catch (_) {}
 
       if (mounted) {
         setState(() {
           _latestData = latest;
           _history = history;
+          _rawHistory = rawList;
+          _controlState = ctrlState;
           _aiRecommendation = aiRec;
           _activeSession = activeSess;
           _isLoading = false;
@@ -200,6 +216,39 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     children: [
                       // Card trạng thái thiết bị & Thời gian
                       _buildHeaderCard(_latestData!, timeFormat),
+                      const SizedBox(height: 12),
+
+                      // Thẻ điều khiển ESP32 (Bật liên tục / Đo 1 lô 10 mẫu / Tắt)
+                      Esp32ControlCard(
+                        state: _controlState,
+                        isBusy: _isControlBusy,
+                        onCommand: (action, targetCount) async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          setState(() => _isControlBusy = true);
+                          try {
+                            final next = await ApiService.sendDeviceControl(
+                              deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+                              action: action,
+                              targetSampleCount: targetCount,
+                            );
+                            if (mounted) {
+                              setState(() => _controlState = next);
+                              _loadData(silent: true);
+                            }
+                          } catch (e) {
+                            if (mounted) {
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text(e.toString().replaceAll('Exception: ', '')),
+                                  backgroundColor: Colors.red.shade700,
+                                ),
+                              );
+                            }
+                          } finally {
+                            if (mounted) setState(() => _isControlBusy = false);
+                          }
+                        },
+                      ),
                       const SizedBox(height: 16),
 
                       // Tiêu đề nhóm thông số
@@ -572,8 +621,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // Widget hiển thị Lịch sử các lần đo gần đây
+  // Widget hiển thị 2 Tab Lịch sử: Đã tính trung vị (#từ -> #đến) & Dữ liệu đo thô
   Widget _buildHistorySection(List<SoilData> list, DateFormat formatter) {
+    final timeOnlyFmt = DateFormat('HH:mm:ss');
     return Card(
       elevation: 1,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -586,58 +636,148 @@ class _DashboardScreenState extends State<DashboardScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 const Text(
-                  'Lịch sử đo đạc gần đây',
+                  'Đối chiếu Thô & Trung vị',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                 ),
                 Text(
-                  '${list.length} bản ghi',
+                  _historyTabIndex == 0
+                      ? '${list.length} bản trung vị'
+                      : '${_rawHistory.length} mẫu thô',
                   style: const TextStyle(fontSize: 12, color: Colors.grey),
                 ),
               ],
             ),
-            const Divider(height: 18),
-            if (list.isEmpty)
-              const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(12.0),
-                  child: Text('Chưa có lịch sử đo đạc', style: TextStyle(color: Colors.grey)),
-                ),
-              )
-            else
-              ListView.separated(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: list.length,
-                separatorBuilder: (context, index) => const Divider(height: 12),
-                itemBuilder: (context, index) {
-                  final item = list[index];
-                  return Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            formatter.format(item.createdAt),
-                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
-                          ),
-                          Text(
-                            'Ẩm: ${item.moisture.toStringAsFixed(1)}% | Nhiệt: ${item.temperature.toStringAsFixed(1)}°C',
-                            style: const TextStyle(fontSize: 11, color: Colors.black54),
-                          ),
-                        ],
-                      ),
-                      Row(
-                        children: [
-                          _buildMiniBadge('pH ${item.ph.toStringAsFixed(1)}', item.phColor),
-                          const SizedBox(width: 4),
-                          _buildMiniBadge('${item.ec.toStringAsFixed(0)} µS', item.ecColor),
-                        ],
-                      ),
-                    ],
-                  );
-                },
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 0, label: Text('Đã tính trung vị')),
+                  ButtonSegment(value: 1, label: Text('Dữ liệu đo thô')),
+                ],
+                selected: {_historyTabIndex},
+                onSelectionChanged: (sel) => setState(() => _historyTabIndex = sel.first),
               ),
+            ),
+            const Divider(height: 18),
+            if (_historyTabIndex == 0) ...[
+              if (list.isEmpty)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(12.0),
+                    child: Text('Chưa có bản ghi trung vị', style: TextStyle(color: Colors.grey)),
+                  ),
+                )
+              else
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: list.length,
+                  separatorBuilder: (context, index) => const Divider(height: 12),
+                  itemBuilder: (context, index) {
+                    final item = list[index];
+                    final rangeText = (item.rawStartId != null && item.rawEndId != null)
+                        ? 'Từ #${item.rawStartId} → #${item.rawEndId} (${item.sampleCount} mẫu)'
+                        : '${item.sampleCount} mẫu';
+                    return Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Text(
+                                    'TV #${item.id ?? "-"}',
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  _buildMiniBadge(rangeText, Colors.blue.shade700),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${formatter.format(item.createdAt)} • Ẩm ${item.moisture.toStringAsFixed(1)}% • ${item.temperature.toStringAsFixed(1)}°C',
+                                style: const TextStyle(fontSize: 11, color: Colors.black54),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Row(
+                          children: [
+                            _buildMiniBadge('pH ${item.ph.toStringAsFixed(1)}', item.phColor),
+                            const SizedBox(width: 4),
+                            _buildMiniBadge('${item.ec.toStringAsFixed(0)} µS', item.ecColor),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
+                ),
+            ] else ...[
+              if (_rawHistory.isEmpty)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(12.0),
+                    child: Text(
+                      'Chưa có mẫu đo thô. Hãy bấm "Đo 1 lô (10 mẫu)" ở thẻ điều khiển ESP32.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.grey),
+                    ),
+                  ),
+                )
+              else
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: _rawHistory.length,
+                  separatorBuilder: (context, index) => const Divider(height: 10),
+                  itemBuilder: (context, index) {
+                    final raw = _rawHistory[index];
+                    final groupLabel = raw.medianRecordId != null
+                        ? '→ TV #${raw.medianRecordId}'
+                        : 'Đang gom';
+                    final qColor = raw.dataQuality == 'VALID'
+                        ? Colors.green
+                        : (raw.dataQuality == 'HARDWARE_ERROR' ? Colors.red : Colors.orange);
+                    return Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Text(
+                                  'Thô #${raw.id}',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  timeOnlyFmt.format(raw.createdAt),
+                                  style: const TextStyle(fontSize: 11, color: Colors.black54),
+                                ),
+                              ],
+                            ),
+                            Text(
+                              'Ẩm ${raw.moisture.toStringAsFixed(1)}% | ${raw.temperature.toStringAsFixed(1)}°C | pH ${raw.ph.toStringAsFixed(1)} | EC ${raw.ec.round()}',
+                              style: const TextStyle(fontSize: 11, color: Colors.black87),
+                            ),
+                          ],
+                        ),
+                        Row(
+                          children: [
+                            _buildMiniBadge(raw.dataQuality, qColor),
+                            const SizedBox(width: 4),
+                            _buildMiniBadge(groupLabel, Colors.blueGrey),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
+                ),
+            ],
           ],
         ),
       ),
