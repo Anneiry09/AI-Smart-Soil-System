@@ -1,4 +1,7 @@
+import io
+
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -273,5 +276,114 @@ def test_web_dashboard_contains_esp32_control_and_dual_columns():
         assert "/api/v1/telemetry/raw/history" in tel_js
         assert "raw_start_id" in tel_js
         assert "raw_end_id" in tel_js
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_environment_label_stamps_both_raw_and_median_and_exports_xlsx():
+    client, _ = _make_client()
+    try:
+        # Đặt môi trường nước chanh + tên tự do ngay trong lệnh start_batch
+        start = client.post(
+            "/api/v1/farms/devices/ESP32_ENV_01/control",
+            json={
+                "action": "start_batch",
+                "target_sample_count": 10,
+                "environment_type": "water_acid",
+                "environment_label": "Nước chanh pha 1:2",
+            },
+        )
+        assert start.status_code == 200
+        assert start.json()["current_environment_type"] == "water_acid"
+        assert start.json()["current_environment_label"] == "Nước chanh pha 1:2"
+
+        for _ in range(10):
+            r = client.post(
+                "/api/v1/telemetry/raw",
+                json=_valid_raw(device_id="ESP32_ENV_01", moisture=98.0, ec=750.0, ph=2.6),
+            )
+            assert r.status_code == 201
+            assert r.json()["environment_label"] == "Nước chanh pha 1:2"
+            assert r.json()["data_quality"] == "TEST_ENV"
+
+        # Kiểm tra cột Trung vị & cột Thô đều gắn đúng environment_label
+        med = client.get("/api/v1/telemetry/history?device_id=ESP32_ENV_01").json()
+        assert len(med) == 1
+        assert med[0]["environment_label"] == "Nước chanh pha 1:2"
+        assert med[0]["data_quality"] == "TEST_ENV"
+
+        raws = client.get("/api/v1/telemetry/raw/history?device_id=ESP32_ENV_01&limit=20").json()
+        assert len(raws) == 10
+        assert all(row["environment_label"] == "Nước chanh pha 1:2" for row in raws)
+
+        # Kiểm tra xuất Excel 2 sheet (/export-xlsx)
+        xlsx_res = client.get("/api/v1/telemetry/export-xlsx?device_id=ESP32_ENV_01")
+        assert xlsx_res.status_code == 200
+        assert "spreadsheetml" in xlsx_res.headers["content-type"]
+        wb = load_workbook(io.BytesIO(xlsx_res.content))
+        assert wb.sheetnames == ["Du_lieu_trung_vi", "Du_lieu_tho"]
+        assert wb["Du_lieu_trung_vi"].max_row == 2  # header + 1 median row
+        assert wb["Du_lieu_trung_vi"].cell(row=2, column=3).value == "Nước chanh pha 1:2"
+        assert wb["Du_lieu_tho"].max_row == 11  # header + 10 raw rows
+        assert wb["Du_lieu_tho"].cell(row=2, column=3).value == "Nước chanh pha 1:2"
+
+        # Kiểm tra xuất Excel riêng cột thô (/raw/export-xlsx)
+        raw_xlsx = client.get("/api/v1/telemetry/raw/export-xlsx?device_id=ESP32_ENV_01")
+        assert raw_xlsx.status_code == 200
+        wb_raw = load_workbook(io.BytesIO(raw_xlsx.content))
+        assert wb_raw.sheetnames == ["Du_lieu_tho"]
+        assert wb_raw["Du_lieu_tho"].max_row == 11
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_delete_raw_single_unconsumed_and_all_preserves_median():
+    client, _ = _make_client()
+    try:
+        # 1. Tạo 1 lô hoàn chỉnh 10 mẫu -> sinh 1 bản ghi Trung vị
+        client.post(
+            "/api/v1/farms/devices/ESP32_DEL_01/control",
+            json={
+                "action": "start_batch",
+                "target_sample_count": 10,
+                "environment_type": "field_production",
+                "environment_label": "Đất chậu A",
+            },
+        )
+        batch1_raw_ids = []
+        for _ in range(10):
+            r = client.post("/api/v1/telemetry/raw", json=_valid_raw(device_id="ESP32_DEL_01"))
+            batch1_raw_ids.append(r.json()["raw_record_id"])
+
+        # 2. Mở lượt đo liên tục, gửi 3 mẫu dở dang
+        client.post("/api/v1/farms/devices/ESP32_DEL_01/control", json={"action": "start_continuous"})
+        pending_ids = []
+        for _ in range(3):
+            r = client.post("/api/v1/telemetry/raw", json=_valid_raw(device_id="ESP32_DEL_01"))
+            pending_ids.append(r.json()["raw_record_id"])
+
+        # 3. Xóa 1 dòng thô đang gom dở -> collected_in_batch giảm từ 3 xuống 2
+        del_one = client.delete(f"/api/v1/telemetry/raw/{pending_ids[0]}")
+        assert del_one.status_code == 200
+        assert del_one.json()["deleted_count"] == 1
+        assert del_one.json()["remaining_in_batch"] == 2
+
+        # 4. Xóa các mẫu đang gom dở (scope=unconsumed) -> còn lại đúng 10 dòng đã chốt
+        del_unconsumed = client.delete("/api/v1/telemetry/raw?device_id=ESP32_DEL_01&scope=unconsumed")
+        assert del_unconsumed.status_code == 200
+        assert del_unconsumed.json()["deleted_count"] == 2
+        assert del_unconsumed.json()["remaining_in_batch"] == 0
+
+        # 5. Xóa 1 dòng thô đã chốt trung vị -> vẫn GIỮ NGUYÊN bản ghi trung vị!
+        del_consumed = client.delete(f"/api/v1/telemetry/raw/{batch1_raw_ids[0]}")
+        assert del_consumed.status_code == 200
+        assert len(client.get("/api/v1/telemetry/history?device_id=ESP32_DEL_01").json()) == 1
+
+        # 6. Xóa toàn bộ cột thô (scope=all) -> cột thô rỗng nhưng bản ghi Trung vị vẫn còn nguyên
+        del_all = client.delete("/api/v1/telemetry/raw?device_id=ESP32_DEL_01&scope=all")
+        assert del_all.status_code == 200
+        assert del_all.json()["deleted_count"] == 9
+        assert len(client.get("/api/v1/telemetry/raw/history?device_id=ESP32_DEL_01").json()) == 0
+        assert len(client.get("/api/v1/telemetry/history?device_id=ESP32_DEL_01").json()) == 1
     finally:
         app.dependency_overrides.clear()

@@ -59,6 +59,7 @@ class TelemetryRecord(Base):
     sample_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     raw_start_id: Mapped[Optional[int]] = mapped_column(BigIntPK, nullable=True)
     raw_end_id: Mapped[Optional[int]] = mapped_column(BigIntPK, nullable=True)
+    environment_label: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now(), index=True
@@ -98,6 +99,7 @@ class RawTelemetryRecord(Base):
     potassium: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     data_quality: Mapped[str] = mapped_column(String(20), nullable=False, default="VALID", server_default="VALID")
+    environment_label: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     median_record_id: Mapped[Optional[int]] = mapped_column(
         BigIntPK,
         ForeignKey("telemetry_records.id", ondelete="SET NULL"),
