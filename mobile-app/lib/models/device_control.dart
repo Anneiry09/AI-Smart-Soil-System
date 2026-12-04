@@ -8,6 +8,8 @@ class DeviceControlState {
   final int sampleIntervalMs;
   final int pollIntervalMs;
   final int controlEpoch;
+  final String currentEnvironmentType;
+  final String? currentEnvironmentLabel;
   final bool isOnline;
 
   const DeviceControlState({
@@ -20,6 +22,8 @@ class DeviceControlState {
     required this.sampleIntervalMs,
     required this.pollIntervalMs,
     required this.controlEpoch,
+    this.currentEnvironmentType = 'field_production',
+    this.currentEnvironmentLabel,
     required this.isOnline,
   });
 
@@ -34,6 +38,8 @@ class DeviceControlState {
       sampleIntervalMs: (json['sample_interval_ms'] as num?)?.toInt() ?? 1000,
       pollIntervalMs: (json['poll_interval_ms'] as num?)?.toInt() ?? 2000,
       controlEpoch: (json['control_epoch'] as num?)?.toInt() ?? 1,
+      currentEnvironmentType: (json['current_environment_type'] ?? 'field_production').toString(),
+      currentEnvironmentLabel: json['current_environment_label']?.toString(),
       isOnline: json['is_online'] == true,
     );
   }
@@ -51,6 +57,7 @@ class RawSoilData {
   final double phosphorus;
   final double potassium;
   final String dataQuality;
+  final String? environmentLabel;
   final int? medianRecordId;
   final DateTime createdAt;
 
@@ -66,6 +73,7 @@ class RawSoilData {
     required this.phosphorus,
     required this.potassium,
     required this.dataQuality,
+    this.environmentLabel,
     this.medianRecordId,
     required this.createdAt,
   });
@@ -89,6 +97,7 @@ class RawSoilData {
       phosphorus: (json['phosphorus'] as num?)?.toDouble() ?? 0.0,
       potassium: (json['potassium'] as num?)?.toDouble() ?? 0.0,
       dataQuality: (json['data_quality'] ?? 'VALID').toString(),
+      environmentLabel: json['environment_label']?.toString(),
       medianRecordId: (json['median_record_id'] as num?)?.toInt(),
       createdAt: parsedDate,
     );

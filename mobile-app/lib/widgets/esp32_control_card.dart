@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
 import '../models/device_control.dart';
 
-class Esp32ControlCard extends StatelessWidget {
+class Esp32ControlCard extends StatefulWidget {
   final DeviceControlState? state;
   final bool isBusy;
-  final Future<void> Function(String action, int? targetCount) onCommand;
+  final Future<void> Function(
+    String action,
+    int? targetCount,
+    String envType,
+    String envLabel,
+  ) onCommand;
 
   const Esp32ControlCard({
     super.key,
@@ -14,8 +19,69 @@ class Esp32ControlCard extends StatelessWidget {
   });
 
   @override
+  State<Esp32ControlCard> createState() => _Esp32ControlCardState();
+}
+
+class _Esp32ControlCardState extends State<Esp32ControlCard> {
+  static const Map<String, String> _envOptions = {
+    'field_production': 'Đất trồng thực tế',
+    'water_distilled': 'Nước cất',
+    'water_mineral': 'Nước khoáng',
+    'water_tap': 'Nước máy',
+    'water_acid': 'Nước chanh / Axit',
+    'water_alkaline': 'Nước kiềm / Baking soda',
+    'water_saline': 'Nước muối',
+    'air_idle': 'Ngoài không khí',
+    'other_test': 'Môi trường thử nghiệm',
+  };
+
+  late String _envType;
+  late TextEditingController _envLabelCtrl;
+  bool _userEditedLabel = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _envType = widget.state?.currentEnvironmentType ?? 'field_production';
+    _envLabelCtrl = TextEditingController(
+      text: widget.state?.currentEnvironmentLabel ?? _envOptions[_envType] ?? '',
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant Esp32ControlCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextState = widget.state;
+    if (nextState != null && !_userEditedLabel) {
+      if (_envOptions.containsKey(nextState.currentEnvironmentType)) {
+        _envType = nextState.currentEnvironmentType;
+      }
+      if (nextState.currentEnvironmentLabel != null &&
+          nextState.currentEnvironmentLabel!.isNotEmpty) {
+        _envLabelCtrl.text = nextState.currentEnvironmentLabel!;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _envLabelCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _trigger(String action, int? targetCount) async {
+    _userEditedLabel = false;
+    await widget.onCommand(
+      action,
+      targetCount,
+      _envType,
+      _envLabelCtrl.text.trim(),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final s = state;
+    final s = widget.state;
     final batchSize = s?.batchSize ?? 10;
     final collected = s?.collectedInBatch ?? 0;
     final progress = batchSize > 0 ? (collected / batchSize).clamp(0.0, 1.0) : 0.0;
@@ -100,6 +166,52 @@ class Esp32ControlCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 12),
+            // Chọn loại môi trường + Nhập tên môi trường tự do
+            DropdownButtonFormField<String>(
+              key: ValueKey<String>(_envType),
+              initialValue: _envType,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Loại môi trường đo',
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+              items: _envOptions.entries
+                  .map((e) => DropdownMenuItem<String>(value: e.key, child: Text(e.value)))
+                  .toList(),
+              onChanged: (val) {
+                if (val == null) return;
+                setState(() {
+                  _envType = val;
+                  if (!_userEditedLabel || _envOptions.values.contains(_envLabelCtrl.text.trim())) {
+                    _envLabelCtrl.text = _envOptions[val] ?? '';
+                  }
+                });
+              },
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _envLabelCtrl,
+                    onChanged: (_) => _userEditedLabel = true,
+                    decoration: const InputDecoration(
+                      labelText: 'Tên môi trường (gắn vào Thô & Trung vị)',
+                      hintText: 'vd: Đất chậu 1 - Sầu riêng',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: widget.isBusy ? null : () => _trigger('set_environment', null),
+                  child: const Text('Gắn nhãn', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
             Row(
               children: [
                 Expanded(
@@ -109,7 +221,7 @@ class Esp32ControlCard extends StatelessWidget {
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 10),
                     ),
-                    onPressed: isBusy ? null : () => onCommand('start_batch', 10),
+                    onPressed: widget.isBusy ? null : () => _trigger('start_batch', 10),
                     icon: const Icon(Icons.bolt, size: 17),
                     label: const Text('Đo 1 lô (10 mẫu)', style: TextStyle(fontSize: 12)),
                   ),
@@ -120,7 +232,7 @@ class Esp32ControlCard extends StatelessWidget {
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 10),
                     ),
-                    onPressed: isBusy ? null : () => onCommand('start_continuous', null),
+                    onPressed: widget.isBusy ? null : () => _trigger('start_continuous', null),
                     icon: const Icon(Icons.play_arrow, size: 17),
                     label: const Text('Đo liên tục', style: TextStyle(fontSize: 12)),
                   ),
@@ -132,7 +244,7 @@ class Esp32ControlCard extends StatelessWidget {
                     side: BorderSide(color: Colors.red.shade300),
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   ),
-                  onPressed: isBusy ? null : () => onCommand('stop', null),
+                  onPressed: widget.isBusy ? null : () => _trigger('stop', null),
                   child: const Icon(Icons.stop, size: 18),
                 ),
               ],

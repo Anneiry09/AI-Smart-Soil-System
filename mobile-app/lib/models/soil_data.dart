@@ -13,6 +13,7 @@ class SoilData {
   final int sampleCount;
   final int? rawStartId;
   final int? rawEndId;
+  final String? environmentLabel;
   final String? dataQuality;
   final DateTime createdAt;
 
@@ -29,6 +30,7 @@ class SoilData {
     this.sampleCount = 1,
     this.rawStartId,
     this.rawEndId,
+    this.environmentLabel,
     this.dataQuality,
     required this.createdAt,
   });
@@ -54,6 +56,7 @@ class SoilData {
       sampleCount: (json['sample_count'] as num?)?.toInt() ?? 1,
       rawStartId: (json['raw_start_id'] as num?)?.toInt(),
       rawEndId: (json['raw_end_id'] as num?)?.toInt(),
+      environmentLabel: json['environment_label']?.toString(),
       dataQuality: json['data_quality']?.toString(),
       createdAt: parsedDate,
     );

@@ -218,11 +218,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       _buildHeaderCard(_latestData!, timeFormat),
                       const SizedBox(height: 12),
 
-                      // Thẻ điều khiển ESP32 (Bật liên tục / Đo 1 lô 10 mẫu / Tắt)
+                      // Thẻ điều khiển ESP32 (Môi trường đo + Bật liên tục / Đo 1 lô 10 mẫu / Tắt)
                       Esp32ControlCard(
                         state: _controlState,
                         isBusy: _isControlBusy,
-                        onCommand: (action, targetCount) async {
+                        onCommand: (action, targetCount, envType, envLabel) async {
                           final messenger = ScaffoldMessenger.of(context);
                           setState(() => _isControlBusy = true);
                           try {
@@ -230,6 +230,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
                               action: action,
                               targetSampleCount: targetCount,
+                              environmentType: envType,
+                              environmentLabel: envLabel,
                             );
                             if (mounted) {
                               setState(() => _controlState = next);
@@ -621,6 +623,79 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  Future<void> _confirmDeleteSingleRaw(int rawId) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Xóa mẫu thô #$rawId?'),
+        content: const Text('Bản ghi Trung vị đã chốt (nếu có) vẫn được giữ nguyên.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Xóa'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await ApiService.deleteRawRecord(rawId);
+      if (mounted) {
+        messenger.showSnackBar(SnackBar(content: Text('Đã xóa mẫu thô #$rawId')));
+        _loadData(silent: true);
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text(e.toString().replaceAll('Exception: ', '')), backgroundColor: Colors.red.shade700),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmDeleteBulkRaw(String scope) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(scope == 'all' ? 'Xóa toàn bộ cột thô?' : 'Xóa các mẫu đang gom dở?'),
+        content: Text(
+          scope == 'all'
+              ? 'Toàn bộ bản ghi ở tab Dữ liệu thô sẽ bị xóa. Tab Trung vị vẫn được giữ nguyên.'
+              : 'Chỉ xóa các mẫu thô chưa chốt trung vị và đặt lại bộ đếm lô về 0.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Xác nhận xóa'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final count = await ApiService.deleteRawBulk(
+        deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+        scope: scope,
+      );
+      if (mounted) {
+        messenger.showSnackBar(SnackBar(content: Text('Đã xóa $count mẫu đo thô')));
+        _loadData(silent: true);
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text(e.toString().replaceAll('Exception: ', '')), backgroundColor: Colors.red.shade700),
+        );
+      }
+    }
+  }
+
   // Widget hiển thị 2 Tab Lịch sử: Đã tính trung vị (#từ -> #đến) & Dữ liệu đo thô
   Widget _buildHistorySection(List<SoilData> list, DateFormat formatter) {
     final timeOnlyFmt = DateFormat('HH:mm:ss');
@@ -659,6 +734,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 onSelectionChanged: (sel) => setState(() => _historyTabIndex = sel.first),
               ),
             ),
+            if (_historyTabIndex == 1) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _rawHistory.isEmpty ? null : () => _confirmDeleteBulkRaw('unconsumed'),
+                      icon: const Icon(Icons.cleaning_services, size: 15),
+                      label: const Text('Xóa đang gom', style: TextStyle(fontSize: 12)),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.red.shade700,
+                        side: BorderSide(color: Colors.red.shade300),
+                      ),
+                      onPressed: _rawHistory.isEmpty ? null : () => _confirmDeleteBulkRaw('all'),
+                      icon: const Icon(Icons.delete_sweep, size: 15),
+                      label: const Text('Xóa hết thô', style: TextStyle(fontSize: 12)),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const Divider(height: 18),
             if (_historyTabIndex == 0) ...[
               if (list.isEmpty)
@@ -686,14 +787,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
                                   Text(
                                     'TV #${item.id ?? "-"}',
                                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                                   ),
-                                  const SizedBox(width: 6),
                                   _buildMiniBadge(rangeText, Colors.blue.shade700),
+                                  if (item.environmentLabel != null && item.environmentLabel!.isNotEmpty)
+                                    _buildMiniBadge(item.environmentLabel!, Colors.teal.shade700),
                                 ],
                               ),
                               const SizedBox(height: 2),
@@ -721,7 +826,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   child: Padding(
                     padding: EdgeInsets.all(12.0),
                     child: Text(
-                      'Chưa có mẫu đo thô. Hãy bấm "Đo 1 lô (10 mẫu)" ở thẻ điều khiển ESP32.',
+                      'Chưa có mẫu đo thô. Hãy chọn môi trường rồi bấm "Đo 1 lô (10 mẫu)" ở thẻ điều khiển ESP32.',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: Colors.grey),
                     ),
@@ -744,34 +849,47 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     return Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Text(
-                                  'Thô #${raw.id}',
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  timeOnlyFmt.format(raw.createdAt),
-                                  style: const TextStyle(fontSize: 11, color: Colors.black54),
-                                ),
-                              ],
-                            ),
-                            Text(
-                              'Ẩm ${raw.moisture.toStringAsFixed(1)}% | ${raw.temperature.toStringAsFixed(1)}°C | pH ${raw.ph.toStringAsFixed(1)} | EC ${raw.ec.round()}',
-                              style: const TextStyle(fontSize: 11, color: Colors.black87),
-                            ),
-                          ],
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    'Thô #${raw.id}',
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                  ),
+                                  Text(
+                                    timeOnlyFmt.format(raw.createdAt),
+                                    style: const TextStyle(fontSize: 11, color: Colors.black54),
+                                  ),
+                                  if (raw.environmentLabel != null && raw.environmentLabel!.isNotEmpty)
+                                    _buildMiniBadge(raw.environmentLabel!, Colors.teal.shade700),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Ẩm ${raw.moisture.toStringAsFixed(1)}% | ${raw.temperature.toStringAsFixed(1)}°C | pH ${raw.ph.toStringAsFixed(1)} | EC ${raw.ec.round()}',
+                                style: const TextStyle(fontSize: 11, color: Colors.black87),
+                              ),
+                              const SizedBox(height: 2),
+                              Wrap(
+                                spacing: 4,
+                                children: [
+                                  _buildMiniBadge(raw.dataQuality, qColor),
+                                  _buildMiniBadge(groupLabel, Colors.blueGrey),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
-                        Row(
-                          children: [
-                            _buildMiniBadge(raw.dataQuality, qColor),
-                            const SizedBox(width: 4),
-                            _buildMiniBadge(groupLabel, Colors.blueGrey),
-                          ],
+                        IconButton(
+                          tooltip: 'Xóa mẫu thô #${raw.id}',
+                          icon: Icon(Icons.delete_outline, color: Colors.red.shade600, size: 20),
+                          onPressed: () => _confirmDeleteSingleRaw(raw.id),
                         ),
                       ],
                     );
