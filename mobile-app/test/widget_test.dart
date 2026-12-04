@@ -207,4 +207,82 @@ void main() {
     expect(median.sampleCount, 10);
     expect(median.environmentLabel, 'Đất chậu 1');
   });
+
+  test('AiRecommendation.fromJson parses backend crop_recommendations and soil_profile', () {
+    final backendJson = {
+      'device_id': 'ESP32_SOIL_01',
+      'ai_evaluation': {
+        'is_hardware_error': false,
+        'overall_title': 'Đất cân bằng tốt',
+        'overall_summary': 'Các chỉ số nằm trong ngưỡng an toàn.',
+        'primary_risk': 'Rủi ro thấp',
+        'risk_level': 'LOW',
+        'soil_health': {'code': 'TOT', 'health_score': 86.0},
+        'soil_profile': {
+          'profile_code': 'DAT_TRUNG_TINH_TOT',
+          'profile_name': 'Đất trung tính giàu ẩm',
+          'common_match': 'pH và độ ẩm cân đối',
+          'tags': ['pH 6.5', 'EC 820'],
+          'measurement_warnings': [],
+        },
+        'crop_recommendations': [
+          {'crop_vi': 'Lúa', 'crop_en': 'rice', 'confidence_percent': 88.5},
+        ],
+        'pillars': [
+          {
+            'title': 'Hóa tính',
+            'value_text': 'pH 6.5',
+            'status': 'TOT',
+            'status_vi': 'Tốt',
+            'short_note': 'Ổn định',
+          },
+        ],
+        'action_plan': [
+          {
+            'step': 1,
+            'priority': 'CHAM_SOC',
+            'priority_vi': 'Chăm sóc',
+            'title': 'Giữ ẩm',
+            'detail': 'Tưới nhẹ sáng sớm',
+          },
+        ],
+      },
+    };
+    final rec = AiRecommendation.fromJson(backendJson);
+    expect(rec.overallSummary, 'Các chỉ số nằm trong ngưỡng an toàn.');
+    expect(rec.soilProfile?.profileName, 'Đất trung tính giàu ẩm');
+    expect(rec.topCrops.first.cropNameVi, 'Lúa');
+    expect(rec.topCrops.first.confidencePercent, closeTo(88.5, 0.01));
+    expect(rec.pillars.first.shortNote, 'Ổn định');
+    expect(rec.actionPlan.first.priority, 'CHAM_SOC');
+  });
+
+  test('ZoneMapPoint.fromJson parses backend id, located_at, and soil_profile_code', () {
+    final pt = ZoneMapPoint.fromJson({
+      'id': 77,
+      'device_id': 'ESP32_SOIL_01',
+      'is_pinned_point': true,
+      'point_label': 'Góc Đông',
+      'latitude': 10.821,
+      'longitude': 106.621,
+      'located_at': '2026-12-04T09:00:00Z',
+      'sample_count': 10,
+      'moisture': 60.0,
+      'temperature': 27.0,
+      'ec': 780.0,
+      'ph': 6.4,
+      'nitrogen': 40.0,
+      'phosphorus': 22.0,
+      'potassium': 75.0,
+      'ai_evaluation': {
+        'health_score': 81.0,
+        'soil_profile_code': 'DAT_TRUNG_TINH_TOT',
+        'risk_level': 'LOW',
+      },
+    });
+    expect(pt.recordId, 77);
+    expect(pt.mode, 'PORTABLE');
+    expect(pt.measuredAt, isNotNull);
+    expect(pt.soilProfile, 'DAT_TRUNG_TINH_TOT');
+  });
 }

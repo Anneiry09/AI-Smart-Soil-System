@@ -122,10 +122,14 @@ class ZoneMapPoint {
     final ai = json['ai_evaluation'] is Map
         ? Map<String, dynamic>.from(json['ai_evaluation'])
         : null;
+    final rawTime = json['measured_at'] ?? json['located_at'] ?? json['created_at'];
+    final modeValue = json['mode'] ??
+        json['location_source'] ??
+        (json['is_pinned_point'] == true ? 'PORTABLE' : 'FIXED');
     return ZoneMapPoint(
-      recordId: (json['record_id'] as num?)?.toInt() ?? 0,
+      recordId: ((json['record_id'] ?? json['id']) as num?)?.toInt() ?? 0,
       deviceId: (json['device_id'] ?? 'ESP32_SOIL_01').toString(),
-      mode: (json['mode'] ?? 'PORTABLE').toString(),
+      mode: modeValue.toString(),
       pointLabel: json['point_label']?.toString(),
       latitude: (json['latitude'] as num).toDouble(),
       longitude: (json['longitude'] as num).toDouble(),
@@ -138,11 +142,9 @@ class ZoneMapPoint {
       nitrogen: (json['nitrogen'] as num?)?.toDouble() ?? 0.0,
       phosphorus: (json['phosphorus'] as num?)?.toDouble() ?? 0.0,
       potassium: (json['potassium'] as num?)?.toDouble() ?? 0.0,
-      measuredAt: json['measured_at'] != null
-          ? DateTime.tryParse(json['measured_at'].toString())?.toLocal()
-          : null,
+      measuredAt: rawTime != null ? DateTime.tryParse(rawTime.toString())?.toLocal() : null,
       healthScore: (ai?['health_score'] as num?)?.toDouble(),
-      soilProfile: ai?['soil_profile']?.toString(),
+      soilProfile: (ai?['soil_profile'] ?? ai?['soil_profile_code'])?.toString(),
       riskLevel: ai?['risk_level']?.toString(),
     );
   }
