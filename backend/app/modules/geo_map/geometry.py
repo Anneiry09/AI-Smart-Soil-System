@@ -9,7 +9,7 @@ Thuật toán hình học không gian cho bản đồ đất nông nghiệp:
 import math
 from typing import Any, Dict, List, Tuple
 
-EARTH_RADIUS_M = 6371000.0
+EARTH_RADIUS_M = 6371008.8
 METERS_PER_DEG_LAT = 111320.0
 
 
@@ -50,25 +50,30 @@ def compute_convex_hull(points: List[Tuple[float, float]]) -> List[Tuple[float, 
     return lower[:-1] + upper[:-1]
 
 
-def compute_polygon_area_m2(ring: List[Tuple[float, float]]) -> float:
-    """Tính diện tích đa giác (m²) bằng phép chiếu phẳng cục bộ quanh tâm + công thức Shoelace."""
+def compute_spherical_area_m2(ring: List[Tuple[float, float]]) -> float:
+    """
+    Tính diện tích bề mặt cầu trắc địa (m²) cho đa giác (lon, lat) bằng công thức Chamberlain–Duquette
+    trên bán kính trung bình Trái Đất WGS84 (R = 6,371,008.8 m), không cần PostGIS.
+    """
     if len(ring) < 3:
         return 0.0
 
-    avg_lat = sum(p[1] for p in ring) / len(ring)
-    avg_lon = sum(p[0] for p in ring) / len(ring)
-    m_per_deg_lon = METERS_PER_DEG_LAT * math.cos(math.radians(avg_lat))
-
-    xy = [((p[0] - avg_lon) * m_per_deg_lon, (p[1] - avg_lat) * METERS_PER_DEG_LAT) for p in ring]
-
-    area2 = 0.0
-    n = len(xy)
+    n = len(ring)
+    total = 0.0
     for i in range(n):
-        x1, y1 = xy[i]
-        x2, y2 = xy[(i + 1) % n]
-        area2 += x1 * y2 - x2 * y1
+        lon1 = math.radians(ring[i][0])
+        lat1 = math.radians(ring[i][1])
+        lon2 = math.radians(ring[(i + 1) % n][0])
+        lat2 = math.radians(ring[(i + 1) % n][1])
+        total += (lon2 - lon1) * (2.0 + math.sin(lat1) + math.sin(lat2))
 
-    return round(abs(area2) / 2.0, 2)
+    area = abs(total) * (EARTH_RADIUS_M ** 2) / 2.0
+    return round(area, 2)
+
+
+def compute_polygon_area_m2(ring: List[Tuple[float, float]]) -> float:
+    """Tính diện tích đa giác (m²) bằng công thức diện tích cầu trắc địa."""
+    return compute_spherical_area_m2(ring)
 
 
 def point_in_polygon(lon: float, lat: float, polygon: List[Tuple[float, float]]) -> bool:
