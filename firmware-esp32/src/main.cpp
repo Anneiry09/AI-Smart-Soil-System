@@ -9,6 +9,11 @@
 // Khởi tạo đối tượng ModbusMaster
 ModbusMaster node;
 
+// Trạng thái điều khiển từ xa (HTTP Polling + Piggyback)
+bool isMeasuring = false; // Mặc định TẮT khi cắm nguồn để không gửi rác
+unsigned long sampleIntervalMs = RAW_SEND_INTERVAL_MS;
+unsigned long pollIntervalMs = CONTROL_POLL_INTERVAL_MS;
+
 // Cấu trúc dữ liệu đo đạc cảm biến đất
 struct SoilData {
     float moisture;     // Độ ẩm đất (%)
@@ -194,6 +199,107 @@ bool sendTelemetryToServer(const SoilData& data) {
 }
 
 // ================================================================
+// HTTP POLLING: ĐỌC LỆNH BẬT/TẮT TỪ VPS (Khi đang tạm dừng)
+// ================================================================
+bool pollDeviceControl() {
+    if (WiFi.status() != WL_CONNECTED) {
+        isMeasuring = false;
+        return false;
+    }
+
+    HTTPClient http;
+    http.begin(API_CONTROL_URL);
+    http.setTimeout(4000);
+
+    int httpCode = http.GET();
+    if (httpCode == 200) {
+        String body = http.getString();
+        JsonDocument respDoc;
+        DeserializationError err = deserializeJson(respDoc, body);
+        if (!err) {
+            bool nextState = respDoc["is_measuring"] | false;
+            sampleIntervalMs = respDoc["sample_interval_ms"] | RAW_SEND_INTERVAL_MS;
+            pollIntervalMs = respDoc["poll_interval_ms"] | CONTROL_POLL_INTERVAL_MS;
+            const char* modeStr = respDoc["mode"] | "OFF";
+            if (nextState != isMeasuring) {
+                Serial.printf("[Control] Chuyen trang thai -> %s (mode=%s, interval=%lums)\n",
+                              nextState ? "BAT DO" : "TAM DUNG", modeStr, sampleIntervalMs);
+            }
+            isMeasuring = nextState;
+            http.end();
+            return true;
+        }
+        Serial.println("[Control] Loi parse JSON phan hoi /control");
+    } else {
+        Serial.printf("[Control] Khong doc duoc /control (Ma %d) -> giu TAM DUNG\n", httpCode);
+    }
+
+    isMeasuring = false;
+    http.end();
+    return false;
+}
+
+// ================================================================
+// GỬI 1 MẪU ĐO THÔ LÊN VPS + ĐỌC LỆNH PIGGYBACK (should_measure)
+// ================================================================
+bool sendRawSampleToServer(const SoilData& sample) {
+    if (WiFi.status() != WL_CONNECTED) {
+        Serial.println("[HTTP] Khong the gui mau tho: Wi-Fi chua ket noi!");
+        isMeasuring = false;
+        return false;
+    }
+
+    JsonDocument doc;
+    doc["device_id"]   = DEVICE_ID;
+    doc["moisture"]    = sample.moisture;
+    doc["temperature"] = sample.temperature;
+    doc["ec"]          = sample.ec;
+    doc["ph"]          = sample.ph;
+    doc["nitrogen"]    = sample.nitrogen;
+    doc["phosphorus"]  = sample.phosphorus;
+    doc["potassium"]   = sample.potassium;
+
+    String jsonPayload;
+    serializeJson(doc, jsonPayload);
+
+    HTTPClient http;
+    http.begin(API_RAW_TELEMETRY_URL);
+    http.addHeader("Content-Type", "application/json");
+    http.setTimeout(5000);
+
+    Serial.print("[RAW HTTP] Gui mau tho: ");
+    Serial.println(jsonPayload);
+
+    int httpCode = http.POST(jsonPayload);
+    bool isSuccess = false;
+    if (httpCode == 200 || httpCode == 201) {
+        String response = http.getString();
+        JsonDocument respDoc;
+        DeserializationError err = deserializeJson(respDoc, response);
+        if (!err) {
+            isMeasuring = respDoc["should_measure"] | false;
+            sampleIntervalMs = respDoc["sample_interval_ms"] | RAW_SEND_INTERVAL_MS;
+            int rawId = respDoc["raw_record_id"] | 0;
+            int medId = respDoc["median_record_id"] | 0;
+            int prog = respDoc["batch_progress"] | 0;
+            int bSize = respDoc["batch_size"] | 10;
+            Serial.printf("[RAW HTTP] OK (raw=#%d, lo=%d/%d, TV=#%d, tiep_tuc=%s)\n",
+                          rawId, prog, bSize, medId, isMeasuring ? "CO" : "TAT");
+            isSuccess = true;
+        } else {
+            Serial.printf("[RAW HTTP] Ma %d nhung loi JSON: %s\n", httpCode, response.c_str());
+        }
+    } else {
+        Serial.printf("[RAW HTTP] Loi gui mau tho (Ma %d: %s) -> dong bo lai /control\n",
+                      httpCode, http.errorToString(httpCode).c_str());
+        isMeasuring = false; // Vòng sau poll /control để đồng bộ lại trạng thái
+    }
+
+    http.end();
+    return isSuccess;
+}
+
+// ================================================================
 // SETUP
 // ================================================================
 void setup() {
@@ -202,7 +308,8 @@ void setup() {
 
     Serial.println("\n==========================================");
     Serial.println("  AI SMART SOIL SYSTEM - ESP32 NODE");
-    Serial.println("  Ket noi VPS: " API_SERVER_URL);
+    Serial.println("  Control URL: " API_CONTROL_URL);
+    Serial.println("  Raw URL:     " API_RAW_TELEMETRY_URL);
     Serial.println("==========================================\n");
 
     // Khởi tạo Serial2 cho kết nối RS485
@@ -214,33 +321,42 @@ void setup() {
     // Kết nối Wi-Fi
     ensureWiFiConnected();
 
-    Serial.println("[System] Khoi dong hoan tat. Bat dau chu ky do đac.");
+    Serial.println("[System] Khoi dong hoan tat. Mac dinh TAM DUNG, dang cho lenh tu VPS...");
 }
 
 // ================================================================
-// LOOP CHÍNH
+// LOOP CHÍNH (HTTP Polling khi tắt + Gửi mẫu thô 1s/lần khi bật)
 // ================================================================
 void loop() {
-    // 1. Đảm bảo kết nối Wi-Fi ổn định
     ensureWiFiConnected();
-
-    Serial.println("\n--- [BAT DAU CHU KY DOC CAM BIEN] ---");
-
-    // 2. Đọc cảm biến qua bộ lọc trung vị (Median Filter 5 mẫu)
-    SoilData soil = readFilteredSoilData();
-
-    if (soil.isValid) {
-        Serial.printf("[Cam bien] Am: %.1f%% | Nhiet: %.1f*C | EC: %.0f us/cm | pH: %.1f\n",
-                      soil.moisture, soil.temperature, soil.ec, soil.ph);
-        Serial.printf("[Dinh duong NPK] N: %.0f mg/kg | P: %.0f mg/kg | K: %.0f mg/kg\n",
-                      soil.nitrogen, soil.phosphorus, soil.potassium);
-
-        // 3. Gửi dữ liệu đã lọc sạch lên VPS
-        sendTelemetryToServer(soil);
-    } else {
-        Serial.println("[Canh bao] Khong doc duoc du lieu tu cam bien (Kiem tra nguon 12V hoac day A/B RS485)!");
+    if (WiFi.status() != WL_CONNECTED) {
+        isMeasuring = false;
+        delay(pollIntervalMs);
+        return;
     }
 
-    // 4. Nghỉ giữa các chu kỳ đo
-    delay(SEND_INTERVAL_MS);
+    // 1. Khi đang TẮT: chỉ poll nhẹ /control mỗi 2s, tuyệt đối không gửi rác
+    if (!isMeasuring) {
+        pollDeviceControl();
+        if (!isMeasuring) {
+            Serial.println("[Control] Dang TAM DUNG (cho lenh bat tu Web/App)...");
+            delay(pollIntervalMs);
+            return;
+        }
+    }
+
+    // 2. Khi đang BẬT: đọc 1 mẫu thô Modbus và gửi lên /api/v1/telemetry/raw
+    SoilData sample = readModbusSingleSample();
+    if (sample.isValid) {
+        Serial.printf("[Mau Tho] Am: %.1f%% | Nhiet: %.1f*C | EC: %.0f us/cm | pH: %.1f | NPK: %.0f-%.0f-%.0f\n",
+                      sample.moisture, sample.temperature, sample.ec, sample.ph,
+                      sample.nitrogen, sample.phosphorus, sample.potassium);
+        sendRawSampleToServer(sample);
+    } else {
+        Serial.println("[Canh bao] Khong doc duoc mau RS485! Kiem tra nguon 12V/day A-B.");
+        // Vẫn kiểm tra /control để kịp nhận lệnh TẮT nếu cảm biến đang bị tháo
+        pollDeviceControl();
+    }
+
+    delay(sampleIntervalMs);
 }
