@@ -43,3 +43,41 @@ def test_dashboard_css_tokens_and_light_invariants(client):
     assert "prefers-reduced-motion" in css
     assert ":focus-visible" in css
     assert "text-transform: uppercase" not in css.lower()
+
+
+def test_index_html_has_four_tabs_and_clean_structure(client):
+    res = client.get("/")
+    assert res.status_code == 200
+    html = res.text
+
+    assert "/static/css/dashboard.css" in html
+    for script in ("core.js", "telemetry.js", "ai.js", "map.js"):
+        assert f"/static/js/{script}" in html
+
+    assert "Be+Vietnam+Pro" in html
+    assert "IBM+Plex+Mono" in html
+    assert 'role="tablist"' in html
+    for tab in ("overview", "analytics", "map", "system"):
+        assert f'id="tab-btn-{tab}"' in html
+        assert f'id="panel-{tab}"' in html
+    assert 'id="ai-deep-analysis"' in html
+    assert "Smart Soil" in html
+    assert "<style>" not in html
+    for dark_hex in DARK_HEX_FORBIDDEN:
+        assert dark_hex not in html.lower()
+
+
+def test_core_js_exposes_tab_navigation_and_polling_contract(client):
+    res = client.get("/static/js/core.js")
+    assert res.status_code == 200
+    js = res.text
+    for symbol in (
+        "window.SoilDashboard",
+        "activateTab",
+        "onTabChange",
+        "parseDateUTC",
+        "formatTime",
+        "escapeHtml",
+        "manualRefresh",
+    ):
+        assert symbol in js
