@@ -258,3 +258,20 @@ def test_test_env_batch_creates_test_env_median_without_ai_or_clean_csv():
         assert len(raw_csv.text.strip().splitlines()) == 11
     finally:
         app.dependency_overrides.clear()
+
+
+def test_web_dashboard_contains_esp32_control_and_dual_columns():
+    client, _ = _make_client()
+    try:
+        html = client.get("/").text
+        tel_js = client.get("/static/js/telemetry.js").text
+        assert 'id="esp32-control-card"' in html
+        assert 'id="raw-logs-tbody"' in html
+        assert 'id="logs-tbody"' in html
+        assert "sendEsp32Control(" in html
+        assert "/api/v1/farms/devices/ESP32_SOIL_01/control" in tel_js
+        assert "/api/v1/telemetry/raw/history" in tel_js
+        assert "raw_start_id" in tel_js
+        assert "raw_end_id" in tel_js
+    finally:
+        app.dependency_overrides.clear()

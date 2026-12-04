@@ -243,42 +243,179 @@
     };
   }
 
+  function highlightRawRange(startId, endId) {
+    const rawRows = document.querySelectorAll('#raw-logs-tbody tr[data-raw-id]');
+    rawRows.forEach((tr) => {
+      const id = Number(tr.getAttribute('data-raw-id'));
+      const inRange = startId != null && endId != null && id >= Number(startId) && id <= Number(endId);
+      tr.classList.toggle('raw-row-highlight', inRange);
+    });
+  }
+
+  function formatQualityBadge(quality) {
+    if (quality === 'VALID') return '<span class="metric-badge badge-optimal">VALID</span>';
+    if (quality === 'HARDWARE_ERROR') return '<span class="metric-badge badge-danger">LỖI RS485</span>';
+    if (quality === 'TEST_ENV') return '<span class="metric-badge badge-warning">TEST_ENV</span>';
+    if (quality === 'AIR_IDLE') return '<span class="metric-badge badge-neutral">KHÔNG KHÍ</span>';
+    return `<span class="metric-badge badge-neutral">${SD.escapeHtml(quality || 'RAW')}</span>`;
+  }
+
+  function renderRawHistoryTable(list) {
+    const tbody = document.getElementById('raw-logs-tbody');
+    if (!tbody) return;
+    if (!list || list.length === 0) {
+      tbody.innerHTML =
+        '<tr><td colspan="6" style="text-align:center; padding:24px; color:var(--ink-secondary);">Chưa có mẫu đo thô. Hãy bấm "Đo 1 lô (10 mẫu)" hoặc "Bật đo liên tục".</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = list
+      .slice(0, 20)
+      .map((row) => {
+        const rowDate = SD.parseDateUTC(row.created_at);
+        const timeOnly = rowDate
+          ? rowDate.toLocaleTimeString('vi-VN', { hour12: false })
+          : '--:--:--';
+        const linkHtml = row.median_record_id
+          ? `<span class="raw-range-pill">→ TV #${SD.escapeHtml(row.median_record_id)}</span>`
+          : '<span class="log-muted">Đang gom...</span>';
+        return `
+          <tr data-raw-id="${SD.escapeHtml(row.id)}" data-median-id="${SD.escapeHtml(row.median_record_id || '')}">
+            <td class="log-id mono-code">#${SD.escapeHtml(row.id)}</td>
+            <td class="tabular-nums">${SD.escapeHtml(timeOnly)}</td>
+            <td class="num-col"><span class="log-moisture">${Number(row.moisture).toFixed(1)}%</span> / ${Number(row.temperature).toFixed(1)}°C</td>
+            <td class="num-col"><span class="log-ph">${Number(row.ph).toFixed(1)}</span> / ${Math.round(row.ec)}</td>
+            <td class="num-col">${Math.round(row.nitrogen || 0)}-${Math.round(row.phosphorus || 0)}-${Math.round(row.potassium || 0)}</td>
+            <td>${formatQualityBadge(row.data_quality)} ${linkHtml}</td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  async function fetchRawHistoryAndRender() {
+    try {
+      const res = await fetch('/api/v1/telemetry/raw/history?device_id=ESP32_SOIL_01&limit=30');
+      if (!res.ok) return;
+      const list = await res.json();
+      renderRawHistoryTable(Array.isArray(list) ? list : []);
+    } catch (err) {
+      console.warn('Cảnh báo tải dữ liệu thô:', err);
+    }
+  }
+
+  function renderDeviceControlState(ctrl) {
+    const badge = document.getElementById('esp32-ctrl-badge');
+    const batchText = document.getElementById('esp32-batch-text');
+    const batchFill = document.getElementById('esp32-batch-fill');
+    const noteEl = document.getElementById('esp32-ctrl-note');
+    if (!ctrl) return;
+
+    const batchSize = ctrl.batch_size || 10;
+    const collected = ctrl.collected_in_batch || 0;
+    const pct = Math.min(100, Math.round((collected / batchSize) * 100));
+
+    if (batchText) {
+      batchText.textContent = `Tiến độ lô: ${collected}/${batchSize} mẫu (Lượt #${ctrl.control_epoch || 1})`;
+    }
+    if (batchFill) {
+      batchFill.style.width = `${pct}%`;
+    }
+    if (badge) {
+      if (ctrl.mode === 'SINGLE_BATCH') {
+        badge.className = 'metric-badge badge-warning';
+        badge.textContent = `Đang đo 1 lô (${collected}/${ctrl.target_sample_count || batchSize} mẫu)`;
+      } else if (ctrl.mode === 'CONTINUOUS') {
+        badge.className = 'metric-badge badge-optimal';
+        badge.textContent = 'Đang đo liên tục (1s/mẫu)';
+      } else if (ctrl.is_online) {
+        badge.className = 'metric-badge badge-neutral';
+        badge.textContent = 'ESP32 Online • Đang tạm dừng';
+      } else {
+        badge.className = 'metric-badge badge-danger';
+        badge.textContent = 'ESP32 Ngoại tuyến • Đang tắt';
+      }
+    }
+    if (noteEl) {
+      if (ctrl.is_measuring) {
+        noteEl.textContent =
+          ctrl.mode === 'SINGLE_BATCH'
+            ? 'ESP32 đang gửi từng mẫu thô mỗi 1 giây. Đủ 10 mẫu sẽ tự tính trung vị và tự ngắt để tránh rác.'
+            : 'ESP32 đang đo liên tục (1s/mẫu), cứ đủ 10 mẫu thô tự chốt 1 bản ghi trung vị. Bấm Tắt ESP32 khi muốn đổi môi trường.';
+      } else {
+        noteEl.textContent = ctrl.is_online
+          ? 'ESP32 đang kết nối và chờ lệnh (poll mỗi 2 giây). Bấm "Đo 1 lô" hoặc "Bật đo liên tục" để bắt đầu.'
+          : 'ESP32 đang tạm dừng và chưa gửi nhịp poll gần đây. Kiểm tra nguồn / Wi-Fi mạch ESP32.';
+      }
+    }
+  }
+
+  async function fetchDeviceControl() {
+    try {
+      const res = await fetch('/api/v1/farms/devices/ESP32_SOIL_01/control?heartbeat=false');
+      if (!res.ok) return;
+      const ctrl = await res.json();
+      renderDeviceControlState(ctrl);
+    } catch (err) {
+      console.warn('Cảnh báo đọc trạng thái điều khiển ESP32:', err);
+    }
+  }
+
+  async function sendEsp32Control(action, targetSampleCount) {
+    const noteEl = document.getElementById('esp32-ctrl-note');
+    if (noteEl) noteEl.textContent = 'Đang gửi lệnh điều khiển tới máy chủ...';
+    try {
+      const body = { action };
+      if (targetSampleCount != null) body.target_sample_count = targetSampleCount;
+      const res = await fetch('/api/v1/farms/devices/ESP32_SOIL_01/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const ctrl = await res.json();
+      renderDeviceControlState(ctrl);
+      await Promise.all([fetchRawHistoryAndRender(), fetchHistoryAndRender()]);
+    } catch (err) {
+      if (noteEl) noteEl.textContent = `Lỗi gửi lệnh điều khiển: ${err.message}`;
+    }
+  }
+
   function renderHistoryTable(list) {
     const tbody = document.getElementById('logs-tbody');
     if (!tbody) return;
     if (!list || list.length === 0) {
       tbody.innerHTML =
-        '<tr><td colspan="9" style="text-align:center; padding:24px; color:var(--ink-secondary);">Chưa có dữ liệu lịch sử đo đạc.</td></tr>';
+        '<tr><td colspan="6" style="text-align:center; padding:24px; color:var(--ink-secondary);">Chưa có bản ghi trung vị nào.</td></tr>';
       return;
     }
 
     tbody.innerHTML = list
-      .slice(0, 10)
+      .slice(0, 12)
       .map((row) => {
         const rowDate = SD.parseDateUTC(row.created_at);
-        const locDate = row.located_at ? SD.parseDateUTC(row.located_at) : null;
+        const rangePill =
+          row.raw_start_id != null && row.raw_end_id != null
+            ? `<span class="raw-range-pill mono-code">Từ #${SD.escapeHtml(row.raw_start_id)} → #${SD.escapeHtml(
+                row.raw_end_id
+              )} (${row.sample_count || 10} mẫu)</span>`
+            : `<span class="metric-badge badge-neutral">${row.sample_count || 1} mẫu</span>`;
         const locHtml =
           row.latitude != null && row.longitude != null
-            ? `<div class="log-loc-main">${SD.escapeHtml(row.location_label || 'Điểm đo')}: <span class="mono-code">${Number(
-                row.latitude
-              ).toFixed(5)}, ${Number(row.longitude).toFixed(5)}</span></div><div class="log-loc-sub">${
-                locDate ? SD.escapeHtml(SD.formatTime(locDate)) : '--'
-              }</div>`
-            : '<span class="log-muted">Chưa định vị</span>';
+            ? `<div class="log-loc-sub">${SD.escapeHtml(row.point_label || row.location_label || 'Đã gắn GPS')}</div>`
+            : '';
 
         return `
-          <tr>
-            <td class="log-id">#${SD.escapeHtml(row.id)}</td>
-            <td>${SD.escapeHtml(SD.formatTime(rowDate))}</td>
-            <td>${locHtml}</td>
-            <td class="num-col">${row.sample_count || 1}</td>
-            <td class="num-col log-moisture">${Number(row.moisture).toFixed(1)}%</td>
-            <td class="num-col">${Number(row.temperature).toFixed(1)}°C</td>
-            <td class="num-col log-ph">${Number(row.ph).toFixed(1)}</td>
-            <td class="num-col">${Math.round(row.ec)}</td>
-            <td class="num-col">${Math.round(row.nitrogen || 0)} - ${Math.round(
-              row.phosphorus || 0
-            )} - ${Math.round(row.potassium || 0)}</td>
+          <tr class="median-row-interactive"
+              onmouseenter="highlightRawRange(${row.raw_start_id ?? 'null'}, ${row.raw_end_id ?? 'null'})"
+              onmouseleave="highlightRawRange(null, null)"
+              onclick="highlightRawRange(${row.raw_start_id ?? 'null'}, ${row.raw_end_id ?? 'null'})">
+            <td class="log-id mono-code">#${SD.escapeHtml(row.id)}</td>
+            <td>${rangePill} ${formatQualityBadge(row.data_quality)}</td>
+            <td><div>${SD.escapeHtml(SD.formatTime(rowDate))}</div>${locHtml}</td>
+            <td class="num-col"><span class="log-moisture">${Number(row.moisture).toFixed(1)}%</span> / ${Number(row.temperature).toFixed(1)}°C</td>
+            <td class="num-col"><span class="log-ph">${Number(row.ph).toFixed(1)}</span> / ${Math.round(row.ec)}</td>
+            <td class="num-col">${Math.round(row.nitrogen || 0)}-${Math.round(row.phosphorus || 0)}-${Math.round(row.potassium || 0)}</td>
           </tr>
         `;
       })
@@ -421,9 +558,15 @@
   const api = {
     fetchLatest,
     fetchHistoryAndRender,
+    fetchRawHistoryAndRender,
+    fetchDeviceControl,
+    sendEsp32Control,
+    highlightRawRange,
     updateMetricStatus,
   };
 
   SD.telemetry = api;
   SD.registerModule('telemetry', api);
+  window.sendEsp32Control = sendEsp32Control;
+  window.highlightRawRange = highlightRawRange;
 })();

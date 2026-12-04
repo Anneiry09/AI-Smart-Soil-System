@@ -78,6 +78,41 @@
 
   <main class="workspace-main">
 
+    <!-- THANH ĐIỀU KHIỂN ESP32 (HTTP POLLING: ĐO 1 LÔ 10 MẪU / LIÊN TỤC / TẮT) -->
+    <section class="surface-card esp32-control-card" id="esp32-control-card" aria-label="Điều khiển thiết bị đo ESP32">
+      <div class="esp32-ctrl-row">
+        <div class="esp32-ctrl-info">
+          <div class="esp32-ctrl-head">
+            <span class="esp32-ctrl-title">
+              <i class="fa-solid fa-microchip" style="color: var(--accent-botanical);" aria-hidden="true"></i>
+              Điều khiển nhận/gửi ESP32
+            </span>
+            <span class="metric-badge badge-neutral" id="esp32-ctrl-badge">Đang tạm dừng (Chờ lệnh)</span>
+            <span class="mono-code esp32-batch-text" id="esp32-batch-text">Tiến độ lô: 0/10 mẫu</span>
+          </div>
+          <div class="esp32-progress-track" aria-label="Tiến độ gom 10 mẫu thô">
+            <div class="esp32-progress-fill" id="esp32-batch-fill" style="width: 0%;"></div>
+          </div>
+          <p class="esp32-ctrl-note" id="esp32-ctrl-note">Mặc định ESP32 tạm dừng khi cắm nguồn để tránh dữ liệu rác. Chọn đo 1 lô 10 mẫu tự tắt hoặc bật đo liên tục.</p>
+        </div>
+
+        <div class="esp32-ctrl-actions">
+          <button type="button" class="btn btn-primary" id="btn-esp32-batch" onclick="sendEsp32Control('start_batch', 10)">
+            <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+            <span>Đo 1 lô (10 mẫu → Tự tắt)</span>
+          </button>
+          <button type="button" class="btn btn-secondary" id="btn-esp32-cont" onclick="sendEsp32Control('start_continuous')">
+            <i class="fa-solid fa-play" aria-hidden="true"></i>
+            <span>Bật đo liên tục</span>
+          </button>
+          <button type="button" class="btn btn-danger-outline" id="btn-esp32-stop" onclick="sendEsp32Control('stop')">
+            <i class="fa-solid fa-stop" aria-hidden="true"></i>
+            <span>Tắt ESP32</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
     <!-- ===================================================================
          TAB 1: TỔNG QUAN & AI
          =================================================================== -->
@@ -389,40 +424,75 @@
           </article>
         </div>
 
-        <section class="surface-card">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title"><i class="fa-solid fa-clock-rotate-left" style="color: var(--accent-botanical);" aria-hidden="true"></i> Nhật ký dữ liệu đo đạc gần nhất</h2>
-              <p class="section-subtitle">Hiển thị tối đa 10 bản ghi mới nhất kèm tọa độ và số mẫu trung vị</p>
+        <!-- 2 CỘT SONG SONG: DỮ LIỆU ĐO THÔ (CHƯA TÍNH TRUNG VỊ) | DỮ LIỆU ĐÃ TÍNH TRUNG VỊ -->
+        <section class="dual-logs-grid" aria-label="Đối chiếu dữ liệu đo thô và dữ liệu trung vị">
+          <!-- Cột Trái: Dữ liệu đo thô -->
+          <article class="surface-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title"><i class="fa-solid fa-wave-square" style="color: var(--accent-water);" aria-hidden="true"></i> Cột 1: Dữ liệu đo thô (Chưa tính trung vị)</h2>
+                <p class="section-subtitle">Từng mẫu Modbus gửi trực tiếp từ ESP32 mỗi 1 giây</p>
+              </div>
+              <a href="/api/v1/telemetry/raw/export-csv?device_id=ESP32_SOIL_01" download class="btn btn-secondary">
+                <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
+                <span>CSV thô</span>
+              </a>
             </div>
-            <a href="/api/v1/telemetry/history?limit=50" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
-              <i class="fa-solid fa-code" aria-hidden="true"></i>
-              <span>Xem dữ liệu JSON</span>
-            </a>
-          </div>
 
-          <div class="table-scroll">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Mã số</th>
-                  <th>Thời gian đo (VN)</th>
-                  <th>Vị trí và thời gian gắn điểm</th>
-                  <th class="num-col">Mẫu</th>
-                  <th class="num-col">Độ ẩm (%)</th>
-                  <th class="num-col">Nhiệt độ (°C)</th>
-                  <th class="num-col">pH</th>
-                  <th class="num-col">EC (µS/cm)</th>
-                  <th class="num-col">N - P - K (mg/kg)</th>
-                </tr>
-              </thead>
-              <tbody id="logs-tbody">
-                <tr>
-                  <td colspan="9" style="text-align: center; padding: 24px; color: var(--ink-secondary);">Đang tải dữ liệu từ máy chủ...</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID thô</th>
+                    <th>Thời gian</th>
+                    <th class="num-col">Ẩm / Nhiệt</th>
+                    <th class="num-col">pH / EC</th>
+                    <th class="num-col">N-P-K</th>
+                    <th>Chất lượng / Nhóm</th>
+                  </tr>
+                </thead>
+                <tbody id="raw-logs-tbody">
+                  <tr>
+                    <td colspan="6" style="text-align: center; padding: 24px; color: var(--ink-secondary);">Chưa có mẫu đo thô. Hãy bấm "Đo 1 lô (10 mẫu)" hoặc "Bật đo liên tục".</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+
+          <!-- Cột Phải: Dữ liệu đã tính trung vị -->
+          <article class="surface-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title"><i class="fa-solid fa-filter" style="color: var(--accent-botanical);" aria-hidden="true"></i> Cột 2: Dữ liệu đã tính trung vị</h2>
+                <p class="section-subtitle">Ghi rõ tính từ bản ghi thô nào → nào (chạm dòng để làm nổi bật dải thô)</p>
+              </div>
+              <a href="/api/v1/telemetry/history?limit=50" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+                <i class="fa-solid fa-code" aria-hidden="true"></i>
+                <span>JSON</span>
+              </a>
+            </div>
+
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID TV</th>
+                    <th>Nguồn thô (Từ ID → ID)</th>
+                    <th>Thời gian &amp; Vị trí</th>
+                    <th class="num-col">Ẩm / Nhiệt</th>
+                    <th class="num-col">pH / EC</th>
+                    <th class="num-col">N-P-K</th>
+                  </tr>
+                </thead>
+                <tbody id="logs-tbody">
+                  <tr>
+                    <td colspan="6" style="text-align: center; padding: 24px; color: var(--ink-secondary);">Đang tải dữ liệu từ máy chủ...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
         </section>
       </div>
     </section>

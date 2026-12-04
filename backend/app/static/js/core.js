@@ -120,8 +120,10 @@
     isRefreshingTelemetry = true;
     try {
       const tasks = [];
+      if (typeof tel.fetchDeviceControl === 'function') tasks.push(tel.fetchDeviceControl());
       if (typeof tel.fetchLatest === 'function') tasks.push(tel.fetchLatest());
       if (typeof tel.fetchHistoryAndRender === 'function') tasks.push(tel.fetchHistoryAndRender());
+      if (typeof tel.fetchRawHistoryAndRender === 'function') tasks.push(tel.fetchRawHistoryAndRender());
       await Promise.all(tasks);
     } finally {
       isRefreshingTelemetry = false;
