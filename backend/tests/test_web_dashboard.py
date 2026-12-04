@@ -81,3 +81,24 @@ def test_core_js_exposes_tab_navigation_and_polling_contract(client):
         "manualRefresh",
     ):
         assert symbol in js
+
+
+def test_telemetry_js_uses_light_chart_palette_and_handles_empty_states(client):
+    res = client.get("/static/js/telemetry.js")
+    assert res.status_code == 200
+    js = res.text
+    for symbol in (
+        "fetchLatest",
+        "fetchHistoryAndRender",
+        "updateMetricStatus",
+        "NO_DATA",
+        "badge-optimal",
+        "badge-warning",
+        "badge-danger",
+    ):
+        assert symbol in js
+    assert "rgba(15, 25, 43" not in js
+    assert "rgba(255, 255, 255, 0.04)" not in js
+    assert "Be Vietnam Pro" in js
+    for dark_hex in DARK_HEX_FORBIDDEN:
+        assert dark_hex not in js.lower()
