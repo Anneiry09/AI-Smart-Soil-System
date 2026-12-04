@@ -11,10 +11,15 @@ from app.core.security import verify_device_api_key
 from app.modules.farms.models import Device
 from app.modules.recommendations.service import run_and_persist_ai_evaluation
 from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
-from app.modules.telemetry.quality import apply_calibration, classify_telemetry_quality
+from app.modules.telemetry.quality import (
+    ENVIRONMENT_DEFAULT_LABELS,
+    apply_calibration,
+    classify_telemetry_quality,
+)
 from app.modules.telemetry.schemas import (
     DeviceControlCommand,
     DeviceControlState,
+    RawDeleteResponse,
     RawIngestionResponse,
     RawTelemetryCreate,
 )
@@ -83,6 +88,11 @@ def _serialize_control_state(device: Device, now: datetime) -> DeviceControlStat
         sample_interval_ms=int(device.sample_interval_ms or 1000),
         poll_interval_ms=DEFAULT_POLL_INTERVAL_MS,
         control_epoch=int(device.control_epoch or 1),
+        current_environment_type=device.current_environment_type or "field_production",
+        current_environment_label=(
+            device.current_environment_label
+            or ENVIRONMENT_DEFAULT_LABELS.get(device.current_environment_type or "field_production", "Đất trồng thực tế")
+        ),
         last_seen_at=device.last_seen_at,
         is_online=is_online,
     )
@@ -112,6 +122,23 @@ def apply_device_control_command(
 
     if cmd.sample_interval_ms is not None:
         device.sample_interval_ms = cmd.sample_interval_ms
+
+    if cmd.environment_type is not None:
+        device.current_environment_type = cmd.environment_type
+    if cmd.environment_label is not None:
+        cleaned = cmd.environment_label.strip()
+        device.current_environment_label = cleaned or ENVIRONMENT_DEFAULT_LABELS.get(
+            device.current_environment_type or "field_production", "Đất trồng thực tế"
+        )
+    elif cmd.environment_type is not None and not device.current_environment_label:
+        device.current_environment_label = ENVIRONMENT_DEFAULT_LABELS.get(
+            cmd.environment_type, cmd.environment_type
+        )
+
+    if cmd.action == "set_environment":
+        db.commit()
+        db.refresh(device)
+        return _serialize_control_state(device, now)
 
     # Mọi lệnh chuyển trạng thái đều tăng control_epoch để tách sạch lô cũ/mới
     device.control_epoch = int(device.control_epoch or 1) + 1
@@ -185,7 +212,17 @@ def ingest_raw_sample(
         .filter(MeasurementSession.device_id == payload.device_id, MeasurementSession.is_active.is_(True))
         .first()
     )
-    env_type = active_session.environment_type if active_session else None
+    env_type = (
+        active_session.environment_type
+        if active_session
+        else (device.current_environment_type or "field_production")
+    )
+    env_label = (
+        (payload.environment_label or "").strip()
+        or (device.current_environment_label or "").strip()
+        or (active_session.session_name if active_session else "")
+        or ENVIRONMENT_DEFAULT_LABELS.get(env_type, "Đất trồng thực tế")
+    )
 
     raw_dict = {
         "moisture": round(payload.moisture, 2),
@@ -220,6 +257,7 @@ def ingest_raw_sample(
         phosphorus=raw_dict["phosphorus"],
         potassium=raw_dict["potassium"],
         data_quality=data_quality,
+        environment_label=env_label,
         median_record_id=None,
     )
     if payload.timestamp is not None:
@@ -304,6 +342,7 @@ def ingest_raw_sample(
                 sample_count=len(batch_rows),
                 raw_start_id=raw_start_id,
                 raw_end_id=raw_end_id,
+                environment_label=env_label,
             )
             db.add(median_rec)
             db.flush()
@@ -337,6 +376,7 @@ def ingest_raw_sample(
             status="recorded",
             raw_record_id=raw_row.id,
             data_quality=data_quality,
+            environment_label=env_label,
             median_record_id=median_record_id,
             raw_start_id=raw_start_id,
             raw_end_id=raw_end_id,
@@ -347,3 +387,53 @@ def ingest_raw_sample(
             control_epoch=int(device.control_epoch or 1),
         ),
     )
+
+
+def delete_single_raw_record(db: Session, raw_id: int) -> RawDeleteResponse:
+    """Xóa 1 dòng dữ liệu đo thô. Giữ nguyên bản ghi Trung vị nếu dòng đã chốt."""
+    row = db.query(RawTelemetryRecord).filter(RawTelemetryRecord.id == raw_id).first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Không tìm thấy bản ghi thô #{raw_id}")
+
+    device = db.query(Device).filter(Device.device_id == row.device_id).first()
+    remaining = int(device.collected_in_batch or 0) if device else 0
+
+    if (
+        device is not None
+        and row.median_record_id is None
+        and row.data_quality != "HARDWARE_ERROR"
+        and int(row.control_epoch or 0) == int(device.control_epoch or 0)
+    ):
+        remaining = max(0, remaining - 1)
+        device.collected_in_batch = remaining
+
+    db.delete(row)
+    db.commit()
+    return RawDeleteResponse(deleted_count=1, remaining_in_batch=remaining, scope="single")
+
+
+def delete_raw_records_bulk(
+    db: Session,
+    device_id: Optional[str] = None,
+    scope: str = "unconsumed",
+) -> RawDeleteResponse:
+    """Xóa hàng loạt cột thô: 'unconsumed' (đang gom dở) hoặc 'all' (toàn bộ cột thô). Giữ nguyên Trung vị."""
+    if scope not in {"unconsumed", "all"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="scope phải là 'unconsumed' hoặc 'all'")
+
+    query = db.query(RawTelemetryRecord)
+    if device_id:
+        query = query.filter(RawTelemetryRecord.device_id == device_id)
+    if scope == "unconsumed":
+        query = query.filter(RawTelemetryRecord.median_record_id.is_(None))
+
+    deleted_count = query.delete(synchronize_session=False)
+
+    dev_q = db.query(Device)
+    if device_id:
+        dev_q = dev_q.filter(Device.device_id == device_id)
+    for dev in dev_q.all():
+        dev.collected_in_batch = 0
+
+    db.commit()
+    return RawDeleteResponse(deleted_count=int(deleted_count), remaining_in_batch=0, scope=scope)

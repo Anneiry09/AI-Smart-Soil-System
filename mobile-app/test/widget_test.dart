@@ -151,12 +151,16 @@ void main() {
       'sample_interval_ms': 1000,
       'poll_interval_ms': 2000,
       'control_epoch': 3,
+      'current_environment_type': 'water_acid',
+      'current_environment_label': 'Nước chanh',
       'is_online': true,
     });
     expect(batch.isMeasuring, true);
     expect(batch.mode, 'SINGLE_BATCH');
     expect(batch.collectedInBatch, 4);
     expect(batch.targetSampleCount, 10);
+    expect(batch.currentEnvironmentType, 'water_acid');
+    expect(batch.currentEnvironmentLabel, 'Nước chanh');
     expect(batch.isOnline, true);
   });
 
@@ -173,11 +177,13 @@ void main() {
       'phosphorus': 25.0,
       'potassium': 61.0,
       'data_quality': 'VALID',
+      'environment_label': 'Đất chậu 1',
       'median_record_id': 12,
       'created_at': '2026-12-04T09:00:00Z',
     });
     expect(raw.id, 105);
     expect(raw.medianRecordId, 12);
+    expect(raw.environmentLabel, 'Đất chậu 1');
 
     final median = SoilData.fromJson({
       'id': 12,
@@ -192,11 +198,13 @@ void main() {
       'sample_count': 10,
       'raw_start_id': 101,
       'raw_end_id': 110,
+      'environment_label': 'Đất chậu 1',
       'data_quality': 'VALID',
       'created_at': '2026-12-04T09:00:10Z',
     });
     expect(median.rawStartId, 101);
     expect(median.rawEndId, 110);
     expect(median.sampleCount, 10);
+    expect(median.environmentLabel, 'Đất chậu 1');
   });
 }

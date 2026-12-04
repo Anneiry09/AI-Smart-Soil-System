@@ -58,6 +58,10 @@ class Device(Base):
     collected_in_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     control_epoch: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     sample_interval_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=1000, server_default="1000")
+    current_environment_type: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="field_production", server_default="field_production"
+    )
+    current_environment_label: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())

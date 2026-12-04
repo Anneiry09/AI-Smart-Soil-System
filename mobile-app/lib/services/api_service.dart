@@ -291,10 +291,18 @@ class ApiService {
     String deviceId = 'ESP32_SOIL_01',
     required String action,
     int? targetSampleCount,
+    String? environmentType,
+    String? environmentLabel,
   }) async {
     final payload = <String, dynamic>{'action': action};
     if (targetSampleCount != null) {
       payload['target_sample_count'] = targetSampleCount;
+    }
+    if (environmentType != null && environmentType.isNotEmpty) {
+      payload['environment_type'] = environmentType;
+    }
+    if (environmentLabel != null) {
+      payload['environment_label'] = environmentLabel;
     }
     final res = await _requestWithFallback(
       (root) => http.post(
@@ -321,5 +329,30 @@ class ApiService {
       return list.map((e) => RawSoilData.fromJson(Map<String, dynamic>.from(e))).toList();
     }
     throw Exception(_extractError(res, 'Không thể tải dữ liệu đo thô'));
+  }
+
+  static Future<int> deleteRawRecord(int rawId) async {
+    final res = await _requestWithFallback(
+      (root) => http.delete(Uri.parse('$root/telemetry/raw/$rawId')),
+    );
+    if (res.statusCode == 200) {
+      final map = Map<String, dynamic>.from(_decodeBody(res));
+      return (map['deleted_count'] as num?)?.toInt() ?? 1;
+    }
+    throw Exception(_extractError(res, 'Không thể xóa mẫu thô #$rawId'));
+  }
+
+  static Future<int> deleteRawBulk({
+    String deviceId = 'ESP32_SOIL_01',
+    String scope = 'unconsumed',
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.delete(Uri.parse('$root/telemetry/raw?device_id=$deviceId&scope=$scope')),
+    );
+    if (res.statusCode == 200) {
+      final map = Map<String, dynamic>.from(_decodeBody(res));
+      return (map['deleted_count'] as num?)?.toInt() ?? 0;
+    }
+    throw Exception(_extractError(res, 'Không thể xóa dữ liệu thô'));
   }
 }

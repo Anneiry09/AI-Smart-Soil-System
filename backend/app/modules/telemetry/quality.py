@@ -7,6 +7,19 @@ TEST_ENVIRONMENT_TYPES = {
     "water_acid",
     "water_alkaline",
     "water_saline",
+    "other_test",
+}
+
+ENVIRONMENT_DEFAULT_LABELS = {
+    "field_production": "Đất trồng thực tế",
+    "water_distilled": "Nước cất",
+    "water_mineral": "Nước khoáng",
+    "water_tap": "Nước máy",
+    "water_acid": "Nước chanh / Axit",
+    "water_alkaline": "Nước kiềm / Baking soda",
+    "water_saline": "Nước muối",
+    "air_idle": "Ngoài không khí",
+    "other_test": "Môi trường thử nghiệm",
 }
 
 

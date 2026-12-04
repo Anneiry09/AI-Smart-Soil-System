@@ -1942,6 +1942,77 @@ table.data-table tbody tr:hover {
   outline: 1px solid #9CD3B6;
 }
 
+.esp32-env-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+
+.esp32-env-label-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.ctrl-select,
+.ctrl-input {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-primary);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font-size: 0.82rem;
+  font-family: inherit;
+}
+
+.ctrl-input {
+  flex: 1 1 200px;
+  min-width: 180px;
+  max-width: 300px;
+}
+
+.btn-sm {
+  padding: 6px 10px;
+  font-size: 0.78rem;
+}
+
+.raw-actions-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.env-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-primary);
+  margin-bottom: 3px;
+}
+
+.btn-row-delete {
+  background: transparent;
+  border: 1px solid var(--status-danger-border);
+  color: var(--status-danger-ink);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.btn-row-delete:hover {
+  background: var(--status-danger-bg);
+}
+
 @media (max-width: 1120px) {
   .dual-logs-grid {
     grid-template-columns: 1fr;

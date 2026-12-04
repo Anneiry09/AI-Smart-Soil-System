@@ -68,9 +68,14 @@
           <i class="fa-solid fa-arrows-rotate" id="refresh-spinner"></i>
         </button>
 
-        <a href="/api/v1/telemetry/export-csv" class="btn btn-secondary" download title="Tải toàn bộ dữ liệu CSV">
+        <a href="/api/v1/telemetry/export-csv" class="btn btn-secondary" download title="Tải dữ liệu định dạng CSV">
           <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
           <span class="btn-export-label">Xuất CSV</span>
+        </a>
+
+        <a href="/api/v1/telemetry/export-xlsx" class="btn btn-secondary" download title="Tải file Excel (.xlsx) gồm 2 sheet Trung vị & Dữ liệu thô">
+          <i class="fa-solid fa-file-excel" style="color: var(--accent-botanical);" aria-hidden="true"></i>
+          <span class="btn-export-label">Xuất Excel</span>
         </a>
       </div>
     </div>
@@ -93,7 +98,26 @@
           <div class="esp32-progress-track" aria-label="Tiến độ gom 10 mẫu thô">
             <div class="esp32-progress-fill" id="esp32-batch-fill" style="width: 0%;"></div>
           </div>
-          <p class="esp32-ctrl-note" id="esp32-ctrl-note">Mặc định ESP32 tạm dừng khi cắm nguồn để tránh dữ liệu rác. Chọn đo 1 lô 10 mẫu tự tắt hoặc bật đo liên tục.</p>
+          <div class="esp32-env-row">
+            <label for="esp32-env-type" class="esp32-env-label-title">Môi trường đo:</label>
+            <select id="esp32-env-type" class="ctrl-select" onchange="onEsp32EnvTypeChange()" aria-label="Chọn loại môi trường đo">
+              <option value="field_production">Đất trồng thực tế (VALID)</option>
+              <option value="water_distilled">Nước cất (TEST_ENV)</option>
+              <option value="water_mineral">Nước khoáng (TEST_ENV)</option>
+              <option value="water_tap">Nước máy (TEST_ENV)</option>
+              <option value="water_acid">Nước chanh / Axit (TEST_ENV)</option>
+              <option value="water_alkaline">Nước kiềm / Baking soda (TEST_ENV)</option>
+              <option value="water_saline">Nước muối (TEST_ENV)</option>
+              <option value="air_idle">Ngoài không khí (AIR_IDLE)</option>
+              <option value="other_test">Môi trường thử khác (TEST_ENV)</option>
+            </select>
+            <input type="text" id="esp32-env-label" class="ctrl-input" maxlength="120" placeholder="Nhập tên môi trường (vd: Đất chậu 1 - Sầu riêng)" aria-label="Tên môi trường đo" />
+            <button type="button" class="btn btn-secondary btn-sm" onclick="sendEsp32Control('set_environment')" title="Lưu nhãn môi trường hiện tại">
+              <i class="fa-solid fa-tag" aria-hidden="true"></i>
+              <span>Gắn nhãn</span>
+            </button>
+          </div>
+          <p class="esp32-ctrl-note" id="esp32-ctrl-note">Mặc định ESP32 tạm dừng khi cắm nguồn để tránh dữ liệu rác. Chọn môi trường rồi bấm đo 1 lô 10 mẫu tự tắt hoặc đo liên tục.</p>
         </div>
 
         <div class="esp32-ctrl-actions">
@@ -433,10 +457,24 @@
                 <h2 class="section-title"><i class="fa-solid fa-wave-square" style="color: var(--accent-water);" aria-hidden="true"></i> Cột 1: Dữ liệu đo thô (Chưa tính trung vị)</h2>
                 <p class="section-subtitle">Từng mẫu Modbus gửi trực tiếp từ ESP32 mỗi 1 giây</p>
               </div>
-              <a href="/api/v1/telemetry/raw/export-csv?device_id=ESP32_SOIL_01" download class="btn btn-secondary">
-                <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
-                <span>CSV thô</span>
-              </a>
+              <div class="raw-actions-group">
+                <a href="/api/v1/telemetry/raw/export-csv?device_id=ESP32_SOIL_01" download class="btn btn-secondary btn-sm">
+                  <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
+                  <span>CSV thô</span>
+                </a>
+                <a href="/api/v1/telemetry/raw/export-xlsx?device_id=ESP32_SOIL_01" download class="btn btn-secondary btn-sm">
+                  <i class="fa-solid fa-file-excel" style="color: var(--accent-botanical);" aria-hidden="true"></i>
+                  <span>Excel thô</span>
+                </a>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="deleteRawBulk('unconsumed')" title="Xóa các mẫu thô đang gom dở chưa chốt trung vị">
+                  <i class="fa-solid fa-broom" aria-hidden="true"></i>
+                  <span>Xóa đang gom</span>
+                </button>
+                <button type="button" class="btn btn-danger-outline btn-sm" onclick="deleteRawBulk('all')" title="Xóa toàn bộ cột dữ liệu thô (vẫn giữ nguyên cột Trung vị)">
+                  <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                  <span>Xóa hết thô</span>
+                </button>
+              </div>
             </div>
 
             <div class="table-scroll">
@@ -444,16 +482,17 @@
                 <thead>
                   <tr>
                     <th>ID thô</th>
-                    <th>Thời gian</th>
+                    <th>Môi trường &amp; Thời gian</th>
                     <th class="num-col">Ẩm / Nhiệt</th>
                     <th class="num-col">pH / EC</th>
                     <th class="num-col">N-P-K</th>
                     <th>Chất lượng / Nhóm</th>
+                    <th>Xóa</th>
                   </tr>
                 </thead>
                 <tbody id="raw-logs-tbody">
                   <tr>
-                    <td colspan="6" style="text-align: center; padding: 24px; color: var(--ink-secondary);">Chưa có mẫu đo thô. Hãy bấm "Đo 1 lô (10 mẫu)" hoặc "Bật đo liên tục".</td>
+                    <td colspan="7" style="text-align: center; padding: 24px; color: var(--ink-secondary);">Chưa có mẫu đo thô. Hãy chọn môi trường rồi bấm "Đo 1 lô (10 mẫu)" hoặc "Bật đo liên tục".</td>
                   </tr>
                 </tbody>
               </table>
@@ -465,12 +504,18 @@
             <div class="section-head">
               <div>
                 <h2 class="section-title"><i class="fa-solid fa-filter" style="color: var(--accent-botanical);" aria-hidden="true"></i> Cột 2: Dữ liệu đã tính trung vị</h2>
-                <p class="section-subtitle">Ghi rõ tính từ bản ghi thô nào → nào (chạm dòng để làm nổi bật dải thô)</p>
+                <p class="section-subtitle">Ghi rõ môi trường &amp; tính từ bản ghi thô nào → nào (chạm dòng để làm nổi bật dải thô)</p>
               </div>
-              <a href="/api/v1/telemetry/history?limit=50" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
-                <i class="fa-solid fa-code" aria-hidden="true"></i>
-                <span>JSON</span>
-              </a>
+              <div class="raw-actions-group">
+                <a href="/api/v1/telemetry/export-xlsx?device_id=ESP32_SOIL_01" download class="btn btn-secondary btn-sm">
+                  <i class="fa-solid fa-file-excel" style="color: var(--accent-botanical);" aria-hidden="true"></i>
+                  <span>Excel 2 sheet</span>
+                </a>
+                <a href="/api/v1/telemetry/history?limit=50" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">
+                  <i class="fa-solid fa-code" aria-hidden="true"></i>
+                  <span>JSON</span>
+                </a>
+              </div>
             </div>
 
             <div class="table-scroll">
@@ -478,7 +523,7 @@
                 <thead>
                   <tr>
                     <th>ID TV</th>
-                    <th>Nguồn thô (Từ ID → ID)</th>
+                    <th>Môi trường &amp; Nguồn thô</th>
                     <th>Thời gian &amp; Vị trí</th>
                     <th class="num-col">Ẩm / Nhiệt</th>
                     <th class="num-col">pH / EC</th>

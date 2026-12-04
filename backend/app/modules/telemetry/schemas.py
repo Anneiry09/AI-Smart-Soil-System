@@ -21,6 +21,7 @@ class TelemetryCreate(BaseModel):
     location_source: Optional[str] = Field(None, max_length=30, description="Nguồn tọa độ (web_gps, mobile_gps, esp32_gps, manual_pin)")
     located_at: Optional[datetime] = Field(None, description="Thời điểm chốt tọa độ tại điểm đo")
     sample_count: int = Field(default=1, ge=1, le=100, description="Số mẫu dùng để tính trung vị")
+    environment_label: Optional[str] = Field(None, max_length=120, description="Tên môi trường đo")
 
 
 class TelemetryResponse(BaseModel):
@@ -48,6 +49,7 @@ class TelemetryResponse(BaseModel):
     sample_count: int = 1
     raw_start_id: Optional[int] = None
     raw_end_id: Optional[int] = None
+    environment_label: Optional[str] = None
     data_quality: Optional[str] = None
     created_at: datetime
 
@@ -101,6 +103,7 @@ class RawTelemetryCreate(BaseModel):
     nitrogen: Optional[float] = Field(None, description="Hàm lượng Nitơ (mg/kg)")
     phosphorus: Optional[float] = Field(None, description="Hàm lượng Photpho (mg/kg)")
     potassium: Optional[float] = Field(None, description="Hàm lượng Kali (mg/kg)")
+    environment_label: Optional[str] = Field(None, max_length=120, description="Tên môi trường đo")
     timestamp: Optional[datetime] = None
 
 
@@ -119,6 +122,7 @@ class RawTelemetryResponse(BaseModel):
     phosphorus: Optional[float] = None
     potassium: Optional[float] = None
     data_quality: str
+    environment_label: Optional[str] = None
     median_record_id: Optional[int] = None
     created_at: datetime
 
@@ -127,6 +131,7 @@ class RawIngestionResponse(BaseModel):
     status: Literal["recorded", "ignored_paused"]
     raw_record_id: Optional[int] = None
     data_quality: Optional[str] = None
+    environment_label: Optional[str] = None
     median_record_id: Optional[int] = None
     raw_start_id: Optional[int] = None
     raw_end_id: Optional[int] = None
@@ -138,9 +143,11 @@ class RawIngestionResponse(BaseModel):
 
 
 class DeviceControlCommand(BaseModel):
-    action: Literal["start_continuous", "start_batch", "stop"]
+    action: Literal["start_continuous", "start_batch", "stop", "set_environment"]
     target_sample_count: Optional[int] = Field(default=10, ge=1, le=100)
     sample_interval_ms: Optional[int] = Field(default=None, ge=300, le=30000)
+    environment_type: Optional[str] = Field(default=None, max_length=40)
+    environment_label: Optional[str] = Field(default=None, max_length=120)
 
 
 class DeviceControlState(BaseModel):
@@ -153,5 +160,13 @@ class DeviceControlState(BaseModel):
     sample_interval_ms: int = 1000
     poll_interval_ms: int = 2000
     control_epoch: int = 1
+    current_environment_type: str = "field_production"
+    current_environment_label: Optional[str] = None
     last_seen_at: Optional[datetime] = None
     is_online: bool = False
+
+
+class RawDeleteResponse(BaseModel):
+    deleted_count: int
+    remaining_in_batch: int
+    scope: str
