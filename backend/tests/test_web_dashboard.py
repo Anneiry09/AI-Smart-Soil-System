@@ -102,3 +102,22 @@ def test_telemetry_js_uses_light_chart_palette_and_handles_empty_states(client):
     assert "Be Vietnam Pro" in js
     for dark_hex in DARK_HEX_FORBIDDEN:
         assert dark_hex not in js.lower()
+
+
+def test_ai_js_handles_hardware_fault_and_preserves_checklist_state(client):
+    res = client.get("/static/js/ai.js")
+    assert res.status_code == 200
+    js = res.text
+    for symbol in (
+        "fetchAIDiagnostic",
+        "renderAIDiagnostic",
+        "renderSoilProfile",
+        "renderActionPlan",
+        "reanalyzeAI",
+        "is_hardware_error",
+        "completedActionSteps",
+    ):
+        assert symbol in js
+    assert "#34d399" not in js.lower()
+    assert "#fca5a5" not in js.lower()
+    assert "#fde68a" not in js.lower()
