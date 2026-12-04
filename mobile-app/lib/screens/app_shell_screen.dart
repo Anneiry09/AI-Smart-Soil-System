@@ -38,6 +38,7 @@ class AppShellScreen extends StatefulWidget {
 class _AppShellScreenState extends State<AppShellScreen> {
   int _selectedTabIndex = 0;
   bool _hasOpenedMapTab = false;
+  int _mapRefreshToken = 0;
   SoilData? _latestData;
   List<SoilData> _history = [];
   List<RawSoilData> _rawHistory = [];
@@ -187,7 +188,8 @@ class _AppShellScreenState extends State<AppShellScreen> {
     }
   }
 
-  Future<void> _handleStartSession(String name, String envType) async {
+  Future<bool> _handleStartSession(String name, String envType) async {
+    final messenger = ScaffoldMessenger.of(context);
     setState(() => _isSessionBusy = true);
     try {
       final s = await ApiService.startSession(
@@ -196,16 +198,37 @@ class _AppShellScreenState extends State<AppShellScreen> {
         environmentType: envType,
       );
       if (mounted) setState(() => _activeSession = s);
+      return true;
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceAll('Exception: ', '')),
+            backgroundColor: AppColors.dangerDot,
+          ),
+        );
+      }
+      return false;
     } finally {
       if (mounted) setState(() => _isSessionBusy = false);
     }
   }
 
   Future<void> _handleStopSession(int sid) async {
+    final messenger = ScaffoldMessenger.of(context);
     setState(() => _isSessionBusy = true);
     try {
       await ApiService.stopSession(sid);
       if (mounted) setState(() => _activeSession = null);
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceAll('Exception: ', '')),
+            backgroundColor: AppColors.dangerDot,
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isSessionBusy = false);
     }
@@ -361,7 +384,12 @@ class _AppShellScreenState extends State<AppShellScreen> {
               IconButton(
                 tooltip: 'Làm mới ngay',
                 icon: const Icon(Icons.refresh_rounded, color: AppColors.inkPrimary, size: 21),
-                onPressed: () => _loadData(),
+                onPressed: () {
+                  _loadData();
+                  if (_hasOpenedMapTab) {
+                    setState(() => _mapRefreshToken++);
+                  }
+                },
               ),
               const SizedBox(width: 4),
             ],
@@ -396,6 +424,7 @@ class _AppShellScreenState extends State<AppShellScreen> {
                   deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
                   embeddedInTab: true,
                   autoLoadOnInit: widget.enableAutoFetch,
+                  refreshToken: _mapRefreshToken,
                 )
               : const SizedBox.shrink(),
           HistoryTab(

@@ -118,6 +118,14 @@ class ZoneMapPoint {
     this.riskLevel,
   });
 
+  static DateTime? _parseUtcToLocal(dynamic raw) {
+    if (raw == null) return null;
+    final text = raw.toString().trim();
+    if (text.isEmpty) return null;
+    final hasTz = RegExp(r'(Z|[+-]\d{2}:?\d{2})$', caseSensitive: false).hasMatch(text);
+    return DateTime.tryParse(hasTz ? text : '${text}Z')?.toLocal();
+  }
+
   factory ZoneMapPoint.fromJson(Map<String, dynamic> json) {
     final ai = json['ai_evaluation'] is Map
         ? Map<String, dynamic>.from(json['ai_evaluation'])
@@ -142,7 +150,7 @@ class ZoneMapPoint {
       nitrogen: (json['nitrogen'] as num?)?.toDouble() ?? 0.0,
       phosphorus: (json['phosphorus'] as num?)?.toDouble() ?? 0.0,
       potassium: (json['potassium'] as num?)?.toDouble() ?? 0.0,
-      measuredAt: rawTime != null ? DateTime.tryParse(rawTime.toString())?.toLocal() : null,
+      measuredAt: _parseUtcToLocal(rawTime),
       healthScore: (ai?['health_score'] as num?)?.toDouble(),
       soilProfile: (ai?['soil_profile'] ?? ai?['soil_profile_code'])?.toString(),
       riskLevel: ai?['risk_level']?.toString(),

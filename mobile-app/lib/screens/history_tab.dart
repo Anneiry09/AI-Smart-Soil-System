@@ -36,6 +36,7 @@ class _HistoryTabState extends State<HistoryTab> {
       onRefresh: widget.onRefresh,
       color: AppColors.botanical,
       child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
         children: [
           Row(
@@ -141,6 +142,8 @@ class _HistoryTabState extends State<HistoryTab> {
                             Expanded(
                               child: Text(
                                 fullFmt.format(item.createdAt),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   fontSize: 12,
                                   color: AppColors.inkSecondary,
@@ -148,8 +151,12 @@ class _HistoryTabState extends State<HistoryTab> {
                                 ),
                               ),
                             ),
-                            if (item.environmentLabel != null && item.environmentLabel!.isNotEmpty)
-                              StatusPill(label: item.environmentLabel!, tone: StatusTone.info),
+                            if (item.environmentLabel != null && item.environmentLabel!.isNotEmpty) ...[
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: StatusPill(label: item.environmentLabel!, tone: StatusTone.info),
+                              ),
+                            ],
                           ],
                         ),
                         const SizedBox(height: 4),

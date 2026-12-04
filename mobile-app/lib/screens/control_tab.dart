@@ -16,7 +16,7 @@ class ControlTab extends StatelessWidget {
     String envType,
     String envLabel,
   ) onDeviceCommand;
-  final Future<void> Function(String name, String envType) onStartSession;
+  final Future<bool> Function(String name, String envType) onStartSession;
   final Future<void> Function(int sessionId) onStopSession;
   final Future<void> Function() onRefresh;
 
@@ -38,6 +38,7 @@ class ControlTab extends StatelessWidget {
       onRefresh: onRefresh,
       color: AppColors.botanical,
       child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
         children: [
           Esp32ControlCard(

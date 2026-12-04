@@ -5,7 +5,7 @@ import '../theme/app_theme.dart';
 class SessionControlCard extends StatefulWidget {
   final MeasurementSession? activeSession;
   final bool isBusy;
-  final Future<void> Function(String name, String envType) onStart;
+  final Future<bool> Function(String name, String envType) onStart;
   final Future<void> Function(int sessionId) onStop;
 
   const SessionControlCard({
@@ -147,12 +147,14 @@ class _SessionControlCardState extends State<SessionControlCard> {
                     ElevatedButton.icon(
                       onPressed: widget.isBusy
                           ? null
-                          : () {
+                          : () async {
                               final name = _nameController.text.trim().isEmpty
                                   ? (_envOptions[_selectedEnv] ?? 'Phiên đo mới')
                                   : _nameController.text.trim();
-                              widget.onStart(name, _selectedEnv);
-                              _nameController.clear();
+                              final ok = await widget.onStart(name, _selectedEnv);
+                              if (ok && mounted) {
+                                _nameController.clear();
+                              }
                             },
                       icon: const Icon(Icons.play_arrow_rounded, size: 18),
                       label: const Text('Bắt đầu'),

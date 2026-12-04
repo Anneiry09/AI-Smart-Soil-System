@@ -38,6 +38,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
 
   late String _envType;
   late TextEditingController _envLabelCtrl;
+  bool _userDirty = false;
   bool _userEditedLabel = false;
 
   @override
@@ -53,7 +54,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
   void didUpdateWidget(covariant Esp32ControlCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     final nextState = widget.state;
-    if (nextState != null && !_userEditedLabel) {
+    if (nextState != null && !_userDirty) {
       if (_envOptions.containsKey(nextState.currentEnvironmentType)) {
         _envType = nextState.currentEnvironmentType;
       }
@@ -71,13 +72,16 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
   }
 
   Future<void> _trigger(String action, int? targetCount) async {
-    _userEditedLabel = false;
     await widget.onCommand(
       action,
       targetCount,
       _envType,
       _envLabelCtrl.text.trim(),
     );
+    if (mounted) {
+      _userDirty = false;
+      _userEditedLabel = false;
+    }
   }
 
   @override
@@ -198,6 +202,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
             onChanged: (val) {
               if (val == null) return;
               setState(() {
+                _userDirty = true;
                 _envType = val;
                 if (!_userEditedLabel || _envOptions.values.contains(_envLabelCtrl.text.trim())) {
                   _envLabelCtrl.text = _envOptions[val] ?? '';
@@ -211,7 +216,10 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
               Expanded(
                 child: TextField(
                   controller: _envLabelCtrl,
-                  onChanged: (_) => _userEditedLabel = true,
+                  onChanged: (_) {
+                    _userDirty = true;
+                    _userEditedLabel = true;
+                  },
                   decoration: const InputDecoration(
                     labelText: 'Tên môi trường gắn nhãn',
                     hintText: 'Ví dụ: Đất chậu 1 - Sầu riêng',

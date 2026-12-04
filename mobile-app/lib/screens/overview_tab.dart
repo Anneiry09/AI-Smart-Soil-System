@@ -79,6 +79,7 @@ class OverviewTab extends StatelessWidget {
         onRefresh: onRefresh,
         color: AppColors.botanical,
         child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [
             SurfaceCard(
@@ -115,6 +116,7 @@ class OverviewTab extends StatelessWidget {
       onRefresh: onRefresh,
       color: AppColors.botanical,
       child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
         children: [
           if (!data.isOnline) ...[

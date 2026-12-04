@@ -453,7 +453,7 @@ void main() {
             activeSession: activeSess,
             isSessionBusy: false,
             onDeviceCommand: (_, _, _, _) async {},
-            onStartSession: (_, _) async {},
+            onStartSession: (_, _) async => true,
             onStopSession: (_) async {},
             onRefresh: () async {},
           ),
@@ -528,7 +528,7 @@ void main() {
         sampleCount: 10,
         rawStartId: 101,
         rawEndId: 110,
-        environmentLabel: 'Đất chậu 1',
+        environmentLabel: 'Đất chậu sầu riêng thử nghiệm lô A phía Đông Nam',
         createdAt: DateTime(2026, 12, 4, 14, 20),
       ),
     ];
@@ -574,5 +574,21 @@ void main() {
     expect(find.text('Thô #105'), findsOneWidget);
     expect(find.text('Xóa đang gom'), findsOneWidget);
     expect(find.text('Xóa hết thô'), findsOneWidget);
+  });
+
+  test('ZoneMapPoint.fromJson normalizes naive UTC ISO timestamps from SQLite', () {
+    final naiveUtc = ZoneMapPoint.fromJson({
+      'id': 88,
+      'latitude': 10.82,
+      'longitude': 106.62,
+      'located_at': '2026-12-04T09:00:00',
+    });
+    final explicitUtc = ZoneMapPoint.fromJson({
+      'id': 89,
+      'latitude': 10.82,
+      'longitude': 106.62,
+      'located_at': '2026-12-04T09:00:00Z',
+    });
+    expect(naiveUtc.measuredAt, explicitUtc.measuredAt);
   });
 }

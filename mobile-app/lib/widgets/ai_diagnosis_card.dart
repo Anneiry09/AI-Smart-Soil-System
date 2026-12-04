@@ -96,6 +96,14 @@ class AiHardwareErrorBox extends StatelessWidget {
   }
 }
 
+String _riskLabelVi(String? primaryRisk, String riskLevel) {
+  if (primaryRisk != null && primaryRisk.trim().isNotEmpty) return primaryRisk.trim();
+  final lower = riskLevel.toLowerCase();
+  if (lower.contains('crit') || lower.contains('high')) return 'Rủi ro cao';
+  if (lower.contains('med')) return 'Cần lưu ý';
+  return 'Thổ nhưỡng ổn định';
+}
+
 class AiHeroSummaryCard extends StatelessWidget {
   final AiRecommendation recommendation;
 
@@ -111,8 +119,7 @@ class AiHeroSummaryCard extends StatelessWidget {
     final Color scoreInk = scoreInt >= 75
         ? AppColors.optimalInk
         : (scoreInt >= 45 ? AppColors.warningInk : AppColors.dangerInk);
-    final riskLabel = recommendation.primaryRisk ??
-        (recommendation.riskLevel == 'LOW' ? 'Thổ nhưỡng ổn định' : recommendation.riskLevel);
+    final riskLabel = _riskLabelVi(recommendation.primaryRisk, recommendation.riskLevel);
     final profile = recommendation.soilProfile;
 
     return SurfaceCard(

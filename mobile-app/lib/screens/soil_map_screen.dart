@@ -13,6 +13,7 @@ class SoilMapScreen extends StatefulWidget {
   final bool embeddedInTab;
   final bool autoLoadOnInit;
   final bool enableTileLayer;
+  final int refreshToken;
 
   const SoilMapScreen({
     super.key,
@@ -20,6 +21,7 @@ class SoilMapScreen extends StatefulWidget {
     this.embeddedInTab = false,
     this.autoLoadOnInit = true,
     this.enableTileLayer = true,
+    this.refreshToken = 0,
   });
 
   @override
@@ -69,6 +71,14 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   }
 
   @override
+  void didUpdateWidget(covariant SoilMapScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.refreshToken != oldWidget.refreshToken) {
+      _loadZonesAndMap();
+    }
+  }
+
+  @override
   void dispose() {
     _stopGpsStream(updateUi: false);
     _labelController.dispose();
@@ -88,6 +98,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   }
 
   Future<void> _loadZonesAndMap() async {
+    if (!mounted) return;
     setState(() => _isLoadingMap = true);
     try {
       final zones = await ApiService.fetchAllZones();
@@ -104,16 +115,20 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       }
 
       if (mounted) {
+        LatLng? moveTarget;
         setState(() {
           _zones = zones;
           _selectedZoneId = zoneId;
           _mapSummary = summary;
           _isLoadingMap = false;
+          if (summary != null && summary.points.isNotEmpty) {
+            final first = summary.points.first;
+            _pinCenter = LatLng(first.latitude, first.longitude);
+            moveTarget = _pinCenter;
+          }
         });
-        if (summary != null && summary.points.isNotEmpty) {
-          final first = summary.points.first;
-          _pinCenter = LatLng(first.latitude, first.longitude);
-          _mapController.move(_pinCenter, 18.0);
+        if (moveTarget != null) {
+          _mapController.move(moveTarget!, 18.0);
         }
       }
     } catch (e) {
@@ -125,7 +140,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   }
 
   Future<void> _refreshZoneSummary() async {
-    if (_selectedZoneId == null) return;
+    if (_selectedZoneId == null || !mounted) return;
     setState(() => _isLoadingMap = true);
     try {
       final summary = await ApiService.fetchZoneMapSummary(_selectedZoneId!);
@@ -159,6 +174,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
     }
+    if (!mounted) return;
     if (permission == LocationPermission.denied ||
         permission == LocationPermission.deniedForever) {
       _showSnack('Ứng dụng chưa được cấp quyền truy cập vị trí GPS chính xác.', isError: true);
@@ -329,11 +345,12 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       ),
     );
     ctrl.dispose();
-    if (name == null || name.isEmpty) return;
+    if (name == null || name.isEmpty || !mounted) return;
 
     setState(() => _isSubmitting = true);
     try {
       final created = await ApiService.createQuickZone(name);
+      if (!mounted) return;
       setState(() => _selectedZoneId = created.id);
       await _loadZonesAndMap();
       _showSnack('Đã tạo khu vực "${created.name}"');
@@ -654,7 +671,11 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                       items: _zones
                           .map((z) => DropdownMenuItem<int>(
                                 value: z.id,
-                                child: Text(z.displayLabel, overflow: TextOverflow.ellipsis),
+                                child: Text(
+                                  z.displayLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ))
                           .toList(),
                       onChanged: (val) {
@@ -675,10 +696,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                         contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                       ),
                       items: const [
-                        DropdownMenuItem(value: 'moisture', child: Text('Độ ẩm')),
-                        DropdownMenuItem(value: 'ph', child: Text('pH')),
-                        DropdownMenuItem(value: 'ec', child: Text('EC')),
-                        DropdownMenuItem(value: 'health_score', child: Text('Điểm AI')),
+                        DropdownMenuItem(value: 'moisture', child: Text('Độ ẩm', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 'ph', child: Text('pH', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 'ec', child: Text('EC', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        DropdownMenuItem(value: 'health_score', child: Text('Điểm AI', maxLines: 1, overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: (v) {
                         if (v != null) setState(() => _colorMetric = v);
@@ -915,20 +936,33 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
               Row(
                 children: [
                   Expanded(
+                    flex: 4,
                     child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                      ),
                       onPressed: _startHighAccuracyGps,
-                      icon: Icon(_isSamplingGps ? Icons.stop_rounded : Icons.my_location_rounded, size: 18),
-                      label: Text(_isSamplingGps ? 'Dừng GPS' : 'Định vị GPS'),
+                      icon: Icon(_isSamplingGps ? Icons.stop_rounded : Icons.my_location_rounded, size: 17),
+                      label: Text(
+                        _isSamplingGps ? 'Dừng GPS' : 'Định vị GPS',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    flex: 2,
+                    flex: 5,
                     child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                      ),
                       onPressed: _isSubmitting ? null : _confirmPinLocation,
-                      icon: const Icon(Icons.push_pin_rounded, size: 18),
+                      icon: const Icon(Icons.push_pin_rounded, size: 17),
                       label: Text(
                         _deployMode == 'FIXED' ? 'Lưu vị trí cố định' : 'Xác nhận chốt điểm',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   ),
