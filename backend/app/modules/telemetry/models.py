@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, false, func
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JSONVariant
 
@@ -27,6 +27,12 @@ class TelemetryRecord(Base):
         nullable=True,
         index=True,
     )
+    zone_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("zones.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     # Các cột raw không đặt CHECK constraint dải vật lý cứng để vẫn lưu được mẫu lỗi phần cứng
     moisture: Mapped[float] = mapped_column(Float, nullable=False)        # Độ ẩm đất (%)
     temperature: Mapped[float] = mapped_column(Float, nullable=False)     # Nhiệt độ (°C)
@@ -43,7 +49,10 @@ class TelemetryRecord(Base):
     # Thông tin vị trí GPS & thời gian định vị tại điểm đo + số mẫu trung vị
     latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    gps_accuracy_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     location_accuracy_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    is_pinned_point: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    point_label: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
     location_label: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     location_source: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     located_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

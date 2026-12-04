@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_soil_app/main.dart';
 import 'package:smart_soil_app/models/ai_recommendation.dart';
 import 'package:smart_soil_app/models/measurement_session.dart';
+import 'package:smart_soil_app/models/zone_map_summary.dart';
 
 void main() {
   testWidgets('App smoke test', (WidgetTester tester) async {
@@ -64,5 +65,76 @@ void main() {
     expect(session.id, 5);
     expect(session.environmentType, 'water_acid');
     expect(session.isActive, true);
+  });
+
+  test('computeMedianGps filters samples > 10m and computes median', () {
+    final noisyOnly = [
+      const GpsSample(latitude: 10.80, longitude: 106.60, accuracyM: 25.0),
+      const GpsSample(latitude: 10.81, longitude: 106.61, accuracyM: 12.5),
+    ];
+    expect(computeMedianGps(noisyOnly), isNull);
+
+    final mixed = [
+      const GpsSample(latitude: 10.9000, longitude: 106.9000, accuracyM: 45.0), // loại
+      const GpsSample(latitude: 10.8200, longitude: 106.6200, accuracyM: 6.0),
+      const GpsSample(latitude: 10.8202, longitude: 106.6202, accuracyM: 4.0),
+      const GpsSample(latitude: 10.8204, longitude: 106.6204, accuracyM: 5.0),
+    ];
+    final res = computeMedianGps(mixed);
+    expect(res, isNotNull);
+    expect(res!.usedSamples, 3);
+    expect(res.latitude, closeTo(10.8202, 1e-6));
+    expect(res.longitude, closeTo(106.6202, 1e-6));
+    expect(res.medianAccuracyM, closeTo(5.0, 1e-6));
+  });
+
+  test('ZoneMapSummary.fromJson parses polygon boundary, points, and AI score', () {
+    final summary = ZoneMapSummary.fromJson({
+      'zone_id': 3,
+      'zone_name': 'Lô Sầu Riêng A',
+      'area_m2': 1250.5,
+      'point_count': 1,
+      'boundary_geojson': {
+        'type': 'Polygon',
+        'coordinates': [
+          [
+            [106.62, 10.82],
+            [106.621, 10.82],
+            [106.621, 10.821],
+            [106.62, 10.82],
+          ]
+        ],
+      },
+      'points': [
+        {
+          'record_id': 99,
+          'device_id': 'ESP32_SOIL_01',
+          'mode': 'PORTABLE',
+          'point_label': 'Góc 1',
+          'latitude': 10.82,
+          'longitude': 106.62,
+          'gps_accuracy_m': 4.2,
+          'sample_count': 5,
+          'moisture': 62.5,
+          'temperature': 27.5,
+          'ec': 850.0,
+          'ph': 6.4,
+          'nitrogen': 45.0,
+          'phosphorus': 30.0,
+          'potassium': 55.0,
+          'ai_evaluation': {
+            'health_score': 84.0,
+            'soil_profile': 'Đất trung tính tốt',
+            'risk_level': 'LOW',
+          },
+        }
+      ],
+    });
+    expect(summary.zoneId, 3);
+    expect(summary.areaM2, 1250.5);
+    expect(summary.boundaryPoints.length, 4);
+    expect(summary.points.length, 1);
+    expect(summary.points.first.healthScore, 84.0);
+    expect(summary.points.first.pointLabel, 'Góc 1');
   });
 }

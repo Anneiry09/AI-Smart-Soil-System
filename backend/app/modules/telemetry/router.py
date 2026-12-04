@@ -1,7 +1,8 @@
 import csv
 import io
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
+import numpy as np
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import desc
@@ -16,6 +17,7 @@ from app.modules.telemetry.models import TelemetryRecord
 from app.modules.telemetry.quality import apply_calibration, classify_telemetry_quality
 from app.modules.telemetry.schemas import (
     IngestionSuccessResponse,
+    PinPointRequest,
     TelemetryCreate,
     TelemetryResponse,
 )
@@ -83,30 +85,37 @@ def ingest_telemetry(
 
     calibrated = apply_calibration(raw_dict, device.calibration_config)
 
-    # Giải quyết tọa độ GPS & thời gian định vị (ưu tiên payload, fallback sang device.current_location đã check-in)
+    # Giải quyết tọa độ GPS & chế độ triển khai (FIXED vs PORTABLE)
     lat = payload.latitude
     lon = payload.longitude
     loc_acc = payload.location_accuracy_m
     loc_label = payload.location_label
     loc_source = payload.location_source
     loc_at = payload.located_at
+    rec_zone_id = device.zone_id
 
-    if lat is None and lon is None and device.current_location:
-        cur = device.current_location
-        lat = cur.get("latitude")
-        lon = cur.get("longitude")
-        loc_acc = cur.get("location_accuracy_m")
-        loc_label = cur.get("location_label")
-        loc_source = cur.get("location_source")
-        raw_loc_at = cur.get("located_at")
-        if raw_loc_at:
-            try:
-                loc_at = datetime.fromisoformat(str(raw_loc_at).replace("Z", "+00:00"))
-            except Exception:
-                loc_at = now
-        # Nếu check-in là one_shot (mặc định), chỉ gắn cho đúng 1 bản ghi này rồi tự xóa
-        if cur.get("one_shot", True):
-            device.current_location = None
+    if lat is None and lon is None:
+        if device.deployment_mode == "FIXED" and device.latitude is not None and device.longitude is not None:
+            lat = device.latitude
+            lon = device.longitude
+            loc_source = "fixed_device"
+            loc_label = device.name
+            loc_at = now
+        elif device.current_location:
+            cur = device.current_location
+            lat = cur.get("latitude")
+            lon = cur.get("longitude")
+            loc_acc = cur.get("location_accuracy_m")
+            loc_label = cur.get("location_label")
+            loc_source = cur.get("location_source")
+            raw_loc_at = cur.get("located_at")
+            if raw_loc_at:
+                try:
+                    loc_at = datetime.fromisoformat(str(raw_loc_at).replace("Z", "+00:00"))
+                except Exception:
+                    loc_at = now
+            if cur.get("one_shot", True):
+                device.current_location = None
     elif lat is not None and lon is not None and loc_at is None:
         loc_at = now
 
@@ -116,6 +125,7 @@ def ingest_telemetry(
     new_record = TelemetryRecord(
         device_id=payload.device_id,
         session_id=active_session.id if active_session else None,
+        zone_id=rec_zone_id,
         moisture=raw_dict["moisture"],
         temperature=raw_dict["temperature"],
         ec=raw_dict["ec"],
@@ -128,7 +138,10 @@ def ingest_telemetry(
         is_clean_for_training=is_clean,
         latitude=lat,
         longitude=lon,
+        gps_accuracy_m=loc_acc,
         location_accuracy_m=loc_acc,
+        is_pinned_point=False,
+        point_label=loc_label[:60] if loc_label else None,
         location_label=loc_label,
         location_source=loc_source,
         located_at=loc_at,
@@ -154,6 +167,101 @@ def ingest_telemetry(
         device_id=new_record.device_id,
         data_quality=new_record.data_quality,
     )
+
+
+@router.post(
+    "/pin-point",
+    response_model=TelemetryResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Chốt 1 điểm đo thực địa (PORTABLE): tính trung vị các mẫu VALID gần nhất và gắn cứng tọa độ",
+)
+def pin_measurement_point(
+    payload: PinPointRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=payload.window_seconds)
+
+    device = db.query(Device).filter(Device.device_id == payload.device_id).first()
+    if not device:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Thiết bị '{payload.device_id}' chưa gửi dữ liệu đo nào.",
+        )
+
+    # Lấy tối đa 10 bản ghi VALID gần nhất trong cửa sổ thời gian (không lấy lại điểm đã pin)
+    recent_candidates = (
+        db.query(TelemetryRecord)
+        .filter(
+            TelemetryRecord.device_id == payload.device_id,
+            TelemetryRecord.data_quality == "VALID",
+            TelemetryRecord.is_pinned_point.is_(False),
+        )
+        .order_by(desc(TelemetryRecord.created_at))
+        .limit(10)
+        .all()
+    )
+
+    recent_valid: List[TelemetryRecord] = []
+    for r in recent_candidates:
+        ts = r.created_at
+        if ts is not None:
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            if ts >= cutoff:
+                recent_valid.append(r)
+
+    if not recent_valid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Thiết bị '{payload.device_id}' chưa gửi mẫu VALID nào trong {payload.window_seconds} giây gần nhất để chốt điểm.",
+        )
+
+    med_raw = {
+        "moisture": round(float(np.median([r.moisture for r in recent_valid])), 2),
+        "temperature": round(float(np.median([r.temperature for r in recent_valid])), 2),
+        "ec": round(float(np.median([r.ec for r in recent_valid])), 2),
+        "ph": round(float(np.median([r.ph for r in recent_valid])), 2),
+        "nitrogen": round(float(np.median([r.nitrogen or 0.0 for r in recent_valid])), 2),
+        "phosphorus": round(float(np.median([r.phosphorus or 0.0 for r in recent_valid])), 2),
+        "potassium": round(float(np.median([r.potassium or 0.0 for r in recent_valid])), 2),
+    }
+    calibrated = apply_calibration(med_raw, device.calibration_config)
+    label = payload.point_label or f"Điểm {now.strftime('%H:%M:%S')}"
+    target_zone_id = payload.zone_id if payload.zone_id is not None else device.zone_id
+
+    pinned = TelemetryRecord(
+        device_id=payload.device_id,
+        zone_id=target_zone_id,
+        moisture=med_raw["moisture"],
+        temperature=med_raw["temperature"],
+        ec=med_raw["ec"],
+        ph=med_raw["ph"],
+        nitrogen=med_raw["nitrogen"],
+        phosphorus=med_raw["phosphorus"],
+        potassium=med_raw["potassium"],
+        calibrated_data=calibrated,
+        data_quality="VALID",
+        is_clean_for_training=True,
+        latitude=round(payload.latitude, 7),
+        longitude=round(payload.longitude, 7),
+        gps_accuracy_m=payload.gps_accuracy_m,
+        location_accuracy_m=payload.gps_accuracy_m,
+        is_pinned_point=True,
+        point_label=label,
+        location_label=label,
+        location_source="pin_point",
+        located_at=now,
+        sample_count=len(recent_valid),
+        created_at=now,
+    )
+    db.add(pinned)
+    db.commit()
+    db.refresh(pinned)
+
+    background_tasks.add_task(run_and_persist_ai_evaluation, pinned.id, pinned.device_id, db.get_bind())
+    return TelemetryResponse.model_validate(pinned)
 
 
 @router.get("/latest", summary="Lấy bản ghi đo đạc mới nhất")

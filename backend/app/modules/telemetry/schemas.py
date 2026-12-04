@@ -28,6 +28,7 @@ class TelemetryResponse(BaseModel):
 
     id: int
     device_id: str
+    zone_id: Optional[int] = None
     moisture: float
     temperature: float
     ec: float
@@ -37,13 +38,26 @@ class TelemetryResponse(BaseModel):
     potassium: Optional[float]
     latitude: Optional[float] = None
     longitude: Optional[float] = None
+    gps_accuracy_m: Optional[float] = None
     location_accuracy_m: Optional[float] = None
+    is_pinned_point: bool = False
+    point_label: Optional[str] = None
     location_label: Optional[str] = None
     location_source: Optional[str] = None
     located_at: Optional[datetime] = None
     sample_count: int = 1
     data_quality: Optional[str] = None
     created_at: datetime
+
+
+class PinPointRequest(BaseModel):
+    device_id: str = Field(..., min_length=1, max_length=50)
+    zone_id: Optional[int] = None
+    latitude: float = Field(..., ge=-90.0, le=90.0)
+    longitude: float = Field(..., ge=-180.0, le=180.0)
+    gps_accuracy_m: Optional[float] = Field(None, ge=0.0)
+    point_label: Optional[str] = Field(None, max_length=60)
+    window_seconds: int = Field(default=30, ge=5, le=120)
 
 
 class IngestionSuccessResponse(BaseModel):

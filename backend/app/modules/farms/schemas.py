@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -39,6 +39,8 @@ class ZoneResponse(BaseModel):
     crop_type: Optional[str]
     soil_type: Optional[str]
     notes: Optional[str]
+    boundary_geojson: Optional[Dict[str, Any]] = None
+    area_m2: Optional[float] = None
     created_at: datetime
 
 
@@ -59,6 +61,10 @@ class DeviceResponse(BaseModel):
     name: str
     firmware_version: Optional[str]
     calibration_config: Dict[str, Any]
+    deployment_mode: str = "PORTABLE"
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    location_updated_at: Optional[datetime] = None
     is_active: bool
     last_seen_at: Optional[datetime]
     created_at: datetime
@@ -70,3 +76,14 @@ class DeviceCalibrationUpdate(BaseModel):
     temp_offset: Optional[float] = None
     ph_offset: Optional[float] = None
     ec_scale: Optional[float] = Field(None, gt=0.0)
+
+
+class DeviceLocationUpdate(BaseModel):
+    deployment_mode: Literal["PORTABLE", "FIXED"] = "FIXED"
+    latitude: Optional[float] = Field(None, ge=-90.0, le=90.0)
+    longitude: Optional[float] = Field(None, ge=-180.0, le=180.0)
+    zone_id: Optional[int] = None
+
+
+class BoundaryRebuildRequest(BaseModel):
+    mode: Literal["ordered", "convex_hull"] = "ordered"

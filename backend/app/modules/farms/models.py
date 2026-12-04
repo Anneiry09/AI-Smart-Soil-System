@@ -33,6 +33,8 @@ class Zone(Base):
     crop_type: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
     soil_type: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    boundary_geojson: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONVariant, nullable=True)
+    area_m2: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
 
 
@@ -47,6 +49,10 @@ class Device(Base):
     firmware_version: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     calibration_config: Mapped[Dict[str, Any]] = mapped_column(JSONVariant, nullable=False, default=dict)
     current_location: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONVariant, nullable=True)
+    deployment_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="PORTABLE", server_default="PORTABLE")
+    latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    location_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
