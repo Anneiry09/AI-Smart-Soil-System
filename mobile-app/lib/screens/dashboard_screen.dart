@@ -7,6 +7,7 @@ import '../models/soil_data.dart';
 import '../services/api_service.dart';
 import '../widgets/ai_diagnosis_card.dart';
 import '../widgets/session_control_card.dart';
+import 'soil_map_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -126,6 +127,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
         foregroundColor: Colors.white,
         elevation: 2,
         actions: [
+          IconButton(
+            tooltip: 'Bản đồ khu đất & Chốt điểm GPS',
+            icon: const Icon(Icons.map_outlined),
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const SoilMapScreen(),
+                ),
+              );
+            },
+          ),
           IconButton(
             tooltip: _isAutoRefresh ? 'Đang tự làm mới (5s)' : 'Tự làm mới đang tắt',
             icon: Icon(

@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import '../models/ai_recommendation.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
+import '../models/zone_map_summary.dart';
 
 class ApiService {
   static const String primaryRoot = 'http://smartsoil.duckdns.org/api/v1';
@@ -101,5 +102,175 @@ class ApiService {
       return MeasurementSession.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
     }
     throw Exception('Không thể kết thúc phiên đo (${res.statusCode})');
+  }
+
+  static String _extractError(http.Response res, String fallback) {
+    try {
+      final decoded = _decodeBody(res);
+      if (decoded is Map && decoded['detail'] != null) {
+        return decoded['detail'].toString();
+      }
+    } catch (_) {}
+    return '$fallback (Mã ${res.statusCode})';
+  }
+
+  static Future<List<FarmZoneItem>> fetchAllZones() async {
+    final farmRes = await _requestWithFallback(
+      (root) => http.get(Uri.parse('$root/farms/')),
+    );
+    if (farmRes.statusCode != 200) {
+      throw Exception(_extractError(farmRes, 'Không tải được danh sách vườn'));
+    }
+    final farms = _decodeBody(farmRes) as List<dynamic>;
+    final result = <FarmZoneItem>[];
+    for (final f in farms) {
+      final farmMap = Map<String, dynamic>.from(f);
+      final farmId = (farmMap['id'] as num).toInt();
+      final farmName = (farmMap['name'] ?? 'Vườn #$farmId').toString();
+      final zRes = await _requestWithFallback(
+        (root) => http.get(Uri.parse('$root/farms/$farmId/zones')),
+      );
+      if (zRes.statusCode == 200) {
+        final zones = _decodeBody(zRes) as List<dynamic>;
+        for (final z in zones) {
+          final zMap = Map<String, dynamic>.from(z);
+          result.add(FarmZoneItem(
+            id: (zMap['id'] as num).toInt(),
+            farmId: farmId,
+            farmName: farmName,
+            name: (zMap['name'] ?? 'Lô #${zMap['id']}').toString(),
+            areaM2: (zMap['area_m2'] as num?)?.toDouble(),
+          ));
+        }
+      }
+    }
+    return result;
+  }
+
+  static Future<FarmZoneItem> createQuickZone(String zoneName) async {
+    final farmRes = await _requestWithFallback(
+      (root) => http.get(Uri.parse('$root/farms/')),
+    );
+    int farmId;
+    String farmName;
+    final farms = farmRes.statusCode == 200 ? (_decodeBody(farmRes) as List<dynamic>) : [];
+    if (farms.isNotEmpty) {
+      final first = Map<String, dynamic>.from(farms.first);
+      farmId = (first['id'] as num).toInt();
+      farmName = (first['name'] ?? 'Trang trại chính').toString();
+    } else {
+      final createFarm = await _requestWithFallback(
+        (root) => http.post(
+          Uri.parse('$root/farms/'),
+          headers: {'Content-Type': 'application/json'},
+          body: json.encode({'name': 'Trang trại chính', 'location': 'Việt Nam'}),
+        ),
+      );
+      if (createFarm.statusCode != 201) {
+        throw Exception(_extractError(createFarm, 'Không tạo được trang trại mặc định'));
+      }
+      final created = Map<String, dynamic>.from(_decodeBody(createFarm));
+      farmId = (created['id'] as num).toInt();
+      farmName = (created['name'] ?? 'Trang trại chính').toString();
+    }
+
+    final zRes = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/farms/$farmId/zones'),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({'name': zoneName.trim()}),
+      ),
+    );
+    if (zRes.statusCode != 201) {
+      throw Exception(_extractError(zRes, 'Không tạo được lô/khu vực mới'));
+    }
+    final zMap = Map<String, dynamic>.from(_decodeBody(zRes));
+    return FarmZoneItem(
+      id: (zMap['id'] as num).toInt(),
+      farmId: farmId,
+      farmName: farmName,
+      name: (zMap['name'] ?? zoneName).toString(),
+      areaM2: (zMap['area_m2'] as num?)?.toDouble(),
+    );
+  }
+
+  static Future<Map<String, dynamic>> pinMeasurementPoint({
+    required String deviceId,
+    int? zoneId,
+    required double latitude,
+    required double longitude,
+    double? gpsAccuracyM,
+    String? pointLabel,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/telemetry/pin-point'),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'device_id': deviceId,
+          'zone_id': zoneId,
+          'latitude': latitude,
+          'longitude': longitude,
+          'gps_accuracy_m': gpsAccuracyM,
+          'point_label': pointLabel,
+        }),
+      ),
+    );
+    if (res.statusCode == 201 || res.statusCode == 200) {
+      return Map<String, dynamic>.from(_decodeBody(res));
+    }
+    throw Exception(_extractError(res, 'Không thể chốt điểm đo'));
+  }
+
+  static Future<Map<String, dynamic>> updateDeviceLocation({
+    required String deviceId,
+    required String deploymentMode,
+    required double latitude,
+    required double longitude,
+    int? zoneId,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.patch(
+        Uri.parse('$root/farms/devices/$deviceId/location'),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'deployment_mode': deploymentMode,
+          'latitude': latitude,
+          'longitude': longitude,
+          'zone_id': zoneId,
+        }),
+      ),
+    );
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(_decodeBody(res));
+    }
+    throw Exception(_extractError(res, 'Không thể cập nhật vị trí thiết bị'));
+  }
+
+  static Future<Map<String, dynamic>> rebuildZoneBoundary({
+    required int zoneId,
+    String mode = 'convex_hull',
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/farms/zones/$zoneId/boundary/rebuild'),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({'mode': mode}),
+      ),
+    );
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(_decodeBody(res));
+    }
+    throw Exception(_extractError(res, 'Không thể dựng bản đồ diện tích'));
+  }
+
+  static Future<ZoneMapSummary> fetchZoneMapSummary(int zoneId) async {
+    final res = await _requestWithFallback(
+      (root) => http.get(Uri.parse('$root/farms/zones/$zoneId/map-summary')),
+    );
+    if (res.statusCode == 200) {
+      return ZoneMapSummary.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+    }
+    throw Exception(_extractError(res, 'Không thể tải bản đồ khu đất'));
   }
 }
