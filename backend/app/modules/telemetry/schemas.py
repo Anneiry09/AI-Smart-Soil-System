@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -46,6 +46,8 @@ class TelemetryResponse(BaseModel):
     location_source: Optional[str] = None
     located_at: Optional[datetime] = None
     sample_count: int = 1
+    raw_start_id: Optional[int] = None
+    raw_end_id: Optional[int] = None
     data_quality: Optional[str] = None
     created_at: datetime
 
@@ -88,3 +90,68 @@ class SessionResponse(BaseModel):
     started_at: datetime
     ended_at: Optional[datetime]
     notes: Optional[str]
+
+
+class RawTelemetryCreate(BaseModel):
+    device_id: str = Field(..., examples=["ESP32_SOIL_01"], min_length=1, max_length=50)
+    moisture: float = Field(..., description="Độ ẩm đất (%)")
+    temperature: float = Field(..., description="Nhiệt độ đất (°C)")
+    ec: float = Field(..., description="Độ dẫn điện EC (us/cm)")
+    ph: float = Field(..., description="Độ pH")
+    nitrogen: Optional[float] = Field(None, description="Hàm lượng Nitơ (mg/kg)")
+    phosphorus: Optional[float] = Field(None, description="Hàm lượng Photpho (mg/kg)")
+    potassium: Optional[float] = Field(None, description="Hàm lượng Kali (mg/kg)")
+    timestamp: Optional[datetime] = None
+
+
+class RawTelemetryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    device_id: str
+    session_id: Optional[int] = None
+    control_epoch: int = 1
+    moisture: float
+    temperature: float
+    ec: float
+    ph: float
+    nitrogen: Optional[float] = None
+    phosphorus: Optional[float] = None
+    potassium: Optional[float] = None
+    data_quality: str
+    median_record_id: Optional[int] = None
+    created_at: datetime
+
+
+class RawIngestionResponse(BaseModel):
+    status: Literal["recorded", "ignored_paused"]
+    raw_record_id: Optional[int] = None
+    data_quality: Optional[str] = None
+    median_record_id: Optional[int] = None
+    raw_start_id: Optional[int] = None
+    raw_end_id: Optional[int] = None
+    batch_progress: int = 0
+    batch_size: int = 10
+    should_measure: bool
+    sample_interval_ms: int = 1000
+    control_epoch: int = 1
+
+
+class DeviceControlCommand(BaseModel):
+    action: Literal["start_continuous", "start_batch", "stop"]
+    target_sample_count: Optional[int] = Field(default=10, ge=1, le=100)
+    sample_interval_ms: Optional[int] = Field(default=None, ge=300, le=30000)
+
+
+class DeviceControlState(BaseModel):
+    device_id: str
+    is_measuring: bool
+    mode: Literal["OFF", "CONTINUOUS", "SINGLE_BATCH"]
+    target_sample_count: Optional[int] = None
+    collected_in_batch: int = 0
+    batch_size: int = 10
+    sample_interval_ms: int = 1000
+    poll_interval_ms: int = 2000
+    control_epoch: int = 1
+    last_seen_at: Optional[datetime] = None
+    is_online: bool = False

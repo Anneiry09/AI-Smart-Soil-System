@@ -3,7 +3,7 @@ import io
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 import numpy as np
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
@@ -13,11 +13,15 @@ from app.core.database import get_db
 from app.core.security import verify_device_api_key
 from app.modules.farms.models import Device
 from app.modules.recommendations.service import run_and_persist_ai_evaluation
-from app.modules.telemetry.models import TelemetryRecord
+from app.modules.telemetry.control_service import ingest_raw_sample
+from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
 from app.modules.telemetry.quality import apply_calibration, classify_telemetry_quality
 from app.modules.telemetry.schemas import (
     IngestionSuccessResponse,
     PinPointRequest,
+    RawIngestionResponse,
+    RawTelemetryCreate,
+    RawTelemetryResponse,
     TelemetryCreate,
     TelemetryResponse,
 )
@@ -341,6 +345,80 @@ def export_telemetry_csv(
 
     output.seek(0)
     filename = f"soil_telemetry_dataset_{device_id or 'all'}.csv"
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+@router.post(
+    "/raw",
+    response_model=RawIngestionResponse,
+    summary="Nhận 1 mẫu đo thô từ ESP32, tự tính trung vị mỗi 10 mẫu và trả lệnh Piggyback",
+)
+def ingest_raw_telemetry(
+    payload: RawTelemetryCreate,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    x_device_key: Optional[str] = Header(None, alias="X-Device-Key"),
+    db: Session = Depends(get_db),
+):
+    code, result = ingest_raw_sample(
+        db=db,
+        payload=payload,
+        background_tasks=background_tasks,
+        x_device_key=x_device_key,
+    )
+    response.status_code = code
+    return result
+
+
+@router.get(
+    "/raw/history",
+    response_model=List[RawTelemetryResponse],
+    summary="Lấy lịch sử dữ liệu đo thô chưa tính trung vị",
+)
+def get_raw_telemetry_history(
+    device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
+    limit: int = Query(50, ge=1, le=1000, description="Số bản ghi thô tối đa"),
+    db: Session = Depends(get_db),
+):
+    query = db.query(RawTelemetryRecord)
+    if device_id:
+        query = query.filter(RawTelemetryRecord.device_id == device_id)
+    return query.order_by(desc(RawTelemetryRecord.id)).limit(limit).all()
+
+
+@router.get(
+    "/raw/export-csv",
+    summary="Xuất toàn bộ dữ liệu đo thô (chưa tính trung vị) ra CSV",
+)
+def export_raw_telemetry_csv(
+    device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
+    db: Session = Depends(get_db),
+):
+    query = db.query(RawTelemetryRecord).order_by(RawTelemetryRecord.id.asc())
+    if device_id:
+        query = query.filter(RawTelemetryRecord.device_id == device_id)
+
+    rows = query.all()
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "id", "device_id", "session_id", "control_epoch",
+        "moisture", "temperature", "ec", "ph", "nitrogen", "phosphorus", "potassium",
+        "data_quality", "median_record_id", "created_at",
+    ])
+    for r in rows:
+        writer.writerow([
+            r.id, r.device_id, r.session_id, r.control_epoch,
+            r.moisture, r.temperature, r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
+            r.data_quality, r.median_record_id, r.created_at,
+        ])
+
+    output.seek(0)
+    filename = f"soil_raw_telemetry_{device_id or 'all'}.csv"
     return StreamingResponse(
         iter([output.getvalue()]),
         media_type="text/csv",
