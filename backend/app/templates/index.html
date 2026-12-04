@@ -5,3389 +5,637 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Hệ thống IOT phân tích tình hình của đất và gợi ý hướng chăm sóc cho cây trồng</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌱</text></svg>">
-  
-  <!-- Google Fonts: Plus Jakarta Sans & JetBrains Mono -->
+
+  <!-- Google Fonts: Be Vietnam Pro & IBM Plex Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
-  
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
   <!-- FontAwesome Icons -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  
+
   <!-- Chart.js -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
-  <!-- Leaflet.js (Open-Source Map) -->
+  <!-- Leaflet.js -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
-  <style>
-    :root {
-      --bg-base: #070d18;
-      --bg-surface: #0f192b;
-      --bg-card: #132238;
-      --border-subtle: rgba(255, 255, 255, 0.08);
-      --border-hover: rgba(56, 189, 248, 0.35);
-      
-      --green-500: #10b981;
-      --green-400: #34d399;
-      --blue-500: #0ea5e9;
-      --blue-400: #38bdf8;
-      --amber-500: #f59e0b;
-      --amber-400: #fbbf24;
-      --red-500: #ef4444;
-      --red-400: #f87171;
-      --purple-500: #8b5cf6;
-      --purple-400: #a78bfa;
-
-      --text-primary: #f8fafc;
-      --text-secondary: #94a3b8;
-      --text-muted: #64748b;
-      --radius-lg: 18px;
-      --radius-md: 12px;
-      --radius-sm: 8px;
-    }
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    body {
-      background-color: var(--bg-base);
-      color: var(--text-primary);
-      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-      min-height: 100vh;
-      background-image: 
-        radial-gradient(ellipse 80% 50% at 50% -20%, rgba(16, 185, 129, 0.12), transparent),
-        radial-gradient(ellipse 60% 40% at 85% 60%, rgba(14, 165, 233, 0.07), transparent);
-      background-attachment: fixed;
-      line-height: 1.5;
-      padding-bottom: 70px;
-    }
-
-    /* TOP HEADER & NAVBAR */
-    .header-bar {
-      background: rgba(11, 20, 36, 0.92);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border-bottom: 1px solid var(--border-subtle);
-      position: sticky;
-      top: 0;
-      z-index: 100;
-      padding: 14px 24px;
-    }
-
-    .header-inner {
-      max-width: 1400px;
-      margin: 0 auto;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 16px;
-    }
-
-    .system-brand {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      text-decoration: none;
-      color: var(--text-primary);
-    }
-
-    .brand-symbol {
-      width: 46px;
-      height: 46px;
-      background: linear-gradient(135deg, #10b981, #059669);
-      border-radius: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 22px;
-      color: #ffffff;
-      box-shadow: 0 4px 18px rgba(16, 185, 129, 0.35);
-      flex-shrink: 0;
-    }
-
-    .brand-meta h1 {
-      font-size: 1.05rem;
-      font-weight: 800;
-      letter-spacing: -0.01em;
-      color: #ffffff;
-      line-height: 1.35;
-    }
-
-    .brand-meta p {
-      font-size: 0.76rem;
-      color: var(--text-secondary);
-      font-weight: 500;
-      margin-top: 2px;
-    }
-
-    .header-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    /* BUTTONS */
-    .btn-action {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 8px 16px;
-      border-radius: var(--radius-sm);
-      font-size: 0.82rem;
-      font-weight: 600;
-      text-decoration: none;
-      transition: all 0.2s ease;
-      cursor: pointer;
-      border: 1px solid transparent;
-    }
-
-    .btn-api-primary {
-      background: linear-gradient(135deg, #0284c7, #0369a1);
-      color: #ffffff;
-      box-shadow: 0 4px 14px rgba(2, 132, 199, 0.35);
-    }
-    .btn-api-primary:hover {
-      background: linear-gradient(135deg, #0369a1, #075985);
-      transform: translateY(-1px);
-      color: #ffffff;
-    }
-
-    .btn-secondary {
-      background: rgba(255, 255, 255, 0.05);
-      color: var(--text-primary);
-      border-color: var(--border-subtle);
-    }
-    .btn-secondary:hover {
-      background: rgba(255, 255, 255, 0.1);
-      transform: translateY(-1px);
-    }
-
-    /* STATUS PILL */
-    .device-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 14px;
-      border-radius: 20px;
-      font-size: 0.74rem;
-      font-weight: 700;
-      letter-spacing: 0.02em;
-    }
-
-    .pill-online {
-      background: rgba(16, 185, 129, 0.14);
-      border: 1px solid rgba(16, 185, 129, 0.35);
-      color: var(--green-400);
-    }
-
-    .pill-offline {
-      background: rgba(239, 68, 68, 0.14);
-      border: 1px solid rgba(239, 68, 68, 0.35);
-      color: var(--red-400);
-    }
-
-    .pulsing-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-    }
-
-    .dot-green {
-      background: var(--green-500);
-      animation: pulse-glow 1.8s infinite;
-    }
-
-    .dot-red {
-      background: var(--red-500);
-    }
-
-    @keyframes pulse-glow {
-      0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
-      70% { transform: scale(1.15); box-shadow: 0 0 0 7px rgba(16, 185, 129, 0); }
-      100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
-    }
-
-    /* MAIN WRAPPER */
-    .dashboard-content {
-      max-width: 1400px;
-      margin: 24px auto 0;
-      padding: 0 20px;
-    }
-
-    /* OFFLINE NOTICE */
-    .offline-notice {
-      background: rgba(239, 68, 68, 0.1);
-      border: 1px solid rgba(239, 68, 68, 0.3);
-      border-radius: var(--radius-md);
-      padding: 14px 20px;
-      margin-bottom: 24px;
-      display: none;
-      align-items: center;
-      gap: 14px;
-    }
-    .offline-notice.show {
-      display: flex;
-    }
-    .offline-notice i {
-      font-size: 1.5rem;
-      color: var(--red-400);
-      flex-shrink: 0;
-    }
-    .offline-notice h4 {
-      font-size: 0.92rem;
-      font-weight: 700;
-      color: var(--red-400);
-      margin-bottom: 2px;
-    }
-    .offline-notice p {
-      font-size: 0.82rem;
-      color: #cbd5e1;
-    }
-
-    /* SECTION 1: SƠ ĐỒ LUỒNG HOẠT ĐỘNG IOT (FLOW DIAGRAM) */
-    .diagram-panel {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-lg);
-      padding: 24px 28px;
-      margin-bottom: 26px;
-      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
-    }
-
-    .section-title-wrap {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 20px;
-      flex-wrap: wrap;
-      gap: 12px;
-    }
-
-    .section-title-wrap h2 {
-      font-size: 1.15rem;
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      color: #ffffff;
-    }
-
-    .section-desc {
-      font-size: 0.8rem;
-      color: var(--text-secondary);
-    }
-
-    /* FLOW PIPELINE TILES */
-    .flow-pipeline {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 16px;
-      position: relative;
-    }
-
-    @media (max-width: 1024px) {
-      .flow-pipeline {
-        grid-template-columns: repeat(2, 1fr);
-      }
-    }
-
-    @media (max-width: 600px) {
-      .flow-pipeline {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    .flow-step-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-md);
-      padding: 18px 20px;
-      position: relative;
-      transition: all 0.25s ease;
-    }
-
-    .flow-step-card:hover {
-      border-color: var(--border-hover);
-      transform: translateY(-2px);
-    }
-
-    .step-number {
-      display: inline-block;
-      font-size: 0.68rem;
-      font-weight: 700;
-      letter-spacing: 0.05em;
-      text-transform: uppercase;
-      padding: 3px 8px;
-      border-radius: 4px;
-      background: rgba(255, 255, 255, 0.06);
-      color: var(--text-secondary);
-      margin-bottom: 10px;
-    }
-
-    .step-header {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin-bottom: 8px;
-    }
-
-    .step-icon {
-      font-size: 1.35rem;
-    }
-
-    .step-title {
-      font-size: 0.95rem;
-      font-weight: 700;
-      color: #ffffff;
-    }
-
-    .step-details {
-      font-size: 0.8rem;
-      color: var(--text-secondary);
-      line-height: 1.45;
-    }
-
-    .step-tag {
-      display: inline-block;
-      font-size: 0.7rem;
-      font-weight: 600;
-      padding: 2px 7px;
-      border-radius: 4px;
-      margin-top: 10px;
-      font-family: 'JetBrains Mono', monospace;
-    }
-
-    /* Colors for pipeline */
-    .color-sensor .step-icon { color: #10b981; }
-    .color-sensor .step-tag { background: rgba(16, 185, 129, 0.15); color: #34d399; }
-
-    .color-mcu .step-icon { color: #f59e0b; }
-    .color-mcu .step-tag { background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
-
-    .color-cloud .step-icon { color: #0ea5e9; }
-    .color-cloud .step-tag { background: rgba(14, 165, 233, 0.15); color: #38bdf8; }
-
-    .color-dashboard .step-icon { color: #8b5cf6; }
-    .color-dashboard .step-tag { background: rgba(139, 92, 246, 0.15); color: #a78bfa; }
-
-    /* SECTION 2: 7 CHỈ SỐ ĐO ĐẠC THỜI GIAN THỰC */
-    .metrics-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 14px;
-      flex-wrap: wrap;
-      gap: 10px;
-    }
-
-    .metrics-header h3 {
-      font-size: 1.05rem;
-      font-weight: 700;
-      color: #ffffff;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .metrics-meta-text {
-      font-size: 0.8rem;
-      color: var(--text-secondary);
-      font-family: 'JetBrains Mono', monospace;
-    }
-
-    .metrics-grid-7 {
-      display: grid;
-      grid-template-columns: repeat(7, 1fr);
-      gap: 14px;
-      margin-bottom: 26px;
-    }
-
-    @media (max-width: 1200px) {
-      .metrics-grid-7 {
-        grid-template-columns: repeat(4, 1fr);
-      }
-    }
-
-    @media (max-width: 768px) {
-      .metrics-grid-7 {
-        grid-template-columns: repeat(2, 1fr);
-      }
-    }
-
-    @media (max-width: 440px) {
-      .metrics-grid-7 {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    .metric-tile {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-md);
-      padding: 16px;
-      position: relative;
-      transition: all 0.25s ease;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-    }
-
-    .metric-tile:hover {
-      border-color: var(--border-hover);
-      transform: translateY(-2px);
-      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
-    }
-
-    .metric-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 10px;
-    }
-
-    .metric-name {
-      font-size: 0.78rem;
-      font-weight: 600;
-      color: var(--text-secondary);
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
-    }
-
-    .metric-symbol {
-      font-size: 1rem;
-      opacity: 0.9;
-    }
-
-    .metric-val-wrap {
-      margin-bottom: 8px;
-    }
-
-    .metric-num {
-      font-size: 1.75rem;
-      font-weight: 800;
-      font-family: 'JetBrains Mono', monospace;
-      color: #ffffff;
-      line-height: 1.1;
-    }
-
-    .metric-unit {
-      font-size: 0.8rem;
-      color: var(--text-muted);
-      font-weight: 500;
-      margin-left: 3px;
-    }
-
-    .metric-badge {
-      display: inline-block;
-      font-size: 0.7rem;
-      font-weight: 700;
-      padding: 3px 8px;
-      border-radius: 4px;
-      align-self: flex-start;
-      margin-top: 4px;
-    }
-
-    .badge-optimal { background: rgba(16, 185, 129, 0.15); color: #34d399; }
-    .badge-warning { background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
-    .badge-danger  { background: rgba(239, 68, 68, 0.15); color: #f87171; }
-    .badge-neutral { background: rgba(148, 163, 184, 0.12); color: #cbd5e1; }
-
-    /* SECTION 3: 2 BIỂU ĐỒ RÕ RÀNG & DỄ HIỂU */
-    .charts-duo {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 20px;
-      margin-bottom: 26px;
-    }
-
-    @media (max-width: 900px) {
-      .charts-duo {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    .chart-panel {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-lg);
-      padding: 22px 24px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
-    }
-
-    .chart-panel-header {
-      margin-bottom: 14px;
-    }
-
-    .chart-panel-header h3 {
-      font-size: 1.02rem;
-      font-weight: 700;
-      color: #ffffff;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .chart-panel-header p {
-      font-size: 0.78rem;
-      color: var(--text-secondary);
-      margin-top: 3px;
-    }
-
-    .chart-holder {
-      position: relative;
-      height: 270px;
-      width: 100%;
-    }
-
-    .chart-legend-guide {
-      margin-top: 14px;
-      padding-top: 12px;
-      border-top: 1px solid var(--border-subtle);
-      display: flex;
-      flex-wrap: wrap;
-      gap: 16px;
-      font-size: 0.74rem;
-      color: var(--text-muted);
-    }
-
-    .guide-item {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .guide-bullet {
-      width: 8px;
-      height: 8px;
-      border-radius: 2px;
-      display: inline-block;
-    }
-
-    /* SECTION 4: BẢNG LỊCH SỬ ĐO ĐẠC */
-    .history-card {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-lg);
-      padding: 22px 24px;
-      margin-bottom: 26px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
-      overflow-x: auto;
-    }
-
-    .history-card-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 16px;
-    }
-
-    .history-card-header h3 {
-      font-size: 1.02rem;
-      font-weight: 700;
-      color: #ffffff;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    table.data-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.83rem;
-    }
-
-    table.data-table th {
-      color: var(--text-secondary);
-      font-weight: 600;
-      padding: 10px 14px;
-      border-bottom: 1px solid var(--border-subtle);
-      text-transform: uppercase;
-      font-size: 0.72rem;
-      letter-spacing: 0.04em;
-      text-align: left;
-    }
-
-    table.data-table td {
-      padding: 12px 14px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-      font-family: 'JetBrains Mono', monospace;
-      color: #cbd5e1;
-    }
-
-    table.data-table tbody tr:hover {
-      background: rgba(255, 255, 255, 0.02);
-    }
-
-    /* SECTION 5: CỔNG API LẬP TRÌNH (DEVELOPER CALLOUT) */
-    .developer-gateway {
-      background: linear-gradient(135deg, rgba(14, 165, 233, 0.12), rgba(15, 25, 43, 0.95));
-      border: 1px solid rgba(14, 165, 233, 0.3);
-      border-radius: var(--radius-lg);
-      padding: 24px 28px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 20px;
-    }
-
-    .gateway-info h3 {
-      font-size: 1.1rem;
-      font-weight: 700;
-      color: #ffffff;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 6px;
-    }
-
-    .gateway-info p {
-      font-size: 0.85rem;
-      color: var(--text-secondary);
-      max-width: 650px;
-    }
-
-    .gateway-actions {
-      display: flex;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    /* FOOTER */
-    footer.app-footer {
-      text-align: center;
-      margin-top: 40px;
-      font-size: 0.78rem;
-      color: var(--text-muted);
-    }
-
-    /* ==========================================================================
-       AI DIAGNOSTIC BENTO DARK MINIMALIST STYLES
-       ========================================================================== */
-    .tabular-nums {
-      font-variant-numeric: tabular-nums;
-    }
-
-    .ai-diagnostic-card {
-      background: linear-gradient(180deg, rgba(15, 25, 43, 0.94) 0%, rgba(9, 13, 24, 0.96) 100%);
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      border-radius: 20px;
-      padding: 24px 26px;
-      margin-bottom: 26px;
-      box-shadow: 0 20px 48px -24px rgba(0, 0, 0, 0.75);
-      position: relative;
-    }
-
-    .ai-diag-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-      padding-bottom: 16px;
-      margin-bottom: 20px;
-      flex-wrap: wrap;
-      gap: 14px;
-    }
-
-    .ai-head-left {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      min-width: 0;
-      flex: 1;
-    }
-
-    .ai-icon-badge {
-      width: 42px;
-      height: 42px;
-      border-radius: 12px;
-      background: rgba(16, 185, 129, 0.12);
-      border: 1px solid rgba(16, 185, 129, 0.28);
-      color: #34d399;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 1.2rem;
-      flex-shrink: 0;
-    }
-
-    .ai-head-meta-wrap {
-      min-width: 0;
-    }
-
-    .ai-head-left h3 {
-      font-size: 1.15rem;
-      font-weight: 800;
-      color: #f8fafc;
-      letter-spacing: -0.02em;
-      line-height: 1.3;
-    }
-
-    .ai-meta-chips {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      align-items: center;
-      margin-top: 6px;
-    }
-
-    .ai-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 0.72rem;
-      font-family: 'JetBrains Mono', monospace;
-      font-variant-numeric: tabular-nums;
-      padding: 3px 10px;
-      border-radius: 999px;
-      border: 1px solid rgba(148, 163, 184, 0.18);
-      background: rgba(15, 23, 42, 0.75);
-      color: #94a3b8;
-      line-height: 1.4;
-    }
-    .ai-chip-info {
-      background: rgba(56, 189, 248, 0.08);
-      color: #38bdf8;
-      border-color: rgba(56, 189, 248, 0.22);
-    }
-    .ai-chip-live {
-      background: rgba(16, 185, 129, 0.08);
-      color: #34d399;
-      border-color: rgba(16, 185, 129, 0.22);
-    }
-
-    .btn-reanalyze {
-      background: rgba(16, 185, 129, 0.10);
-      border: 1px solid rgba(16, 185, 129, 0.4);
-      color: #34d399;
-      font-weight: 700;
-      font-size: 0.82rem;
-      padding: 9px 16px;
-      border-radius: 12px;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
-      white-space: nowrap;
-    }
-    .btn-reanalyze:hover:not(:disabled) {
-      background: #10b981;
-      border-color: #10b981;
-      color: #061210;
-    }
-    .btn-reanalyze:disabled,
-    .btn-reanalyze.is-loading {
-      opacity: 0.72;
-      cursor: wait;
-    }
-
-    .ai-error-box {
-      background: rgba(239, 68, 68, 0.10);
-      border: 1px solid rgba(239, 68, 68, 0.30);
-      border-radius: 16px;
-      padding: 18px 22px;
-      display: flex;
-      align-items: flex-start;
-      gap: 16px;
-      margin-bottom: 20px;
-    }
-    .ai-error-box > i {
-      font-size: 1.6rem;
-      color: #f87171;
-      padding-top: 2px;
-    }
-    .ai-error-content h4 {
-      font-size: 1rem;
-      color: #f87171;
-      font-weight: 700;
-      margin-bottom: 4px;
-    }
-    .ai-error-content p {
-      font-size: 0.88rem;
-      color: #cbd5e1;
-      line-height: 1.5;
-    }
-
-    .ai-bento-stack {
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-    }
-
-    .bento-card {
-      background: rgba(15, 23, 42, 0.62);
-      border: 1px solid rgba(148, 163, 184, 0.12);
-      border-radius: 16px;
-      padding: 20px 22px;
-      transition: border-color 0.2s ease;
-    }
-    .bento-card:hover {
-      border-color: rgba(148, 163, 184, 0.22);
-    }
-
-    .ai-bento-hero {
-      display: grid;
-      grid-template-columns: repeat(12, minmax(0, 1fr));
-      gap: 18px;
-      align-items: stretch;
-    }
-    .bento-span-7 { grid-column: span 7; }
-    .bento-span-5 { grid-column: span 5; }
-    .bento-span-6 { grid-column: span 6; }
-
-    .ai-overview-card {
-      display: flex;
-      align-items: center;
-      gap: 22px;
-      height: 100%;
-    }
-
-    .ai-score-ring {
-      position: relative;
-      width: 112px;
-      height: 112px;
-      flex-shrink: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .ai-score-svg {
-      width: 112px;
-      height: 112px;
-      transform: rotate(-90deg);
-    }
-    .score-track {
-      fill: none;
-      stroke: rgba(148, 163, 184, 0.14);
-      stroke-width: 8;
-    }
-    .score-progress {
-      fill: none;
-      stroke: #34d399;
-      stroke-width: 8;
-      stroke-linecap: round;
-      stroke-dasharray: 301.59;
-      stroke-dashoffset: 301.59;
-      transition: stroke-dashoffset 0.65s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.3s ease;
-    }
-    .ai-score-ring.score-high .score-progress { stroke: #34d399; }
-    .ai-score-ring.score-high .score-num { color: #34d399; }
-    .ai-score-ring.score-mid .score-progress { stroke: #fbbf24; }
-    .ai-score-ring.score-mid .score-num { color: #fbbf24; }
-    .ai-score-ring.score-low .score-progress { stroke: #f87171; }
-    .ai-score-ring.score-low .score-num { color: #f87171; }
-
-    .score-center {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      text-align: center;
-    }
-    .score-num {
-      font-size: 1.9rem;
-      font-weight: 800;
-      line-height: 1;
-      font-variant-numeric: tabular-nums;
-      color: #f8fafc;
-    }
-    .score-sub {
-      font-size: 0.72rem;
-      color: #64748b;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      margin-top: 2px;
-    }
-    .score-label {
-      font-size: 0.58rem;
-      color: #94a3b8;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      margin-top: 2px;
-    }
-
-    .ai-overview-text {
-      flex: 1;
-      min-width: 0;
-    }
-    .ai-hero-badges {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 10px;
-    }
-    .ai-risk-tag {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 0.72rem;
-      font-weight: 700;
-      letter-spacing: 0.02em;
-      padding: 4px 10px;
-      border-radius: 999px;
-      line-height: 1.3;
-    }
-    .risk-low {
-      background: rgba(16, 185, 129, 0.12);
-      color: #34d399;
-      border: 1px solid rgba(16, 185, 129, 0.28);
-    }
-    .risk-med {
-      background: rgba(245, 158, 11, 0.12);
-      color: #fbbf24;
-      border: 1px solid rgba(245, 158, 11, 0.28);
-    }
-    .risk-high, .risk-crit {
-      background: rgba(239, 68, 68, 0.14);
-      color: #f87171;
-      border: 1px solid rgba(239, 68, 68, 0.32);
-    }
-    .ai-anomaly-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 0.71rem;
-      font-weight: 600;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background: rgba(245, 158, 11, 0.10);
-      color: #fbbf24;
-      border: 1px solid rgba(245, 158, 11, 0.28);
-    }
-
-    .ai-overview-text h4 {
-      font-size: 1.08rem;
-      font-weight: 700;
-      color: #f8fafc;
-      margin-bottom: 8px;
-      line-height: 1.4;
-      letter-spacing: -0.01em;
-    }
-    .ai-overview-text p {
-      font-size: 0.86rem;
-      color: #94a3b8;
-      line-height: 1.6;
-    }
-
-    .ai-profile-card {
-      border-left: 3px solid #34d399;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 10px;
-      height: 100%;
-    }
-    .ai-profile-card.profile-danger { border-left-color: #f87171; }
-    .ai-profile-card.profile-warn { border-left-color: #fbbf24; }
-    .ai-profile-card.profile-good { border-left-color: #34d399; }
-    .ai-profile-card.profile-empty { border-left-color: rgba(148, 163, 184, 0.35); }
-
-    .profile-top {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .profile-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-    }
-    .profile-label {
-      font-size: 0.74rem;
-      font-weight: 700;
-      color: #94a3b8;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      display: flex;
-      align-items: center;
-      gap: 7px;
-    }
-    .profile-name {
-      font-size: 1.08rem;
-      font-weight: 800;
-      color: #f1f5f9;
-      line-height: 1.35;
-    }
-    .ai-profile-card.profile-danger .profile-name { color: #fca5a5; }
-    .ai-profile-card.profile-warn .profile-name { color: #fde68a; }
-    .ai-profile-card.profile-good .profile-name { color: #6ee7b7; }
-    .profile-match {
-      font-size: 0.82rem;
-      color: #94a3b8;
-      line-height: 1.5;
-    }
-    .profile-tags {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 2px;
-    }
-    .profile-tag {
-      font-size: 0.72rem;
-      font-weight: 600;
-      color: #cbd5e1;
-      background: rgba(148, 163, 184, 0.10);
-      border: 1px solid rgba(148, 163, 184, 0.20);
-      border-radius: 999px;
-      padding: 3px 10px;
-      font-variant-numeric: tabular-nums;
-    }
-    .profile-warning {
-      background: rgba(245, 158, 11, 0.09);
-      border: 1px solid rgba(245, 158, 11, 0.28);
-      border-radius: 10px;
-      padding: 9px 12px;
-      font-size: 0.78rem;
-      color: #fde68a;
-      line-height: 1.45;
-      display: flex;
-      align-items: flex-start;
-      gap: 8px;
-      margin-top: auto;
-    }
-    .profile-warning i {
-      color: #fbbf24;
-      margin-top: 2px;
-      flex-shrink: 0;
-    }
-    .profile-warning ul {
-      margin: 0;
-      padding-left: 16px;
-    }
-
-    .ai-pillars-section {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .ai-pillars-head {
-      font-size: 0.75rem;
-      font-weight: 700;
-      color: #94a3b8;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .ai-pillars-grid {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 14px;
-    }
-    .pillar-card {
-      background: rgba(15, 23, 42, 0.62);
-      border: 1px solid rgba(148, 163, 184, 0.12);
-      border-radius: 16px;
-      padding: 16px 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      transition: border-color 0.2s ease, transform 0.2s ease;
-    }
-    .pillar-card:hover {
-      border-color: rgba(148, 163, 184, 0.25);
-      transform: translateY(-2px);
-    }
-    .pillar-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-    }
-    .pillar-title-wrap {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      min-width: 0;
-    }
-    .pillar-icon {
-      font-size: 0.84rem;
-      color: #38bdf8;
-      flex-shrink: 0;
-    }
-    .pillar-title {
-      font-size: 0.8rem;
-      font-weight: 700;
-      color: #e2e8f0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .pillar-badge {
-      font-size: 0.66rem;
-      font-weight: 700;
-      padding: 2px 8px;
-      border-radius: 999px;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      flex-shrink: 0;
-    }
-    .badge-tot {
-      background: rgba(16, 185, 129, 0.12);
-      color: #34d399;
-      border: 1px solid rgba(16, 185, 129, 0.28);
-    }
-    .badge-canhbao {
-      background: rgba(245, 158, 11, 0.12);
-      color: #fbbf24;
-      border: 1px solid rgba(245, 158, 11, 0.28);
-    }
-    .badge-nguyhiem {
-      background: rgba(239, 68, 68, 0.14);
-      color: #f87171;
-      border: 1px solid rgba(239, 68, 68, 0.32);
-    }
-    .pillar-value {
-      font-size: 1.02rem;
-      font-weight: 800;
-      color: #f8fafc;
-      font-family: 'JetBrains Mono', monospace;
-      font-variant-numeric: tabular-nums;
-      letter-spacing: -0.02em;
-    }
-    .pillar-note {
-      font-size: 0.78rem;
-      color: #94a3b8;
-      line-height: 1.45;
-    }
-
-    .ai-bento-insights {
-      display: grid;
-      grid-template-columns: repeat(12, minmax(0, 1fr));
-      gap: 18px;
-      align-items: stretch;
-    }
-    .ai-sub-card {
-      height: 100%;
-      display: flex;
-      flex-direction: column;
-    }
-    .card-subtitle {
-      font-size: 0.84rem;
-      font-weight: 700;
-      color: #e2e8f0;
-      margin-bottom: 14px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .ai-shap-list {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      flex: 1;
-      justify-content: center;
-    }
-    .ai-shap-item {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .shap-row-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 12px;
-      font-size: 0.8rem;
-    }
-    .shap-name {
-      color: #e2e8f0;
-      font-weight: 600;
-    }
-    .shap-impact {
-      font-size: 0.74rem;
-      font-family: 'JetBrains Mono', monospace;
-      font-variant-numeric: tabular-nums;
-      text-align: right;
-    }
-    .shap-impact.is-pos { color: #34d399; }
-    .shap-impact.is-neg { color: #f87171; }
-    .shap-track {
-      background: rgba(148, 163, 184, 0.12);
-      border-radius: 999px;
-      height: 7px;
-      overflow: hidden;
-    }
-    .shap-bar {
-      height: 100%;
-      border-radius: 999px;
-      transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    .bar-pos {
-      background: linear-gradient(90deg, #10b981, #34d399);
-    }
-    .bar-neg {
-      background: linear-gradient(90deg, #f59e0b, #f87171);
-    }
-
-    .ai-prereq-alert {
-      background: rgba(245, 158, 11, 0.09);
-      border: 1px solid rgba(245, 158, 11, 0.28);
-      border-left: 3px solid #fbbf24;
-      padding: 10px 12px;
-      border-radius: 10px;
-      margin-bottom: 14px;
-      font-size: 0.8rem;
-      color: #fde68a;
-      line-height: 1.45;
-      display: flex;
-      align-items: flex-start;
-      gap: 9px;
-    }
-    .ai-prereq-alert i {
-      color: #fbbf24;
-      font-size: 0.95rem;
-      margin-top: 2px;
-      flex-shrink: 0;
-    }
-
-    .ai-crop-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 10px;
-      margin-top: auto;
-    }
-    .crop-card {
-      background: rgba(30, 41, 59, 0.45);
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      border-radius: 12px;
-      padding: 12px 12px 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      transition: transform 0.2s ease, border-color 0.2s ease;
-    }
-    .crop-card:hover {
-      transform: translateY(-2px);
-      border-color: rgba(56, 189, 248, 0.38);
-    }
-    .crop-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 6px;
-    }
-    .crop-rank {
-      font-size: 0.65rem;
-      font-weight: 700;
-      color: #38bdf8;
-      font-family: 'JetBrains Mono', monospace;
-      font-variant-numeric: tabular-nums;
-      background: rgba(56, 189, 248, 0.10);
-      padding: 1px 6px;
-      border-radius: 999px;
-    }
-    .crop-conf {
-      font-size: 0.82rem;
-      font-weight: 800;
-      color: #34d399;
-      font-family: 'JetBrains Mono', monospace;
-      font-variant-numeric: tabular-nums;
-    }
-    .crop-name-vi {
-      font-size: 0.9rem;
-      font-weight: 700;
-      color: #f8fafc;
-      margin-top: 4px;
-    }
-    .crop-name-en {
-      font-size: 0.72rem;
-      color: #64748b;
-      text-transform: capitalize;
-    }
-    .crop-bar-track {
-      height: 4px;
-      border-radius: 999px;
-      background: rgba(148, 163, 184, 0.14);
-      overflow: hidden;
-      margin-top: 6px;
-    }
-    .crop-bar-fill {
-      height: 100%;
-      border-radius: 999px;
-      background: linear-gradient(90deg, #38bdf8, #34d399);
-      transition: width 0.45s ease;
-    }
-
-    .ai-action-plan-section {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-    .ai-plan-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 10px;
-    }
-    .ai-plan-head h4 {
-      font-size: 0.98rem;
-      font-weight: 800;
-      color: #f8fafc;
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      margin-bottom: 3px;
-    }
-    .plan-sub {
-      font-size: 0.78rem;
-      color: #94a3b8;
-    }
-    .plan-progress-chip {
-      font-size: 0.74rem;
-      font-weight: 700;
-      font-family: 'JetBrains Mono', monospace;
-      font-variant-numeric: tabular-nums;
-      color: #38bdf8;
-      background: rgba(56, 189, 248, 0.08);
-      border: 1px solid rgba(56, 189, 248, 0.22);
-      border-radius: 999px;
-      padding: 4px 12px;
-    }
-
-    .ai-plan-steps {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .plan-step-card {
-      display: flex;
-      align-items: flex-start;
-      gap: 14px;
-      background: rgba(30, 41, 59, 0.32);
-      border: 1px solid rgba(148, 163, 184, 0.10);
-      border-radius: 14px;
-      padding: 14px 16px;
-      cursor: pointer;
-      user-select: none;
-      transition: background 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
-    }
-    .plan-step-card:hover {
-      background: rgba(30, 41, 59, 0.52);
-      border-color: rgba(148, 163, 184, 0.22);
-    }
-    .plan-step-card.is-done {
-      opacity: 0.56;
-      background: rgba(16, 185, 129, 0.04);
-      border-color: rgba(16, 185, 129, 0.18);
-    }
-    .plan-step-card.is-done .plan-step-title {
-      text-decoration: line-through;
-      color: #94a3b8;
-    }
-    .plan-step-card.is-done .plan-step-detail {
-      text-decoration: line-through;
-      color: #64748b;
-    }
-    .plan-step-number {
-      width: 30px;
-      height: 30px;
-      border-radius: 50%;
-      background: rgba(56, 189, 248, 0.12);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      color: #38bdf8;
-      font-weight: 800;
-      font-size: 0.8rem;
-      font-variant-numeric: tabular-nums;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      margin-top: 2px;
-      transition: all 0.2s ease;
-    }
-    .plan-step-card.is-done .plan-step-number {
-      background: rgba(16, 185, 129, 0.18);
-      border-color: #34d399;
-      color: #34d399;
-    }
-    .plan-step-content {
-      flex: 1;
-      min-width: 0;
-    }
-    .plan-step-head {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      margin-bottom: 5px;
-      flex-wrap: wrap;
-    }
-    .step-badge {
-      font-size: 0.66rem;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      padding: 2px 8px;
-      border-radius: 999px;
-    }
-    .badge-urgent {
-      background: rgba(239, 68, 68, 0.15);
-      color: #f87171;
-      border: 1px solid rgba(239, 68, 68, 0.32);
-    }
-    .badge-monitor {
-      background: rgba(56, 189, 248, 0.14);
-      color: #38bdf8;
-      border: 1px solid rgba(56, 189, 248, 0.30);
-    }
-    .badge-care {
-      background: rgba(16, 185, 129, 0.14);
-      color: #34d399;
-      border: 1px solid rgba(16, 185, 129, 0.30);
-    }
-    .plan-step-title {
-      font-size: 0.9rem;
-      font-weight: 700;
-      color: #f8fafc;
-    }
-    .plan-step-detail {
-      font-size: 0.83rem;
-      color: #94a3b8;
-      line-height: 1.55;
-    }
-    .step-check-btn {
-      width: 22px;
-      height: 22px;
-      border-radius: 6px;
-      border: 1px solid rgba(148, 163, 184, 0.30);
-      background: rgba(15, 23, 42, 0.6);
-      color: transparent;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 0.72rem;
-      flex-shrink: 0;
-      margin-top: 4px;
-      transition: all 0.2s ease;
-    }
-    .plan-step-card.is-done .step-check-btn {
-      background: #10b981;
-      border-color: #10b981;
-      color: #061210;
-    }
-
-    @media (max-width: 1024px) {
-      .bento-span-7,
-      .bento-span-5 {
-        grid-column: span 12;
-      }
-      .ai-pillars-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-    }
-    @media (max-width: 960px) {
-      .bento-span-6 {
-        grid-column: span 12;
-      }
-    }
-    @media (max-width: 640px) {
-      .ai-diagnostic-card {
-        padding: 18px 16px;
-      }
-      .ai-overview-card {
-        flex-direction: column;
-        align-items: flex-start;
-      }
-      .ai-pillars-grid,
-      .ai-crop-grid {
-        grid-template-columns: 1fr;
-      }
-      .ai-head-right {
-        width: 100%;
-      }
-      .btn-reanalyze {
-        width: 100%;
-        justify-content: center;
-      }
-    }
-
-    /* GEO MAP & LOCATION PANEL */
-    .geo-map-panel {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-subtle);
-      border-radius: var(--radius-lg);
-      padding: 22px 24px;
-      margin-bottom: 26px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
-    }
-    .geo-map-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      flex-wrap: wrap;
-      gap: 14px;
-      margin-bottom: 16px;
-    }
-    .geo-map-head h3 {
-      font-size: 1.05rem;
-      font-weight: 700;
-      color: #ffffff;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .geo-map-head p {
-      font-size: 0.8rem;
-      color: var(--text-secondary);
-      margin-top: 3px;
-    }
-    .geo-stats-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      margin-bottom: 14px;
-    }
-    .geo-stat-chip {
-      background: var(--bg-card);
-      border: 1px solid var(--border-subtle);
-      border-radius: 8px;
-      padding: 8px 12px;
-      font-size: 0.78rem;
-      color: var(--text-secondary);
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      font-family: 'JetBrains Mono', monospace;
-    }
-    .geo-stat-chip strong {
-      color: #38bdf8;
-    }
-    .geo-controls-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
-      margin-bottom: 14px;
-    }
-    .geo-input, .geo-select {
-      background: #0b1424;
-      border: 1px solid var(--border-subtle);
-      color: #f8fafc;
-      border-radius: 8px;
-      padding: 8px 12px;
-      font-size: 0.82rem;
-      font-family: inherit;
-    }
-    .geo-input { min-width: 190px; }
-    .geo-map-box {
-      width: 100%;
-      height: 420px;
-      border-radius: 12px;
-      overflow: hidden;
-      border: 1px solid var(--border-subtle);
-      z-index: 1;
-    }
-    .geo-pin-active {
-      border-color: #f59e0b !important;
-      color: #fbbf24 !important;
-      background: rgba(245, 158, 11, 0.14) !important;
-    }
-  </style>
+  <!-- Daylight Botanical Theme -->
+  <link rel="stylesheet" href="/static/css/dashboard.css">
 </head>
 <body>
 
-  <!-- HEADER & NAVIGATION -->
-  <header class="header-bar">
+  <!-- HEADER 1 TẦNG GỌN -->
+  <header class="app-header">
     <div class="header-inner">
-      <a href="/" class="system-brand">
-        <div class="brand-symbol">
+      <a href="/" class="brand-link">
+        <span class="brand-mark" aria-hidden="true">
           <i class="fa-solid fa-seedling"></i>
-        </div>
-        <div class="brand-meta">
-          <h1>Hệ thống IOT phân tích tình hình của đất và gợi ý hướng chăm sóc cho cây trồng</h1>
-          <p>Quan trắc 7 chỉ số thổ nhưỡng nông nghiệp thời gian thực qua Modbus RS485 & Máy chủ Cloud</p>
-        </div>
+        </span>
+        <span>
+          <span class="brand-title">Smart Soil</span>
+          <span class="brand-subtitle">Quan trắc và chẩn đoán đất IoT</span>
+        </span>
       </a>
 
+      <nav class="tab-nav" role="tablist" aria-label="Phân khu chức năng">
+        <button type="button" class="tab-btn" id="tab-btn-overview" data-tab="overview" role="tab" aria-selected="true" aria-controls="panel-overview">
+          <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+          <span>Tổng quan &amp; AI</span>
+        </button>
+        <button type="button" class="tab-btn" id="tab-btn-analytics" data-tab="analytics" role="tab" aria-selected="false" aria-controls="panel-analytics" tabindex="-1">
+          <i class="fa-solid fa-chart-line" aria-hidden="true"></i>
+          <span>Biểu đồ &amp; Nhật ký</span>
+        </button>
+        <button type="button" class="tab-btn" id="tab-btn-map" data-tab="map" role="tab" aria-selected="false" aria-controls="panel-map" tabindex="-1">
+          <i class="fa-solid fa-map-location-dot" aria-hidden="true"></i>
+          <span>Bản đồ khu đất</span>
+        </button>
+        <button type="button" class="tab-btn" id="tab-btn-system" data-tab="system" role="tab" aria-selected="false" aria-controls="panel-system" tabindex="-1">
+          <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+          <span>Hệ thống &amp; API</span>
+        </button>
+      </nav>
+
       <div class="header-actions">
-        <!-- Live device status pill -->
-        <div class="device-pill pill-offline" id="device-pill">
-          <span class="pulsing-dot dot-red" id="pill-dot"></span>
-          <span id="pill-text">Kiểm tra kết nối...</span>
+        <div class="status-pill pill-offline" id="device-pill">
+          <span class="status-dot dot-red" id="pill-dot"></span>
+          <span id="pill-text">Đang kiểm tra kết nối</span>
         </div>
 
-        <!-- Swagger Docs Button -->
-        <a href="/docs" class="btn-action btn-api-primary" target="_blank" title="Xem tài liệu API Swagger">
-          <i class="fa-solid fa-code"></i>
-          <span>Tài Liệu API (Docs)</span>
-        </a>
-
-        <!-- Export CSV Button -->
-        <a href="/api/v1/telemetry/export-csv" class="btn-action btn-secondary" download title="Tải toàn bộ dữ liệu CSV">
-          <i class="fa-solid fa-file-csv"></i>
-          <span>Xuất CSV</span>
-        </a>
-
-        <!-- Refresh Button -->
-        <button onclick="manualRefresh()" class="btn-action btn-secondary" title="Làm mới dữ liệu">
+        <button type="button" onclick="manualRefresh()" class="btn btn-secondary btn-icon" title="Làm mới dữ liệu" aria-label="Làm mới dữ liệu">
           <i class="fa-solid fa-arrows-rotate" id="refresh-spinner"></i>
         </button>
+
+        <a href="/api/v1/telemetry/export-csv" class="btn btn-secondary" download title="Tải toàn bộ dữ liệu CSV">
+          <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
+          <span class="btn-export-label">Xuất CSV</span>
+        </a>
       </div>
     </div>
   </header>
 
-  <!-- MAIN CONTAINER -->
-  <main class="dashboard-content">
+  <main class="workspace-main">
 
-    <!-- OFFLINE WARNING NOTICE -->
-    <div class="offline-notice" id="offline-banner">
-      <i class="fa-solid fa-circle-exclamation"></i>
-      <div>
-        <h4>THIẾT BỊ ĐO ĐANG TẠM NGỪNG HOẠT ĐỘNG (OFFLINE)</h4>
-        <p id="offline-detail">ESP32 hiện chưa gửi dữ liệu mới. Bảng điều khiển đang hiển thị bản ghi lưu trữ cuối cùng trong cơ sở dữ liệu.</p>
-      </div>
-    </div>
+    <!-- ===================================================================
+         TAB 1: TỔNG QUAN & AI
+         =================================================================== -->
+    <section id="panel-overview" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-overview">
+      <div class="tab-stack">
 
-    <!-- 1. SƠ ĐỒ LUỒNG HOẠT ĐỘNG HỆ THỐNG IOT (FLOW PIPELINE) -->
-    <section class="diagram-panel">
-      <div class="section-title-wrap">
-        <div>
-          <h2><i class="fa-solid fa-diagram-project" style="color: #38bdf8;"></i> Sơ Đồ Luồng Hoạt Động Hệ Thống IoT</h2>
-          <p class="section-desc">Quy trình vận hành khép kín từ cảm biến ngoài thực địa đến máy chủ phân tích và ứng dụng người dùng</p>
-        </div>
-        <div class="metrics-meta-text">
-          <span>Bản ghi mới nhất: </span><strong id="meta-record-id" style="color: #38bdf8;">#---</strong>
-          <span style="margin: 0 6px;">•</span>
-          <span id="meta-time-text">--:--:--</span>
-        </div>
-      </div>
-
-      <div class="flow-pipeline">
-        <!-- Bước 1 -->
-        <div class="flow-step-card color-sensor">
-          <span class="step-number">Bước 1 • Thực Địa</span>
-          <div class="step-header">
-            <i class="fa-solid fa-earth-americas step-icon"></i>
-            <div class="step-title">Cảm Biến 7-in-1</div>
+        <!-- Cảnh báo mất kết nối thiết bị -->
+        <div class="offline-banner" id="offline-banner" role="status">
+          <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+          <div>
+            <h4>Thiết bị đo đang tạm ngừng gửi dữ liệu (Ngoại tuyến)</h4>
+            <p id="offline-detail">ESP32 hiện chưa gửi dữ liệu mới. Bảng điều khiển đang hiển thị bản ghi lưu trữ cuối cùng trong cơ sở dữ liệu.</p>
           </div>
-          <p class="step-details">Cắm trực tiếp tại vùng rễ cây trồng. Đo liên tục 7 thông số thổ nhưỡng quan trọng với độ bền chuẩn công nghiệp.</p>
-          <span class="step-tag">RS485 Modbus RTU</span>
         </div>
 
-        <!-- Bước 2 -->
-        <div class="flow-step-card color-mcu">
-          <span class="step-number">Bước 2 • Vi Xử Lý</span>
-          <div class="step-header">
-            <i class="fa-solid fa-microchip step-icon"></i>
-            <div class="step-title">ESP32 DevKit V1</div>
-          </div>
-          <p class="step-details">Thu thập 5 mẫu liên tiếp qua UART2, chạy bộ lọc trung vị (Median Filter) loại bỏ 100% xung nhiễu và đóng gói JSON.</p>
-          <span class="step-tag">Lọc Nhiễu 5 Mẫu • Wi-Fi</span>
-        </div>
-
-        <!-- Bước 3 -->
-        <div class="flow-step-card color-cloud">
-          <span class="step-number">Bước 3 • Máy Chủ</span>
-          <div class="step-header">
-            <i class="fa-solid fa-server step-icon"></i>
-            <div class="step-title">Cloud VPS Backend</div>
-          </div>
-          <p class="step-details">FastAPI tiếp nhận dữ liệu qua REST API cổng 80, kiểm định Pydantic và lưu trữ đồng thời vào SQLite chế độ WAL.</p>
-          <span class="step-tag">FastAPI • SQLite WAL</span>
-        </div>
-
-        <!-- Bước 4 -->
-        <div class="flow-step-card color-dashboard">
-          <span class="step-number">Bước 4 • Đầu Ra</span>
-          <div class="step-header">
-            <i class="fa-solid fa-chart-pie step-icon"></i>
-            <div class="step-title">Bảng Điều Khiển</div>
-          </div>
-          <p class="step-details">Web Dashboard và App Mobile cập nhật tự động mỗi 3 giây, trực quan hóa biểu đồ và dữ liệu phục vụ chăm sóc cây trồng.</p>
-          <span class="step-tag">Web & Flutter App</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- 2. 7 THẺ CHỈ SỐ THỔ NHƯỠNG THỜI GIAN THỰC -->
-    <section>
-      <div class="metrics-header">
-        <h3><i class="fa-solid fa-gauge-high" style="color: #10b981;"></i> Chỉ Số Thổ Nhưỡng Thời Gian Thực</h3>
-        <span class="metrics-meta-text" id="meta-relative-time">Đang kiểm tra...</span>
-      </div>
-
-      <div class="metrics-grid-7">
-        <!-- 1. Độ ẩm -->
-        <div class="metric-tile">
-          <div class="metric-top">
-            <span class="metric-name">Độ Ẩm Đất</span>
-            <i class="fa-solid fa-droplet metric-symbol" style="color: #38bdf8;"></i>
-          </div>
-          <div class="metric-val-wrap">
-            <span class="metric-num" id="val-moisture">--</span>
-            <span class="metric-unit">%</span>
-          </div>
-          <div class="metric-badge badge-neutral" id="badge-moisture">Chờ đo</div>
-        </div>
-
-        <!-- 2. Nhiệt độ -->
-        <div class="metric-tile">
-          <div class="metric-top">
-            <span class="metric-name">Nhiệt Độ Đất</span>
-            <i class="fa-solid fa-temperature-half metric-symbol" style="color: #f97316;"></i>
-          </div>
-          <div class="metric-val-wrap">
-            <span class="metric-num" id="val-temperature">--</span>
-            <span class="metric-unit">°C</span>
-          </div>
-          <div class="metric-badge badge-neutral" id="badge-temp">Chờ đo</div>
-        </div>
-
-        <!-- 3. pH -->
-        <div class="metric-tile">
-          <div class="metric-top">
-            <span class="metric-name">Độ Chua pH</span>
-            <i class="fa-solid fa-flask-vial metric-symbol" style="color: #10b981;"></i>
-          </div>
-          <div class="metric-val-wrap">
-            <span class="metric-num" id="val-ph">--</span>
-            <span class="metric-unit">pH</span>
-          </div>
-          <div class="metric-badge badge-neutral" id="badge-ph">Chờ đo</div>
-        </div>
-
-        <!-- 4. EC -->
-        <div class="metric-tile">
-          <div class="metric-top">
-            <span class="metric-name">Độ Dẫn Điện EC</span>
-            <i class="fa-solid fa-bolt metric-symbol" style="color: #a855f7;"></i>
-          </div>
-          <div class="metric-val-wrap">
-            <span class="metric-num" id="val-ec">--</span>
-            <span class="metric-unit">µS/cm</span>
-          </div>
-          <div class="metric-badge badge-neutral" id="badge-ec">Chờ đo</div>
-        </div>
-
-        <!-- 5. Nitơ (N) -->
-        <div class="metric-tile">
-          <div class="metric-top">
-            <span class="metric-name">Đạm (N)</span>
-            <i class="fa-solid fa-leaf metric-symbol" style="color: #6366f1;"></i>
-          </div>
-          <div class="metric-val-wrap">
-            <span class="metric-num" id="val-n">--</span>
-            <span class="metric-unit">mg/kg</span>
-          </div>
-          <div class="metric-badge badge-neutral" id="badge-n">Chờ đo</div>
-        </div>
-
-        <!-- 6. Photpho (P) -->
-        <div class="metric-tile">
-          <div class="metric-top">
-            <span class="metric-name">Lân (P)</span>
-            <i class="fa-solid fa-dna metric-symbol" style="color: #ec4899;"></i>
-          </div>
-          <div class="metric-val-wrap">
-            <span class="metric-num" id="val-p">--</span>
-            <span class="metric-unit">mg/kg</span>
-          </div>
-          <div class="metric-badge badge-neutral" id="badge-p">Chờ đo</div>
-        </div>
-
-        <!-- 7. Kali (K) -->
-        <div class="metric-tile">
-          <div class="metric-top">
-            <span class="metric-name">Kali (K)</span>
-            <i class="fa-solid fa-gem metric-symbol" style="color: #eab308;"></i>
-          </div>
-          <div class="metric-val-wrap">
-            <span class="metric-num" id="val-k">--</span>
-            <span class="metric-unit">mg/kg</span>
-          </div>
-          <div class="metric-badge badge-neutral" id="badge-k">Chờ đo</div>
-        </div>
-      </div>
-    </section>
-
-
-    <!-- 2B. CHẨN ĐOÁN THỔ NHƯỠNG TỔNG THỂ (AI BENTO DARK) -->
-    <section class="ai-diagnostic-card" id="ai-diagnostic-container">
-      <!-- HEADER -->
-      <div class="ai-diag-head">
-        <div class="ai-head-left">
-          <div class="ai-icon-badge"><i class="fa-solid fa-microchip"></i></div>
-          <div class="ai-head-meta-wrap">
-            <h3>Chẩn Đoán Thổ Nhưỡng Tổng Thể (AI)</h3>
-            <div class="ai-meta-chips">
-              <span class="ai-chip ai-chip-info" id="ai-meta-badge">
-                <i class="fa-solid fa-layer-group"></i> <span id="ai-meta-text">Đang kết nối mô hình AI...</span>
-              </span>
-              <span class="ai-chip ai-chip-live" id="ai-source-badge">
-                <i class="fa-solid fa-satellite-dish"></i> <span>Nguồn: Cảm biến thực tế ESP32 + Open-Meteo</span>
-              </span>
-              <span class="ai-chip ai-chip-info" id="ai-weather-badge" style="display: none;">
-                <i class="fa-solid fa-cloud-sun-rain"></i> <span id="ai-weather-text">Thời tiết</span>
-              </span>
-            </div>
+        <!-- Khối lỗi phần cứng RS485 (ẩn mặc định) -->
+        <div class="ai-error-box" id="ai-error-box" style="display: none;">
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+          <div class="ai-error-content">
+            <h4 id="ai-error-title">Lỗi cảm biến hoặc đường truyền RS485</h4>
+            <p id="ai-error-msg">Dữ liệu vượt ngưỡng vật lý an toàn hoặc mất tín hiệu. Hệ thống tạm dừng phân tích AI để tránh đưa ra khuyến nghị sai lệch.</p>
+            <ul id="ai-error-reasons" class="ai-error-reasons"></ul>
           </div>
         </div>
-        <div class="ai-head-right">
-          <button type="button" onclick="reanalyzeAI()" class="btn-reanalyze" id="btn-reanalyze" title="Phân tích lại dữ liệu mới nhất">
-            <i class="fa-solid fa-arrows-rotate" id="reanalyze-icon"></i>
-            <span id="reanalyze-label">Phân tích lại</span>
-          </button>
-        </div>
-      </div>
 
-      <!-- ERROR STATE (HIDDEN BY DEFAULT) -->
-      <div class="ai-error-box" id="ai-error-box" style="display: none;">
-        <i class="fa-solid fa-triangle-exclamation"></i>
-        <div class="ai-error-content">
-          <h4 id="ai-error-title">Lỗi Cảm Biến / Phần Cứng RS485</h4>
-          <p id="ai-error-msg">Dữ liệu vượt ngưỡng vật lý an toàn hoặc mất tín hiệu. Hệ thống tạm dừng phân tích AI để tránh đưa ra lời khuyên sai lệch.</p>
-          <ul id="ai-error-reasons" style="margin-top: 6px; padding-left: 20px; font-size: 0.85rem; color: #fca5a5;"></ul>
-        </div>
-      </div>
+        <!-- Tầng 1: Điểm sức khỏe AI & Đặc tính đất -->
+        <section id="ai-diagnostic-container">
+          <div class="hero-grid" id="ai-diag-body">
+            <article class="surface-card ai-overview-card">
+              <div class="ai-overview-top">
+                <div class="ai-overview-body">
+                  <div class="ai-score-ring" id="ai-score-ring">
+                    <svg class="ai-score-svg" viewBox="0 0 112 112" aria-hidden="true">
+                      <circle class="score-track" cx="56" cy="56" r="48"></circle>
+                      <circle class="score-progress" id="ai-score-arc" cx="56" cy="56" r="48"></circle>
+                    </svg>
+                    <div class="score-center">
+                      <span class="score-num" id="ai-score-num">--</span>
+                      <span class="score-sub">/ 100</span>
+                      <span class="score-label" id="ai-score-label">Sức khỏe</span>
+                    </div>
+                  </div>
 
-      <!-- MAIN AI CONTENT BODY: 4 BENTO ROWS -->
-      <div class="ai-diag-body ai-bento-stack" id="ai-diag-body">
-        <!-- ROW 1: BENTO HERO (7 + 5) -->
-        <div class="ai-bento-hero">
-          <div class="bento-card ai-overview-card bento-span-7">
-            <div class="ai-score-ring" id="ai-score-ring">
-              <svg class="ai-score-svg" viewBox="0 0 112 112" aria-hidden="true">
-                <circle class="score-track" cx="56" cy="56" r="48"></circle>
-                <circle class="score-progress" id="ai-score-arc" cx="56" cy="56" r="48"></circle>
-              </svg>
-              <div class="score-center">
-                <span class="score-num" id="ai-score-num">--</span>
-                <span class="score-sub">/ 100</span>
-                <span class="score-label" id="ai-score-label">Sức khỏe</span>
+                  <div class="ai-overview-text">
+                    <div class="ai-hero-badges">
+                      <span class="ai-risk-tag risk-low" id="ai-risk-tag">Đang tải</span>
+                      <span class="ai-anomaly-pill" id="ai-anomaly-pill" style="display: none;">
+                        <i class="fa-solid fa-wave-square" aria-hidden="true"></i>
+                        <span id="ai-anomaly-text">Bất thường tổ hợp chỉ số</span>
+                      </span>
+                    </div>
+                    <h2 id="ai-overall-title">Đang phân tích dữ liệu thổ nhưỡng</h2>
+                    <p id="ai-overall-summary">Hệ thống đang tổng hợp các chỉ số cảm biến 7-in-1 qua mô hình học máy để đưa ra đánh giá tổng thể.</p>
+                  </div>
+                </div>
+
+                <button type="button" onclick="reanalyzeAI()" class="btn btn-primary" id="btn-reanalyze" title="Phân tích lại dữ liệu mới nhất">
+                  <i class="fa-solid fa-arrows-rotate" id="reanalyze-icon" aria-hidden="true"></i>
+                  <span id="reanalyze-label">Phân tích lại</span>
+                </button>
               </div>
-            </div>
-            <div class="ai-overview-text">
-              <div class="ai-hero-badges">
-                <span class="ai-risk-tag risk-low" id="ai-risk-tag">Đang tải...</span>
-                <span class="ai-anomaly-pill" id="ai-anomaly-pill" style="display: none;">
-                  <i class="fa-solid fa-wave-square"></i>
-                  <span id="ai-anomaly-text">Bất thường tổ hợp chỉ số</span>
+
+              <div class="ai-meta-chips">
+                <span class="ai-chip ai-chip-info" id="ai-meta-badge">
+                  <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                  <span id="ai-meta-text">Đang kết nối mô hình AI</span>
+                </span>
+                <span class="ai-chip ai-chip-live" id="ai-source-badge">
+                  <i class="fa-solid fa-satellite-dish" aria-hidden="true"></i>
+                  <span>Cảm biến ESP32 và Open-Meteo</span>
+                </span>
+                <span class="ai-chip ai-chip-info" id="ai-weather-badge" style="display: none;">
+                  <i class="fa-solid fa-cloud-sun-rain" aria-hidden="true"></i>
+                  <span id="ai-weather-text">Thời tiết</span>
                 </span>
               </div>
-              <h4 id="ai-overall-title">Đang phân tích dữ liệu thổ nhưỡng...</h4>
-              <p id="ai-overall-summary">Vui lòng chờ trong giây lát khi hệ thống tổng hợp các chỉ số cảm biến 7-in-1 qua mô hình học máy.</p>
-            </div>
-          </div>
+            </article>
 
-          <div class="bento-card ai-profile-card profile-empty bento-span-5" id="ai-profile-card">
-            <div class="profile-top">
-              <div class="profile-head">
-                <span class="profile-label"><i class="fa-solid fa-layer-group"></i> Đặc Tính Đất Dự Đoán</span>
-                <span class="pillar-badge badge-tot" id="ai-profile-level" style="display: none;">Thuận lợi</span>
+            <article class="surface-card ai-profile-card profile-empty" id="ai-profile-card">
+              <div>
+                <div class="profile-head">
+                  <span class="profile-label"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> Đặc tính đất dự đoán</span>
+                  <span class="pillar-badge badge-tot" id="ai-profile-level" style="display: none;">Thuận lợi</span>
+                </div>
+                <h3 class="profile-name" id="ai-profile-name" style="margin-top: 8px;">Đang xác định hồ sơ đất</h3>
+                <p class="profile-match" id="ai-profile-match" style="margin-top: 6px;">Đối chiếu tổ hợp chỉ số pH, EC, độ ẩm và NPK.</p>
+                <div class="profile-tags" id="ai-profile-tags" style="display: none; margin-top: 12px;"></div>
               </div>
-              <div class="profile-name" id="ai-profile-name">Đang xác định hồ sơ đất...</div>
-              <div class="profile-match" id="ai-profile-match">Hệ thống đang đối chiếu tổ hợp chỉ số pH, EC, độ ẩm và NPK.</div>
-              <div class="profile-tags" id="ai-profile-tags" style="display: none;"></div>
+
+              <div class="profile-warning" id="ai-profile-warning" style="display: none;">
+                <i class="fa-solid fa-droplet-slash" aria-hidden="true"></i>
+                <ul id="ai-profile-warning-list"></ul>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- Tầng 2: 7 Chỉ số thổ nhưỡng thực tế (4 thẻ chính + dải NPK 3 cột) -->
+        <section>
+          <div class="section-head">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-gauge-high" style="color: var(--accent-botanical);" aria-hidden="true"></i> Chỉ số thổ nhưỡng thực tế</h2>
+              <p class="section-subtitle">Cập nhật tự động từ đầu đo 7-in-1 theo chu kỳ 3 giây</p>
             </div>
-            <div class="profile-warning" id="ai-profile-warning" style="display: none;">
-              <i class="fa-solid fa-droplet-slash"></i>
-              <ul id="ai-profile-warning-list"></ul>
+            <div class="section-meta">
+              <span>Bản ghi <strong class="mono-code" id="meta-record-id">#---</strong></span>
+              <span class="tabular-nums" id="meta-time-text">--:--:--</span>
+              <span id="meta-relative-time">Đang kiểm tra</span>
             </div>
           </div>
-        </div>
 
-        <!-- ROW 2: 4 PILLARS -->
-        <div class="ai-pillars-section">
-          <div class="ai-pillars-head">
-            <i class="fa-solid fa-cubes"></i>
-            <span>4 Trụ Cột Thổ Nhưỡng Đánh Giá</span>
+          <div class="metrics-primary-grid">
+            <article class="metric-card">
+              <div class="metric-top">
+                <span class="metric-name">Độ ẩm đất</span>
+                <i class="fa-solid fa-droplet metric-icon-water" aria-hidden="true"></i>
+              </div>
+              <div class="metric-val-wrap">
+                <span class="metric-num" id="val-moisture">--</span>
+                <span class="metric-unit">%</span>
+              </div>
+              <span class="metric-badge badge-neutral" id="badge-moisture">Chờ đo</span>
+            </article>
+
+            <article class="metric-card">
+              <div class="metric-top">
+                <span class="metric-name">Nhiệt độ đất</span>
+                <i class="fa-solid fa-temperature-half metric-icon-temp" aria-hidden="true"></i>
+              </div>
+              <div class="metric-val-wrap">
+                <span class="metric-num" id="val-temperature">--</span>
+                <span class="metric-unit">°C</span>
+              </div>
+              <span class="metric-badge badge-neutral" id="badge-temp">Chờ đo</span>
+            </article>
+
+            <article class="metric-card">
+              <div class="metric-top">
+                <span class="metric-name">Độ chua pH</span>
+                <i class="fa-solid fa-flask-vial metric-icon-ph" aria-hidden="true"></i>
+              </div>
+              <div class="metric-val-wrap">
+                <span class="metric-num" id="val-ph">--</span>
+                <span class="metric-unit">pH</span>
+              </div>
+              <span class="metric-badge badge-neutral" id="badge-ph">Chờ đo</span>
+            </article>
+
+            <article class="metric-card">
+              <div class="metric-top">
+                <span class="metric-name">Độ dẫn điện EC</span>
+                <i class="fa-solid fa-bolt metric-icon-ec" aria-hidden="true"></i>
+              </div>
+              <div class="metric-val-wrap">
+                <span class="metric-num" id="val-ec">--</span>
+                <span class="metric-unit">µS/cm</span>
+              </div>
+              <span class="metric-badge badge-neutral" id="badge-ec">Chờ đo</span>
+            </article>
           </div>
-          <div class="ai-pillars-grid" id="ai-pillars-grid"></div>
-        </div>
 
-        <!-- ROW 3: EXPLAINABLE AI & TOP 3 CROPS (6 + 6) -->
-        <div class="ai-bento-insights">
-          <div class="bento-card ai-sub-card bento-span-6">
+          <div class="npk-strip">
+            <div class="npk-strip-title">
+              <i class="fa-solid fa-leaf" style="color: var(--accent-botanical);" aria-hidden="true"></i>
+              <span>Dinh dưỡng đa lượng (NPK)</span>
+            </div>
+            <div class="npk-grid">
+              <div class="npk-item">
+                <div>
+                  <div class="metric-name">Đạm (N)</div>
+                  <div class="metric-val-wrap" style="margin-top: 4px;">
+                    <span class="npk-num" id="val-n">--</span>
+                    <span class="metric-unit">mg/kg</span>
+                  </div>
+                </div>
+                <span class="metric-badge badge-neutral" id="badge-n">Chờ đo</span>
+              </div>
+
+              <div class="npk-item">
+                <div>
+                  <div class="metric-name">Lân (P)</div>
+                  <div class="metric-val-wrap" style="margin-top: 4px;">
+                    <span class="npk-num" id="val-p">--</span>
+                    <span class="metric-unit">mg/kg</span>
+                  </div>
+                </div>
+                <span class="metric-badge badge-neutral" id="badge-p">Chờ đo</span>
+              </div>
+
+              <div class="npk-item">
+                <div>
+                  <div class="metric-name">Kali (K)</div>
+                  <div class="metric-val-wrap" style="margin-top: 4px;">
+                    <span class="npk-num" id="val-k">--</span>
+                    <span class="metric-unit">mg/kg</span>
+                  </div>
+                </div>
+                <span class="metric-badge badge-neutral" id="badge-k">Chờ đo</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tầng 3: Phác đồ xử lý ưu tiên & Top 3 cây trồng phù hợp -->
+        <section class="action-crops-grid" id="ai-action-crops-section">
+          <article class="surface-card">
+            <div class="ai-plan-head">
+              <div>
+                <h3><i class="fa-solid fa-list-check" style="color: var(--status-warning-dot);" aria-hidden="true"></i> Phác đồ xử lý và canh tác ưu tiên</h3>
+                <p class="plan-sub">Thực hiện tuần tự từ bước 1, bấm vào từng bước để đánh dấu hoàn thành</p>
+              </div>
+              <span class="plan-progress-chip" id="ai-plan-progress" style="display: none;">0/0 hoàn thành</span>
+            </div>
+            <div class="ai-plan-steps" id="ai-plan-steps"></div>
+          </article>
+
+          <article class="surface-card">
             <div class="card-subtitle">
-              <i class="fa-solid fa-chart-simple" style="color: #38bdf8;"></i>
-              <span>Yếu Tố Ảnh Hưởng Chính (TreeSHAP)</span>
-            </div>
-            <div class="ai-shap-list" id="ai-shap-list"></div>
-          </div>
-
-          <div class="bento-card ai-sub-card bento-span-6">
-            <div class="card-subtitle">
-              <i class="fa-solid fa-seedling" style="color: #34d399;"></i>
-              <span>Cây Trồng Phù Hợp Nhất (Top 3)</span>
+              <i class="fa-solid fa-seedling" style="color: var(--accent-botanical);" aria-hidden="true"></i>
+              <span>Cây trồng phù hợp nhất (Top 3)</span>
             </div>
             <div class="ai-prereq-alert" id="ai-prereq-alert" style="display: none;">
-              <i class="fa-solid fa-shield-halved"></i>
+              <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
               <span id="ai-prereq-text">Lưu ý điều kiện canh tác</span>
             </div>
             <div class="ai-crop-grid" id="ai-crop-list"></div>
-          </div>
-        </div>
+          </article>
+        </section>
 
-        <!-- ROW 4: INTERACTIVE ACTION PLAN CHECKLIST -->
-        <div class="bento-card ai-action-plan-section">
-          <div class="ai-plan-head">
+        <!-- Tầng 4: Phân tích chuyên sâu (thu gọn mặc định) -->
+        <details id="ai-deep-analysis" class="deep-analysis-details">
+          <summary class="deep-analysis-summary">
+            <span class="deep-summary-left">
+              <i class="fa-solid fa-microscope" style="color: var(--accent-water);" aria-hidden="true"></i>
+              <span>Phân tích chuyên sâu: 4 trụ cột thổ nhưỡng và yếu tố ảnh hưởng TreeSHAP</span>
+            </span>
+            <span class="deep-summary-left">
+              <span class="deep-summary-hint">Mở để xem chi tiết mô hình</span>
+              <i class="fa-solid fa-chevron-down deep-chevron" aria-hidden="true"></i>
+            </span>
+          </summary>
+
+          <div class="deep-analysis-body">
             <div>
-              <h4><i class="fa-solid fa-list-check" style="color: #fbbf24;"></i> Phác Đồ Xử Lý & Canh Tác Theo Thứ Tự Ưu Tiên</h4>
-              <span class="plan-sub">Thực hiện tuần tự từ Bước 1 • Bấm vào từng bước để đánh dấu đã hoàn thành</span>
+              <div class="card-subtitle">
+                <i class="fa-solid fa-cubes" style="color: var(--accent-botanical);" aria-hidden="true"></i>
+                <span>4 trụ cột thổ nhưỡng đánh giá</span>
+              </div>
+              <div class="ai-pillars-grid" id="ai-pillars-grid"></div>
             </div>
-            <span class="plan-progress-chip" id="ai-plan-progress" style="display: none;">0/0 hoàn thành</span>
+
+            <div>
+              <div class="card-subtitle">
+                <i class="fa-solid fa-chart-simple" style="color: var(--accent-water);" aria-hidden="true"></i>
+                <span>Yếu tố ảnh hưởng chính (TreeSHAP)</span>
+              </div>
+              <div class="ai-shap-list" id="ai-shap-list"></div>
+            </div>
           </div>
-          <div class="ai-plan-steps" id="ai-plan-steps"></div>
+        </details>
+
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         TAB 2: BIỂU ĐỒ & NHẬT KÝ
+         =================================================================== -->
+    <section id="panel-analytics" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-analytics" hidden>
+      <div class="tab-stack">
+        <div class="charts-duo">
+          <article class="surface-card">
+            <div class="chart-panel-header">
+              <h3><i class="fa-solid fa-water" style="color: var(--accent-water);" aria-hidden="true"></i> Môi trường đất (Độ ẩm và Nhiệt độ)</h3>
+              <p>Diễn biến lượng nước trong đất (%) và nhiệt độ vùng rễ (°C) qua 30 lần đo gần nhất</p>
+            </div>
+            <div class="chart-holder">
+              <canvas id="chart-env"></canvas>
+            </div>
+            <div class="chart-legend-guide">
+              <span class="guide-item">
+                <span class="guide-bullet" style="background: #0284C7;"></span>
+                <span>Độ ẩm thích hợp: 55% – 75%</span>
+              </span>
+              <span class="guide-item">
+                <span class="guide-bullet" style="background: #EA580C;"></span>
+                <span>Nhiệt độ tối ưu: 22°C – 32°C</span>
+              </span>
+            </div>
+          </article>
+
+          <article class="surface-card">
+            <div class="chart-panel-header">
+              <h3><i class="fa-solid fa-vial-circle-check" style="color: var(--accent-botanical);" aria-hidden="true"></i> Hóa sinh đất (Độ chua pH và Muối khoáng EC)</h3>
+              <p>Theo dõi độ chua/kiềm (pH) và tổng lượng muối khoáng hòa tan trong đất (EC)</p>
+            </div>
+            <div class="chart-holder">
+              <canvas id="chart-chem"></canvas>
+            </div>
+            <div class="chart-legend-guide">
+              <span class="guide-item">
+                <span class="guide-bullet" style="background: #157347;"></span>
+                <span>pH lý tưởng: 6.0 – 7.0</span>
+              </span>
+              <span class="guide-item">
+                <span class="guide-bullet" style="background: #7C3AED;"></span>
+                <span>EC dinh dưỡng tốt: 500 – 1500 µS/cm</span>
+              </span>
+            </div>
+          </article>
+        </div>
+
+        <section class="surface-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-clock-rotate-left" style="color: var(--accent-botanical);" aria-hidden="true"></i> Nhật ký dữ liệu đo đạc gần nhất</h2>
+              <p class="section-subtitle">Hiển thị tối đa 10 bản ghi mới nhất kèm tọa độ và số mẫu trung vị</p>
+            </div>
+            <a href="/api/v1/telemetry/history?limit=50" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+              <i class="fa-solid fa-code" aria-hidden="true"></i>
+              <span>Xem dữ liệu JSON</span>
+            </a>
+          </div>
+
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Mã số</th>
+                  <th>Thời gian đo (VN)</th>
+                  <th>Vị trí và thời gian gắn điểm</th>
+                  <th class="num-col">Mẫu</th>
+                  <th class="num-col">Độ ẩm (%)</th>
+                  <th class="num-col">Nhiệt độ (°C)</th>
+                  <th class="num-col">pH</th>
+                  <th class="num-col">EC (µS/cm)</th>
+                  <th class="num-col">N - P - K (mg/kg)</th>
+                </tr>
+              </thead>
+              <tbody id="logs-tbody">
+                <tr>
+                  <td colspan="9" style="text-align: center; padding: 24px; color: var(--ink-secondary);">Đang tải dữ liệu từ máy chủ...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         TAB 3: BẢN ĐỒ KHU ĐẤT (70% MAP + 30% CONTROL SIDEBAR)
+         =================================================================== -->
+    <section id="panel-map" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-map" hidden>
+      <div class="tab-stack" id="geo-map-section">
+        <div class="section-head" style="margin-bottom: 0;">
+          <div>
+            <h2 class="section-title"><i class="fa-solid fa-map-location-dot" style="color: var(--accent-water);" aria-hidden="true"></i> Bản đồ khu đất và định vị điểm đo</h2>
+            <p class="section-subtitle prose-limit">Chạm bản đồ hoặc kéo ghim vàng trên ảnh vệ tinh Esri (hỗ trợ phóng đại Overzoom) để chốt điểm đo chế độ di động hoặc lưu vị trí cố định.</p>
+          </div>
+        </div>
+
+        <div class="map-stats-bar">
+          <div class="geo-stat-chip">
+            <span class="geo-stat-label"><i class="fa-solid fa-location-crosshairs" style="color: var(--accent-botanical);" aria-hidden="true"></i> Vị trí gần nhất</span>
+            <span class="geo-stat-value mono-code" id="geo-latest-coords">Chưa có tọa độ</span>
+          </div>
+          <div class="geo-stat-chip">
+            <span class="geo-stat-label"><i class="fa-solid fa-clock" style="color: var(--status-warning-dot);" aria-hidden="true"></i> Thời gian vị trí</span>
+            <span class="geo-stat-value tabular-nums" id="geo-latest-time">--:--:--</span>
+          </div>
+          <div class="geo-stat-chip">
+            <span class="geo-stat-label"><i class="fa-solid fa-layer-group" style="color: #7C3AED;" aria-hidden="true"></i> Số mẫu trung vị</span>
+            <span class="geo-stat-value" id="geo-sample-count">-- mẫu</span>
+          </div>
+          <div class="geo-stat-chip">
+            <span class="geo-stat-label"><i class="fa-solid fa-draw-polygon" style="color: var(--accent-water);" aria-hidden="true"></i> Khu đất</span>
+            <span class="geo-stat-value" id="geo-area-info">0 điểm</span>
+          </div>
+        </div>
+
+        <div class="map-workspace">
+          <div class="map-canvas-card">
+            <div id="soil-leaflet-map" class="map-canvas-box"></div>
+          </div>
+
+          <aside class="map-sidebar" aria-label="Điều khiển bản đồ khu đất">
+            <div class="map-control-group">
+              <div class="map-group-title">1. Vùng trồng và lớp chỉ số</div>
+              <div>
+                <label class="field-label" for="geo-zone-select">Chọn lô hoặc vùng</label>
+                <select id="geo-zone-select" class="geo-select" onchange="onZoneSelectionChange()">
+                  <option value="">Tất cả điểm (Tổng quan)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="map-metric-select">Chỉ số tô màu điểm đo</label>
+                <select id="map-metric-select" class="geo-select" onchange="refreshSoilMap()">
+                  <option value="moisture">Độ ẩm (%)</option>
+                  <option value="ph">Độ chua pH</option>
+                  <option value="ec">Độ dẫn điện EC (µS/cm)</option>
+                  <option value="health_score">Điểm sức khỏe AI</option>
+                  <option value="temperature">Nhiệt độ (°C)</option>
+                </select>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary" onclick="refreshSoilMap()">
+                  <i class="fa-solid fa-rotate" aria-hidden="true"></i> Cập nhật bản đồ
+                </button>
+                <button type="button" class="btn btn-secondary" onclick="quickCreateZonePrompt()">
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i> Tạo lô mới
+                </button>
+              </div>
+            </div>
+
+            <div class="map-control-group">
+              <div class="map-group-title">2. Chốt điểm đo và vị trí</div>
+              <div>
+                <label class="field-label" for="geo-deploy-mode">Chế độ thiết bị</label>
+                <select id="geo-deploy-mode" class="geo-select" onchange="onDeployModeChange()">
+                  <option value="PORTABLE">Di động (PORTABLE)</option>
+                  <option value="FIXED">Cắm cố định (FIXED)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="geo-label-input">Nhãn điểm đo</label>
+                <input type="text" id="geo-label-input" class="geo-input" placeholder="Ví dụ: Góc Tây Bắc" />
+              </div>
+              <div class="coords-pair">
+                <div>
+                  <label class="field-label" for="geo-lat-input">Vĩ độ (Lat)</label>
+                  <input type="number" step="0.000001" id="geo-lat-input" class="geo-input mono-code" placeholder="10.823100" oninput="syncDraggablePinFromInputs()" />
+                </div>
+                <div>
+                  <label class="field-label" for="geo-lon-input">Kinh độ (Lon)</label>
+                  <input type="number" step="0.000001" id="geo-lon-input" class="geo-input mono-code" placeholder="106.629700" oninput="syncDraggablePinFromInputs()" />
+                </div>
+              </div>
+              <button type="button" class="btn btn-primary btn-block" id="btn-confirm-pin" onclick="confirmPinAction()">
+                <i class="fa-solid fa-map-pin" aria-hidden="true"></i> Chốt điểm tại ghim
+              </button>
+              <button type="button" class="btn btn-secondary btn-block" onclick="panToBrowserHint()" title="Di chuyển ghim sơ bộ theo trình duyệt">
+                <i class="fa-solid fa-crosshairs" aria-hidden="true"></i> Đưa ghim về vị trí tạm
+              </button>
+            </div>
+
+            <div class="map-control-group">
+              <div class="map-group-title">3. Ranh giới vùng và dọn điểm</div>
+              <div>
+                <label class="field-label" for="geo-boundary-mode">Thuật toán dựng đa giác</label>
+                <select id="geo-boundary-mode" class="geo-select">
+                  <option value="convex_hull">Bao lồi (Convex Hull)</option>
+                  <option value="ordered">Theo thứ tự chốt điểm</option>
+                </select>
+              </div>
+              <button type="button" class="btn btn-secondary btn-block" onclick="rebuildZoneBoundaryAction()">
+                <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i> Dựng ranh giới vùng
+              </button>
+              <button type="button" class="btn btn-danger-outline btn-block" onclick="clearManualPins()">
+                <i class="fa-solid fa-trash-can" aria-hidden="true"></i> Gỡ điểm chấm tay
+              </button>
+              <div id="geo-checkin-status" class="status-feedback">
+                Click lên bản đồ hoặc kéo ghim vàng trên ảnh vệ tinh để chọn đúng vị trí gốc cây hoặc luống đất.
+              </div>
+            </div>
+          </aside>
         </div>
       </div>
     </section>
 
-    <!-- 3. 2 BIỂU ĐỒ MÔ TẢ DỄ HIỂU (CLEAR & INTUITIVE CHARTS) -->
-    <section class="charts-duo">
-      <!-- BIỂU ĐỒ 1: MÔI TRƯỜNG ĐẤT -->
-      <div class="chart-panel">
-        <div class="chart-panel-header">
-          <h3><i class="fa-solid fa-water" style="color: #38bdf8;"></i> Biểu Đồ 1: Môi Trường Đất (Độ Ẩm & Nhiệt Độ)</h3>
-          <p>Theo dõi diễn biến lượng nước trong đất (%) và nhiệt độ vùng rễ (°C) qua 30 lần đo gần nhất</p>
-        </div>
-
-        <div class="chart-holder">
-          <canvas id="chart-env"></canvas>
-        </div>
-
-        <div class="chart-legend-guide">
-          <div class="guide-item">
-            <span class="guide-bullet" style="background: #38bdf8;"></span>
-            <span>Độ ẩm đất (%): Ngưỡng thích hợp 55% - 75%</span>
+    <!-- ===================================================================
+         TAB 4: HỆ THỐNG & API
+         =================================================================== -->
+    <section id="panel-system" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-system" hidden>
+      <div class="tab-stack">
+        <article class="surface-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Hệ thống IOT phân tích tình hình của đất và gợi ý hướng chăm sóc cho cây trồng</h2>
+              <p class="section-subtitle prose-limit">Quy trình vận hành khép kín từ cảm biến ngoài thực địa đến máy chủ phân tích AI và ứng dụng người dùng.</p>
+            </div>
           </div>
-          <div class="guide-item">
-            <span class="guide-bullet" style="background: #f97316;"></span>
-            <span>Nhiệt độ đất (°C): Ngưỡng tối ưu 22°C - 32°C</span>
+
+          <div class="flow-pipeline">
+            <div class="flow-step-card color-sensor">
+              <span class="step-order">Bước 1: Thực địa</span>
+              <div class="step-header">
+                <i class="fa-solid fa-earth-americas step-icon" aria-hidden="true"></i>
+                <div class="step-title">Cảm biến 7-in-1</div>
+              </div>
+              <p class="step-details">Cắm trực tiếp tại vùng rễ cây trồng. Đo liên tục 7 thông số thổ nhưỡng quan trọng chuẩn công nghiệp.</p>
+              <span class="step-tag">RS485 Modbus RTU</span>
+            </div>
+
+            <div class="flow-step-card color-mcu">
+              <span class="step-order">Bước 2: Vi xử lý</span>
+              <div class="step-header">
+                <i class="fa-solid fa-microchip step-icon" aria-hidden="true"></i>
+                <div class="step-title">ESP32 DevKit V1</div>
+              </div>
+              <p class="step-details">Thu thập mẫu liên tiếp qua UART2, áp dụng bộ lọc trung vị loại bỏ xung nhiễu và đóng gói JSON.</p>
+              <span class="step-tag">Median Filter và Wi-Fi</span>
+            </div>
+
+            <div class="flow-step-card color-cloud">
+              <span class="step-order">Bước 3: Máy chủ</span>
+              <div class="step-header">
+                <i class="fa-solid fa-server step-icon" aria-hidden="true"></i>
+                <div class="step-title">Cloud Backend</div>
+              </div>
+              <p class="step-details">FastAPI tiếp nhận qua REST API, kiểm định dữ liệu Pydantic và lưu trữ SQLite chế độ WAL hoặc PostgreSQL.</p>
+              <span class="step-tag">FastAPI và SQLite WAL</span>
+            </div>
+
+            <div class="flow-step-card color-dashboard">
+              <span class="step-order">Bước 4: Giao diện</span>
+              <div class="step-header">
+                <i class="fa-solid fa-chart-pie step-icon" aria-hidden="true"></i>
+                <div class="step-title">Web và Mobile App</div>
+              </div>
+              <p class="step-details">Bảng điều khiển Web và ứng dụng Flutter cập nhật tự động, chạy mô hình AI chẩn đoán và bản đồ vùng trồng.</p>
+              <span class="step-tag">Web và Flutter App</span>
+            </div>
           </div>
-        </div>
-      </div>
+        </article>
 
-      <!-- BIỂU ĐỒ 2: ĐỘ CHUA & DINH DƯỠNG KHOÁNG -->
-      <div class="chart-panel">
-        <div class="chart-panel-header">
-          <h3><i class="fa-solid fa-vial-circle-check" style="color: #10b981;"></i> Biểu Đồ 2: Hóa Sinh Đất (Độ Chua pH & Muối Khoáng EC)</h3>
-          <p>Theo dõi độ chua/kiềm (pH) và tổng lượng dinh dưỡng muối khoáng hòa tan trong đất (EC)</p>
-        </div>
-
-        <div class="chart-holder">
-          <canvas id="chart-chem"></canvas>
-        </div>
-
-        <div class="chart-legend-guide">
-          <div class="guide-item">
-            <span class="guide-bullet" style="background: #10b981;"></span>
-            <span>Độ pH: Đất lý tưởng 6.0 - 7.0 (Dưới 5.5 là đất chua)</span>
+        <article class="surface-card developer-gateway">
+          <div>
+            <h3 class="section-title" style="font-size: 1.1rem;"><i class="fa-solid fa-plug" style="color: var(--accent-water);" aria-hidden="true"></i> Cổng giao tiếp lập trình (Developer API)</h3>
+            <p class="section-subtitle prose-limit">Hệ thống cung cấp chuẩn RESTful API phục vụ kết nối thiết bị IoT ESP32, ứng dụng di động Flutter và mô hình AI Machine Learning.</p>
           </div>
-          <div class="guide-item">
-            <span class="guide-bullet" style="background: #a855f7;"></span>
-            <span>Độ dẫn điện EC (µS/cm): Dinh dưỡng tốt 500 - 1500</span>
+          <div class="gateway-actions">
+            <a href="/docs" target="_blank" rel="noopener noreferrer" class="btn btn-primary">
+              <i class="fa-solid fa-book-open" aria-hidden="true"></i>
+              <span>Mở Swagger UI (/docs)</span>
+            </a>
+            <a href="/redoc" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+              <i class="fa-solid fa-file-lines" aria-hidden="true"></i>
+              <span>Mở ReDoc (/redoc)</span>
+            </a>
+            <a href="/api/v1/telemetry/latest" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+              <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+              <span>Số đo mới nhất (JSON)</span>
+            </a>
           </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 3B. BẢN ĐỒ KHU ĐẤT & ĐỊNH VỊ ĐIỂM ĐO (ESRI OVERZOOM + DRAGGABLE PIN + PORTABLE/FIXED) -->
-    <section class="geo-map-panel" id="geo-map-section">
-      <div class="geo-map-head">
-        <div>
-          <h3><i class="fa-solid fa-map-location-dot" style="color: #38bdf8;"></i> Bản Đồ Khu Đất & Vị Trí Điểm Đo (Vệ Tinh Esri + Overzoom)</h3>
-          <p>Kéo thả ghim trên ảnh vệ tinh (hoặc nhập tọa độ thủ công) để chốt điểm đo đất cho chế độ <strong>PORTABLE</strong> (1 thiết bị di chuyển) hoặc cập nhật vị trí cố định <strong>FIXED</strong></p>
-        </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-          <select id="geo-zone-select" class="geo-select" onchange="onZoneSelectionChange()">
-            <option value="">Tất cả điểm (Tổng quan)</option>
-          </select>
-          <select id="map-metric-select" class="geo-select" onchange="refreshSoilMap()">
-            <option value="moisture">Tô màu: Độ ẩm (%)</option>
-            <option value="ph">Tô màu: Độ chua pH</option>
-            <option value="ec">Tô màu: EC (µS/cm)</option>
-            <option value="health_score">Tô màu: Điểm sức khỏe AI</option>
-            <option value="temperature">Tô màu: Nhiệt độ (°C)</option>
-          </select>
-          <button type="button" class="btn-action btn-secondary" onclick="refreshSoilMap()">
-            <i class="fa-solid fa-rotate"></i> Cập nhật
-          </button>
-        </div>
-      </div>
-
-      <!-- Thẻ thông tin vị trí, chế độ thiết bị & diện tích -->
-      <div class="geo-stats-bar">
-        <div class="geo-stat-chip">
-          <i class="fa-solid fa-location-crosshairs" style="color:#10b981;"></i>
-          <span>Vị trí gần nhất:</span>
-          <strong id="geo-latest-coords">Chưa có tọa độ</strong>
-        </div>
-        <div class="geo-stat-chip">
-          <i class="fa-solid fa-clock" style="color:#fbbf24;"></i>
-          <span>Thời gian vị trí:</span>
-          <strong id="geo-latest-time">--:--:--</strong>
-        </div>
-        <div class="geo-stat-chip">
-          <i class="fa-solid fa-layer-group" style="color:#a78bfa;"></i>
-          <span>Số mẫu trung vị:</span>
-          <strong id="geo-sample-count">-- mẫu</strong>
-        </div>
-        <div class="geo-stat-chip">
-          <i class="fa-solid fa-draw-polygon" style="color:#38bdf8;"></i>
-          <span>Khu đất:</span>
-          <strong id="geo-area-info">0 điểm</strong>
-        </div>
-      </div>
-
-      <!-- Thanh điều khiển kéo ghim tinh chỉnh / nhập tọa độ / PORTABLE vs FIXED -->
-      <div class="geo-controls-row">
-        <select id="geo-deploy-mode" class="geo-select" onchange="onDeployModeChange()" title="Chế độ triển khai thiết bị">
-          <option value="PORTABLE">Chế độ: Di động (PORTABLE)</option>
-          <option value="FIXED">Chế độ: Cắm cố định (FIXED)</option>
-        </select>
-        <input type="text" id="geo-label-input" class="geo-input" placeholder="Nhãn điểm (vd: Góc Tây Bắc)" style="min-width: 165px;" />
-        <input type="number" step="0.000001" id="geo-lat-input" class="geo-input" placeholder="Vĩ độ (Lat)" style="min-width: 125px; width: 135px;" oninput="syncDraggablePinFromInputs()" />
-        <input type="number" step="0.000001" id="geo-lon-input" class="geo-input" placeholder="Kinh độ (Lon)" style="min-width: 125px; width: 135px;" oninput="syncDraggablePinFromInputs()" />
-        <button type="button" class="btn-action btn-api-primary" id="btn-confirm-pin" onclick="confirmPinAction()">
-          <i class="fa-solid fa-map-pin"></i> Chốt điểm đo tại ghim
-        </button>
-        <button type="button" class="btn-action btn-secondary" onclick="panToBrowserHint()" title="Chỉ di chuyển ghim sơ bộ (nên kéo ghim trực tiếp trên ảnh vệ tinh vì GPS laptop thường lệch)">
-          <i class="fa-solid fa-crosshairs"></i> Đưa ghim về vị trí sơ bộ
-        </button>
-      </div>
-
-      <!-- Thanh dựng đa giác diện tích & dọn điểm -->
-      <div class="geo-controls-row">
-        <select id="geo-boundary-mode" class="geo-select" title="Thuật toán dựng đa giác">
-          <option value="convex_hull">Dựng đa giác: Bao lồi (Convex Hull)</option>
-          <option value="ordered">Dựng đa giác: Theo thứ tự chốt điểm</option>
-        </select>
-        <button type="button" class="btn-action btn-secondary" onclick="rebuildZoneBoundaryAction()">
-          <i class="fa-solid fa-draw-polygon"></i> Dựng / Cập nhật diện tích
-        </button>
-        <button type="button" class="btn-action btn-secondary" onclick="quickCreateZonePrompt()">
-          <i class="fa-solid fa-plus"></i> Tạo lô/vùng mới
-        </button>
-        <button type="button" class="btn-action btn-secondary" onclick="clearManualPins()" style="border-color: rgba(239,68,68,0.4); color: #f87171;">
-          <i class="fa-solid fa-trash-can"></i> Gỡ điểm chấm tay
-        </button>
-        <span id="geo-checkin-status" style="font-size: 0.78rem; color: #94a3b8;">Click bản đồ hoặc kéo ghim vàng trên ảnh vệ tinh để chọn đúng vị trí gốc cây/luống đất.</span>
-      </div>
-
-      <div id="soil-leaflet-map" class="geo-map-box"></div>
-    </section>
-
-    <!-- 4. BẢNG NHẬT KÝ ĐO ĐẠC GẦN ĐÂY -->
-    <section class="history-card">
-      <div class="history-card-header">
-        <h3><i class="fa-solid fa-clock-rotate-left"></i> Bảng Nhật Ký Dữ Liệu Đo Đạc Gần Nhất</h3>
-        <a href="/api/v1/telemetry/history?limit=50" target="_blank" style="color: #38bdf8; text-decoration: none; font-size: 0.78rem; font-weight: 600;">Xem API JSON &rarr;</a>
-      </div>
-
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Mã Số</th>
-            <th>Thời Gian Đo (VN)</th>
-            <th>Vị Trí (Lat, Lon) & Thời Gian Vị Trí</th>
-            <th>Mẫu</th>
-            <th>Độ Ẩm (%)</th>
-            <th>Nhiệt Độ (°C)</th>
-            <th>Độ pH</th>
-            <th>EC (µS/cm)</th>
-            <th>Đạm - Lân - Kali (mg/kg)</th>
-          </tr>
-        </thead>
-        <tbody id="logs-tbody">
-          <tr>
-            <td colspan="9" style="text-align: center; padding: 24px;">Đang tải dữ liệu từ máy chủ...</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
-
-    <!-- 5. KHỐI CỔNG GIAO TIẾP LẬP TRÌNH API -->
-    <section class="developer-gateway">
-      <div class="gateway-info">
-        <h3><i class="fa-solid fa-plug" style="color: #38bdf8;"></i> Cổng Giao Tiếp Lập Trình (Developer API Gateway)</h3>
-        <p>Hệ thống cung cấp chuẩn RESTful API phục vụ kết nối thiết bị IoT ESP32, ứng dụng di động Flutter và các mô hình AI Machine Learning phân tích độ phì nhiêu của đất.</p>
-      </div>
-
-      <div class="gateway-actions">
-        <a href="/docs" target="_blank" class="btn-action btn-api-primary" style="padding: 10px 20px;">
-          <i class="fa-solid fa-book-open"></i>
-          <span>Mở Swagger UI Docs (/docs)</span>
-        </a>
-        <a href="/redoc" target="_blank" class="btn-action btn-secondary" style="padding: 10px 18px;">
-          <i class="fa-solid fa-file-lines"></i>
-          <span>Mở ReDoc</span>
-        </a>
-        <a href="/api/v1/telemetry/latest" target="_blank" class="btn-action btn-secondary" style="padding: 10px 18px;">
-          <i class="fa-solid fa-bolt"></i>
-          <span>API Số Đo Mới Nhất</span>
-        </a>
+        </article>
       </div>
     </section>
 
   </main>
 
-  <!-- FOOTER -->
   <footer class="app-footer">
-    <p>Hệ thống IOT phân tích tình hình của đất và gợi ý hướng chăm sóc cho cây trồng</p>
-    <p style="margin-top: 4px; opacity: 0.65;">Vận hành trên nền tảng Cloud Ubuntu VPS • FastAPI • SQLite WAL Mode • Cảm biến Modbus RTU</p>
+    <span>Hệ thống IOT phân tích tình hình của đất và gợi ý hướng chăm sóc cho cây trồng</span>
+    <span>FastAPI, SQLite WAL Mode và cảm biến Modbus RTU</span>
   </footer>
 
-  <!-- SCRIPT LOGIC -->
-  <script>
-    let envChart = null;
-    let chemChart = null;
-
-    // Parse UTC Date from SQLite ISO string
-    function parseDateUTC(isoStr) {
-      if (!isoStr) return null;
-      const cleanIso = isoStr.endsWith('Z') ? isoStr : isoStr + 'Z';
-      return new Date(cleanIso);
-    }
-
-    // Format local Vietnam time
-    function formatTime(d) {
-      if (!d) return '--:--:--';
-      return d.toLocaleTimeString('vi-VN', { hour12: false }) + ' ' + d.toLocaleDateString('vi-VN');
-    }
-
-    // Compute relative time string
-    function getRelativeTimeString(secondsAgo) {
-      if (secondsAgo < 15) return 'Vừa nhận tức thời';
-      if (secondsAgo < 60) return `${Math.round(secondsAgo)} giây trước`;
-      if (secondsAgo < 3600) return `${Math.floor(secondsAgo / 60)} phút trước`;
-      if (secondsAgo < 86400) return `${Math.floor(secondsAgo / 3600)} giờ trước`;
-      return `${Math.floor(secondsAgo / 86400)} ngày trước`;
-    }
-
-    // Update status labels
-    function updateMetricStatus(m, t, ph, ec) {
-      // Check abnormal/unplugged sensor fault
-      const isFault = (t <= -35 || ec >= 19999 || (m === 100 && ph === 14));
-
-      if (isFault) {
-        setMetricBadge('badge-moisture', 'Lỗi tín hiệu', 'badge-danger');
-        setMetricBadge('badge-temp', 'Cực trị (-40°C)', 'badge-danger');
-        setMetricBadge('badge-ph', 'Cực trị (14.0)', 'badge-danger');
-        setMetricBadge('badge-ec', 'Chạm trần Max', 'badge-danger');
-        setMetricBadge('badge-n', 'Chưa cắm tải', 'badge-neutral');
-        setMetricBadge('badge-p', 'Chưa cắm tải', 'badge-neutral');
-        setMetricBadge('badge-k', 'Chưa cắm tải', 'badge-neutral');
-        return;
-      }
-
-      // Moisture
-      if (m < 40) setMetricBadge('badge-moisture', 'Đất khô', 'badge-danger');
-      else if (m <= 75) setMetricBadge('badge-moisture', 'Lý tưởng', 'badge-optimal');
-      else setMetricBadge('badge-moisture', 'Ẩm cao', 'badge-warning');
-
-      // Temp
-      if (t < 18) setMetricBadge('badge-temp', 'Hơi lạnh', 'badge-warning');
-      else if (t <= 32) setMetricBadge('badge-temp', 'Tối ưu', 'badge-optimal');
-      else setMetricBadge('badge-temp', 'Nóng rễ', 'badge-danger');
-
-      // pH
-      if (ph < 5.5) setMetricBadge('badge-ph', 'Đất chua', 'badge-danger');
-      else if (ph <= 7.0) setMetricBadge('badge-ph', 'Lý tưởng', 'badge-optimal');
-      else setMetricBadge('badge-ph', 'Đất kiềm', 'badge-warning');
-
-      // EC
-      if (ec === 0 && m === 0) setMetricBadge('badge-ec', 'Ngoài không khí', 'badge-neutral');
-      else if (ec < 400) setMetricBadge('badge-ec', 'Nghèo khoáng', 'badge-warning');
-      else if (ec <= 1600) setMetricBadge('badge-ec', 'Độ phì tốt', 'badge-optimal');
-      else setMetricBadge('badge-ec', 'Quá mặn', 'badge-danger');
-
-      // NPK
-      setMetricBadge('badge-n', 'Khả dụng', 'badge-optimal');
-      setMetricBadge('badge-p', 'Khả dụng', 'badge-optimal');
-      setMetricBadge('badge-k', 'Khả dụng', 'badge-optimal');
-    }
-
-    function setMetricBadge(elId, text, className) {
-      const el = document.getElementById(elId);
-      if (el) {
-        el.className = 'metric-badge ' + className;
-        el.innerText = text;
-      }
-    }
-
-
-    // =========================================================================
-    // AI DIAGNOSTIC BENTO DARK RENDERING
-    // =========================================================================
-    const SOIL_PROFILE_LEVELS = {
-      DAT_CHUA_MAN: 'danger',
-      DAT_NGHI_PHEN: 'danger',
-      DAT_NHIEM_MAN: 'danger',
-      DAT_CHUA_MANH: 'danger',
-      DAT_KIEM_CAO: 'danger',
-      DAT_BAC_MAU_CHUA: 'warn',
-      DAT_CHUA_NHE: 'warn',
-      DAT_HOI_KIEM: 'warn',
-      DAT_BAC_MAU: 'warn',
-      DAT_TRUNG_TINH_TOT: 'good',
-      DAT_TRUNG_TINH_ON_DINH: 'good'
-    };
-    const SOIL_PROFILE_LEVEL_UI = {
-      danger: { label: 'Rủi ro cao', badge: 'badge-nguyhiem' },
-      warn: { label: 'Cần lưu ý', badge: 'badge-canhbao' },
-      good: { label: 'Thuận lợi', badge: 'badge-tot' }
-    };
-    const PILLAR_ICONS = {
-      physical: 'fa-temperature-half',
-      chemical_ph: 'fa-flask',
-      salinity_ec: 'fa-bolt',
-      nutrition_npk: 'fa-seedling'
-    };
-    const SCORE_RING_CIRCUMFERENCE = 2 * Math.PI * 48;
-    const completedActionSteps = new Set();
-    let latestActionSteps = [];
-
-    function escapeHtml(value) {
-      return String(value ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    }
-
-    function formatAITime(rawTime) {
-      if (!rawTime) return '--:--:--';
-      const d = rawTime instanceof Date ? rawTime : new Date(rawTime);
-      if (Number.isNaN(d.getTime())) return String(rawTime);
-      return formatTime(d);
-    }
-
-    function getStepKey(stepObj) {
-      return `${stepObj.step || 0}::${stepObj.title || ''}`;
-    }
-
-    function updatePlanProgress(steps) {
-      const chip = document.getElementById('ai-plan-progress');
-      if (!chip) return;
-      if (!steps || steps.length === 0) {
-        chip.style.display = 'none';
-        return;
-      }
-      const doneCount = steps.filter(s => completedActionSteps.has(getStepKey(s))).length;
-      chip.style.display = 'inline-flex';
-      chip.textContent = `${doneCount}/${steps.length} hoàn thành`;
-    }
-
-    function toggleActionStep(stepKey) {
-      if (completedActionSteps.has(stepKey)) completedActionSteps.delete(stepKey);
-      else completedActionSteps.add(stepKey);
-      renderActionPlan(latestActionSteps);
-    }
-
-    function renderActionPlan(steps) {
-      latestActionSteps = Array.isArray(steps) ? steps : [];
-      const container = document.getElementById('ai-plan-steps');
-      if (!container) return;
-      updatePlanProgress(latestActionSteps);
-
-      if (latestActionSteps.length === 0) {
-        container.innerHTML = '<div style="font-size:0.85rem; color:#94a3b8;">Không có cảnh báo can thiệp đặc biệt.</div>';
-        return;
-      }
-
-      container.replaceChildren();
-      latestActionSteps.forEach(s => {
-        const key = getStepKey(s);
-        const isDone = completedActionSteps.has(key);
-        let badgeClass = 'badge-care';
-        if (s.priority === 'KHAN_CAP') badgeClass = 'badge-urgent';
-        else if (s.priority === 'THEO_DOI') badgeClass = 'badge-monitor';
-
-        const card = document.createElement('div');
-        card.className = `plan-step-card${isDone ? ' is-done' : ''}`;
-        card.setAttribute('role', 'checkbox');
-        card.setAttribute('aria-checked', String(isDone));
-        card.tabIndex = 0;
-        card.addEventListener('click', () => toggleActionStep(key));
-        card.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            toggleActionStep(key);
-          }
-        });
-
-        card.innerHTML = `
-          <div class="plan-step-number">${isDone ? '<i class="fa-solid fa-check"></i>' : escapeHtml(s.step)}</div>
-          <div class="plan-step-content">
-            <div class="plan-step-head">
-              <span class="step-badge ${badgeClass}">${escapeHtml(s.priority_vi)}</span>
-              <span class="plan-step-title">${escapeHtml(s.title)}</span>
-            </div>
-            <div class="plan-step-detail">${escapeHtml(s.detail)}</div>
-          </div>
-          <span class="step-check-btn" title="${isDone ? 'Bỏ đánh dấu hoàn thành' : 'Đánh dấu đã hoàn thành'}">
-            <i class="fa-solid fa-check"></i>
-          </span>
-        `;
-        container.appendChild(card);
-      });
-    }
-
-    function renderSoilProfile(profile) {
-      const card = document.getElementById('ai-profile-card');
-      if (!card) return;
-      const levelBadge = document.getElementById('ai-profile-level');
-      const nameEl = document.getElementById('ai-profile-name');
-      const matchEl = document.getElementById('ai-profile-match');
-      const tagsEl = document.getElementById('ai-profile-tags');
-      const warnBox = document.getElementById('ai-profile-warning');
-      const warnList = document.getElementById('ai-profile-warning-list');
-
-      if (!profile?.profile_name) {
-        card.className = 'bento-card ai-profile-card profile-empty bento-span-5';
-        if (levelBadge) levelBadge.style.display = 'none';
-        if (nameEl) nameEl.textContent = 'Chưa có hồ sơ mẫu đất';
-        if (matchEl) matchEl.textContent = 'Bản ghi lịch sử này chưa kèm trường phân loại nhóm đặc tính đất.';
-        if (tagsEl) {
-          tagsEl.replaceChildren();
-          tagsEl.style.display = 'none';
-        }
-        if (warnList) warnList.replaceChildren();
-        if (warnBox) warnBox.style.display = 'none';
-        return;
-      }
-
-      const level = SOIL_PROFILE_LEVELS[profile.profile_code] || 'good';
-      const ui = SOIL_PROFILE_LEVEL_UI[level];
-      card.className = `bento-card ai-profile-card profile-${level} bento-span-5`;
-
-      if (levelBadge) {
-        levelBadge.style.display = 'inline-flex';
-        levelBadge.className = `pillar-badge ${ui.badge}`;
-        levelBadge.textContent = ui.label;
-      }
-      if (nameEl) nameEl.textContent = profile.profile_name;
-      if (matchEl) matchEl.textContent = profile.common_match || '';
-
-      if (tagsEl) {
-        tagsEl.replaceChildren();
-        (Array.isArray(profile.tags) ? profile.tags : []).forEach(tag => {
-          const chip = document.createElement('span');
-          chip.className = 'profile-tag';
-          chip.textContent = tag;
-          tagsEl.appendChild(chip);
-        });
-        tagsEl.style.display = tagsEl.childElementCount > 0 ? 'flex' : 'none';
-      }
-
-      if (warnBox && warnList) {
-        const warnings = Array.isArray(profile.measurement_warnings) ? profile.measurement_warnings : [];
-        warnList.replaceChildren();
-        warnings.forEach(w => {
-          const li = document.createElement('li');
-          li.textContent = w;
-          warnList.appendChild(li);
-        });
-        warnBox.style.display = warnings.length > 0 ? 'flex' : 'none';
-      }
-    }
-
-    function renderAIDiagnostic(data) {
-      const errorBox = document.getElementById('ai-error-box');
-      const diagBody = document.getElementById('ai-diag-body');
-      const metaText = document.getElementById('ai-meta-text');
-      const ai = data?.ai_evaluation;
-      if (!ai) return;
-
-      if (data.weather) {
-        const wBadge = document.getElementById('ai-weather-badge');
-        const wText = document.getElementById('ai-weather-text');
-        if (wBadge && wText) {
-          wBadge.style.display = 'inline-flex';
-          const wSrc = data.weather.source === 'open-meteo-live' ? 'Live' : 'Dự báo';
-          wText.innerText = `TP.HCM: ${data.weather.temperature}°C • Ẩm ${data.weather.humidity}% • Mưa ${data.weather.rainfall}mm [${wSrc}]`;
-        }
-      }
-
-      if (ai.is_hardware_error) {
-        errorBox.style.display = 'flex';
-        diagBody.style.display = 'none';
-        metaText.innerText = 'Phát hiện sự cố cảm biến RS485 (Lớp 0)';
-        const reasonsList = document.getElementById('ai-error-reasons');
-        reasonsList.innerHTML = (ai.fault_reasons || []).map(r => `<li>${escapeHtml(r)}</li>`).join('');
-        return;
-      }
-
-      errorBox.style.display = 'none';
-      diagBody.style.display = 'flex';
-
-      const meta = ai.analysis_meta || {};
-      const sampleCount = meta.sample_count || data.sample_count || 1;
-      const timeStr = formatAITime(meta.analyzed_at || data.measured_at || new Date());
-      metaText.innerText = `Trung vị ${sampleCount} mẫu ổn định • ${timeStr}`;
-
-      const health = ai.soil_health || {};
-      const rawScore = Number(health.health_score ?? 50);
-      const score = Math.max(0, Math.min(100, Math.round(rawScore)));
-      const scoreRing = document.getElementById('ai-score-ring');
-      const scoreArc = document.getElementById('ai-score-arc');
-      document.getElementById('ai-score-num').innerText = score;
-
-      scoreRing.className = 'ai-score-ring';
-      if (score >= 75) scoreRing.classList.add('score-high');
-      else if (score >= 45) scoreRing.classList.add('score-mid');
-      else scoreRing.classList.add('score-low');
-
-      if (scoreArc) {
-        const offset = SCORE_RING_CIRCUMFERENCE * (1 - score / 100);
-        scoreArc.style.strokeDasharray = SCORE_RING_CIRCUMFERENCE.toFixed(2);
-        scoreArc.style.strokeDashoffset = offset.toFixed(2);
-      }
-
-      const riskTag = document.getElementById('ai-risk-tag');
-      const riskLvl = (ai.risk_level || 'LOW').toLowerCase();
-      riskTag.className = 'ai-risk-tag';
-      if (riskLvl.includes('crit') || riskLvl.includes('high')) riskTag.classList.add('risk-high');
-      else if (riskLvl.includes('med')) riskTag.classList.add('risk-med');
-      else riskTag.classList.add('risk-low');
-      riskTag.innerText = ai.primary_risk || health.label_vi || 'Thổ nhưỡng ổn định';
-
-      const anomalyPill = document.getElementById('ai-anomaly-pill');
-      const anomalyText = document.getElementById('ai-anomaly-text');
-      if (anomalyPill && anomalyText) {
-        if (ai.anomaly_detection?.is_anomaly === true) {
-          anomalyPill.style.display = 'inline-flex';
-          anomalyText.innerText = ai.anomaly_detection.note || 'Cảnh báo bất thường tổ hợp chỉ số';
-        } else {
-          anomalyPill.style.display = 'none';
-        }
-      }
-
-      document.getElementById('ai-overall-title').innerText = ai.overall_title || 'Đánh Giá Thổ Nhưỡng Tổng Thể';
-      document.getElementById('ai-overall-summary').innerText = ai.overall_summary || '';
-      renderSoilProfile(ai.soil_profile);
-
-      const pillarsGrid = document.getElementById('ai-pillars-grid');
-      pillarsGrid.innerHTML = (ai.pillars || []).map(p => {
-        let badgeClass = 'badge-tot';
-        let iconColor = '#34d399';
-        if (p.status === 'CANH_BAO') {
-          badgeClass = 'badge-canhbao';
-          iconColor = '#fbbf24';
-        } else if (p.status === 'NGUY_HIEM') {
-          badgeClass = 'badge-nguyhiem';
-          iconColor = '#f87171';
-        }
-        const iconClass = PILLAR_ICONS[p.key] || 'fa-cube';
-        return `
-          <div class="pillar-card">
-            <div class="pillar-head">
-              <span class="pillar-title-wrap">
-                <i class="fa-solid ${iconClass} pillar-icon" style="color: ${iconColor};"></i>
-                <span class="pillar-title">${escapeHtml(p.title)}</span>
-              </span>
-              <span class="pillar-badge ${badgeClass}">${escapeHtml(p.status_vi)}</span>
-            </div>
-            <div class="pillar-value">${escapeHtml(p.value_text)}</div>
-            <div class="pillar-note">${escapeHtml(p.short_note)}</div>
-          </div>
-        `;
-      }).join('');
-
-      const shapList = document.getElementById('ai-shap-list');
-      const shapFactors = (health && (health.top_influencing_factors || health.shap_top_factors)) || ai.shap_top_factors || [];
-      if (shapFactors && shapFactors.length > 0) {
-        shapList.innerHTML = shapFactors.map(f => {
-          const rawVal = Number(f.shap_value !== undefined ? f.shap_value : (f.impact_weight || 0.5));
-          const impact = Math.abs(rawVal);
-          const percent = Math.min(100, Math.max(20, Math.round(impact * 65)));
-          const isPos = rawVal >= 0 && !String(f.direction || '').includes('Tiêu cực');
-          const barClass = isPos ? 'bar-pos' : 'bar-neg';
-          const textClass = isPos ? 'is-pos' : 'is-neg';
-          const signStr = rawVal > 0 ? `+${rawVal.toFixed(2)}` : `${rawVal.toFixed(2)}`;
-          const dirStr = f.direction ? `${f.direction} (${signStr})` : signStr;
-          return `
-            <div class="ai-shap-item">
-              <div class="shap-row-head">
-                <span class="shap-name">${escapeHtml(f.name_vi || f.feature)}</span>
-                <span class="shap-impact ${textClass}">${escapeHtml(dirStr)}</span>
-              </div>
-              <div class="shap-track">
-                <div class="shap-bar ${barClass}" style="width: ${percent}%;"></div>
-              </div>
-            </div>
-          `;
-        }).join('');
-      } else {
-        shapList.innerHTML = '<div style="font-size:0.82rem; color:#94a3b8;">Đang tổng hợp trọng số các yếu tố ảnh hưởng...</div>';
-      }
-
-      const prereqAlert = document.getElementById('ai-prereq-alert');
-      const prereqText = document.getElementById('ai-prereq-text');
-      if (ai.crop_prerequisite_note) {
-        prereqAlert.style.display = 'flex';
-        prereqText.innerText = ai.crop_prerequisite_note;
-      } else {
-        prereqAlert.style.display = 'none';
-      }
-
-      const cropList = document.getElementById('ai-crop-list');
-      const crops = ai.crop_recommendations || [];
-      if (crops.length > 0) {
-        cropList.innerHTML = crops.map((c, idx) => {
-          const conf = Math.max(0, Math.min(100, Number(c.confidence_percent || 0)));
-          return `
-            <div class="crop-card">
-              <div class="crop-top">
-                <span class="crop-rank">#${idx + 1}</span>
-                <span class="crop-conf">${conf.toFixed(1)}%</span>
-              </div>
-              <div class="crop-name-vi">${escapeHtml(c.crop_vi)}</div>
-              <div class="crop-name-en">${escapeHtml(c.crop_en)}</div>
-              <div class="crop-bar-track">
-                <div class="crop-bar-fill" style="width: ${Math.max(8, conf)}%;"></div>
-              </div>
-            </div>
-          `;
-        }).join('');
-      } else {
-        cropList.innerHTML = '<div style="font-size:0.82rem; color:#94a3b8; grid-column: 1 / -1;">Chưa có dữ liệu gợi ý cây trồng.</div>';
-      }
-
-      renderActionPlan(ai.action_plan || []);
-    }
-
-    async function fetchAIDiagnostic() {
-      try {
-        const aiRes = await fetch('/api/v1/recommendations/ESP32_SOIL_01');
-        const aiData = await aiRes.json();
-        if (aiData.status === 'NO_DATA') return;
-        if (aiRes.ok && aiData) {
-          renderAIDiagnostic(aiData);
-        }
-      } catch (err) {
-        console.error('Lỗi server khi nạp chẩn đoán AI:', err);
-      }
-    }
-
-    async function reanalyzeAI() {
-      const btn = document.getElementById('btn-reanalyze');
-      const icon = document.getElementById('reanalyze-icon');
-      const label = document.getElementById('reanalyze-label');
-      if (btn) {
-        btn.disabled = true;
-        btn.classList.add('is-loading');
-      }
-      if (icon) icon.classList.add('fa-spin');
-      if (label) label.textContent = 'Đang phân tích...';
-      try {
-        await Promise.all([fetchLatest(), fetchHistoryAndRender()]);
-      } finally {
-        if (btn) {
-          btn.disabled = false;
-          btn.classList.remove('is-loading');
-        }
-        if (icon) icon.classList.remove('fa-spin');
-        if (label) label.textContent = 'Phân tích lại';
-      }
-    }
-
-    // Fetch latest telemetry record
-    async function fetchLatest() {
-      try {
-        const res = await fetch('/api/v1/telemetry/latest?device_id=ESP32_SOIL_01');
-        const json = await res.json();
-
-        if (!res.ok || json.status === 'NO_DATA') {
-          const pill = document.getElementById('device-pill');
-          const dot = document.getElementById('pill-dot');
-          const text = document.getElementById('pill-text');
-          if (pill) pill.className = 'device-pill pill-offline';
-          if (dot) dot.className = 'pulsing-dot dot-red';
-          if (text) text.innerText = 'NGOẠI TUYẾN (Chờ dữ liệu)';
-          const relTime = document.getElementById('meta-relative-time');
-          if (relTime) relTime.innerText = 'Chờ ESP32 gửi dữ liệu...';
-          const aiTitle = document.getElementById('ai-overall-title');
-          if (aiTitle) aiTitle.innerText = 'Chờ Dữ Liệu Thực Từ Thiết Bị ESP32';
-          const aiSummary = document.getElementById('ai-overall-summary');
-          if (aiSummary) aiSummary.innerText = 'Cơ sở dữ liệu đang trống và sẵn sàng tiếp nhận dữ liệu đo thực tế từ mạch ESP32.';
-          const aiMeta = document.getElementById('ai-meta-text');
-          if (aiMeta) aiMeta.innerText = 'Hệ thống sẵn sàng • Đang chờ tín hiệu';
-          const anomalyPill = document.getElementById('ai-anomaly-pill');
-          if (anomalyPill) anomalyPill.style.display = 'none';
-          renderSoilProfile(null);
-          return;
-        }
-
-        const data = json.data || json;
-        const recordDate = parseDateUTC(data.created_at);
-        const now = new Date();
-        const diffSeconds = Math.abs((now.getTime() - recordDate.getTime()) / 1000);
-        const isOnline = diffSeconds < 60;
-
-        // Update Device Pill
-        const pill = document.getElementById('device-pill');
-        const dot = document.getElementById('pill-dot');
-        const text = document.getElementById('pill-text');
-        const banner = document.getElementById('offline-banner');
-        const detail = document.getElementById('offline-detail');
-
-        if (isOnline) {
-          pill.className = 'device-pill pill-online';
-          dot.className = 'pulsing-dot dot-green';
-          text.innerText = 'TRỰC TUYẾN: ESP32';
-          banner.classList.remove('show');
-        } else {
-          pill.className = 'device-pill pill-offline';
-          dot.className = 'pulsing-dot dot-red';
-          text.innerText = 'NGOẠI TUYẾN (ESP32 Tắt)';
-          banner.classList.add('show');
-          detail.innerHTML = `ESP32 hiện chưa gửi dữ liệu mới (lần gửi cuối: <strong>${getRelativeTimeString(diffSeconds)}</strong>). Bảng điều khiển đang hiển thị bản ghi lưu trữ <strong>#${data.id}</strong> từ lúc <strong>${formatTime(recordDate)}</strong>.`;
-        }
-
-        // Meta header
-        document.getElementById('meta-record-id').innerText = '#' + data.id;
-        document.getElementById('meta-time-text').innerText = formatTime(recordDate);
-        document.getElementById('meta-relative-time').innerText = isOnline ? '🟢 Đang cập nhật trực tuyến' : `🔴 Lần cuối: ${getRelativeTimeString(diffSeconds)}`;
-
-        // Card values
-        document.getElementById('val-moisture').innerText = data.moisture.toFixed(1);
-        document.getElementById('val-temperature').innerText = data.temperature.toFixed(1);
-        document.getElementById('val-ph').innerText = data.ph.toFixed(1);
-        document.getElementById('val-ec').innerText = Math.round(data.ec);
-        document.getElementById('val-n').innerText = Math.round(data.nitrogen);
-        document.getElementById('val-p').innerText = Math.round(data.phosphorus);
-        document.getElementById('val-k').innerText = Math.round(data.potassium);
-
-        // Update location & sample count summary
-        const coordsEl = document.getElementById('geo-latest-coords');
-        const locTimeEl = document.getElementById('geo-latest-time');
-        const sampleEl = document.getElementById('geo-sample-count');
-        if (coordsEl) {
-          if (data.latitude != null && data.longitude != null) {
-            const lbl = data.location_label ? `${data.location_label} • ` : '';
-            const acc = data.location_accuracy_m != null ? ` (±${Math.round(data.location_accuracy_m)}m)` : '';
-            coordsEl.innerText = `${lbl}${Number(data.latitude).toFixed(6)}, ${Number(data.longitude).toFixed(6)}${acc}`;
-          } else {
-            coordsEl.innerText = 'Chưa gắn tọa độ';
-          }
-        }
-        if (locTimeEl) {
-          locTimeEl.innerText = data.located_at ? formatTime(parseDateUTC(data.located_at)) : formatTime(recordDate);
-        }
-        if (sampleEl) {
-          sampleEl.innerText = `${data.sample_count || 1} mẫu`;
-        }
-
-        updateMetricStatus(data.moisture, data.temperature, data.ph, data.ec);
-        await fetchAIDiagnostic();
-      } catch (err) {
-        console.error('Lỗi server khi tải telemetry:', err);
-      }
-    }
-
-    // Fetch history and render both charts + table
-    async function fetchHistoryAndRender() {
-      try {
-        const res = await fetch('/api/v1/telemetry/history?limit=30&device_id=ESP32_SOIL_01');
-        if (!res.ok) return;
-        const list = await res.json();
-        if (!list || list.length === 0) return;
-
-        // Render Table (10 rows)
-        const tbody = document.getElementById('logs-tbody');
-        tbody.innerHTML = list.slice(0, 10).map(row => {
-          const rowDate = parseDateUTC(row.created_at);
-          const locDate = row.located_at ? parseDateUTC(row.located_at) : null;
-          const locHtml = (row.latitude != null && row.longitude != null)
-            ? `<div style="color:#34d399; font-weight:600;">${row.location_label || 'Điểm đo'}: ${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}</div><div style="font-size:0.72rem; color:#94a3b8;">${locDate ? formatTime(locDate) : '--'}</div>`
-            : `<span style="color:#64748b;">Chưa định vị</span>`;
-          return `
-            <tr>
-              <td style="color: #38bdf8; font-weight: 700;">#${row.id}</td>
-              <td>${formatTime(rowDate)}</td>
-              <td>${locHtml}</td>
-              <td><span style="color:#a78bfa; font-weight:600;">${row.sample_count || 1}</span></td>
-              <td><strong style="color: #38bdf8;">${row.moisture.toFixed(1)}%</strong></td>
-              <td>${row.temperature.toFixed(1)}°C</td>
-              <td><span style="color: #10b981; font-weight: 600;">${row.ph.toFixed(1)}</span></td>
-              <td>${Math.round(row.ec)}</td>
-              <td>${Math.round(row.nitrogen || 0)} - ${Math.round(row.phosphorus || 0)} - ${Math.round(row.potassium || 0)}</td>
-            </tr>
-          `;
-        }).join('');
-
-        // Prepare chronological chart data
-        const chron = [...list].reverse();
-        const labels = chron.map(c => {
-          const d = parseDateUTC(c.created_at);
-          return d.toLocaleTimeString('vi-VN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        });
-
-        const moistures = chron.map(c => c.moisture);
-        const temps = chron.map(c => c.temperature);
-        const phs = chron.map(c => c.ph);
-        const ecs = chron.map(c => c.ec);
-
-        // Chart 1: Environment (Moisture & Temperature)
-        if (!envChart) {
-          const ctx1 = document.getElementById('chart-env').getContext('2d');
-          envChart = new Chart(ctx1, {
-            type: 'line',
-            data: {
-              labels: labels,
-              datasets: [
-                {
-                  label: 'Độ ẩm đất (%)',
-                  data: moistures,
-                  borderColor: '#38bdf8',
-                  backgroundColor: 'rgba(56, 189, 248, 0.08)',
-                  fill: true,
-                  tension: 0.35,
-                  borderWidth: 2.5,
-                  pointRadius: 2,
-                  yAxisID: 'y'
-                },
-                {
-                  label: 'Nhiệt độ đất (°C)',
-                  data: temps,
-                  borderColor: '#f97316',
-                  backgroundColor: 'transparent',
-                  tension: 0.35,
-                  borderWidth: 2,
-                  pointRadius: 2,
-                  yAxisID: 'y1'
-                }
-              ]
-            },
-            options: {
-              responsive: true,
-              maintainAspectRatio: false,
-              interaction: { mode: 'index', intersect: false },
-              plugins: {
-                legend: { labels: { color: '#cbd5e1', font: { family: 'Plus Jakarta Sans', size: 12 } } },
-                tooltip: { backgroundColor: 'rgba(15, 25, 43, 0.95)', titleColor: '#fff', padding: 10 }
-              },
-              scales: {
-                x: {
-                  ticks: { color: '#64748b', maxTicksLimit: 6, font: { size: 11 } },
-                  grid: { color: 'rgba(255, 255, 255, 0.04)' }
-                },
-                y: {
-                  type: 'linear',
-                  position: 'left',
-                  title: { display: true, text: 'Độ ẩm (%)', color: '#38bdf8', font: { size: 11 } },
-                  ticks: { color: '#38bdf8', font: { size: 11 } },
-                  grid: { color: 'rgba(255, 255, 255, 0.04)' },
-                  min: 0,
-                  max: 100
-                },
-                y1: {
-                  type: 'linear',
-                  position: 'right',
-                  title: { display: true, text: 'Nhiệt độ (°C)', color: '#f97316', font: { size: 11 } },
-                  ticks: { color: '#f97316', font: { size: 11 } },
-                  grid: { drawOnChartArea: false },
-                  min: 0,
-                  max: 50
-                }
-              }
-            }
-          });
-        } else {
-          envChart.data.labels = labels;
-          envChart.data.datasets[0].data = moistures;
-          envChart.data.datasets[1].data = temps;
-          envChart.update('none');
-        }
-
-        // Chart 2: Soil Chemistry (pH & EC)
-        if (!chemChart) {
-          const ctx2 = document.getElementById('chart-chem').getContext('2d');
-          chemChart = new Chart(ctx2, {
-            type: 'line',
-            data: {
-              labels: labels,
-              datasets: [
-                {
-                  label: 'Độ chua (pH)',
-                  data: phs,
-                  borderColor: '#10b981',
-                  backgroundColor: 'transparent',
-                  tension: 0.35,
-                  borderWidth: 2.5,
-                  pointRadius: 2,
-                  yAxisID: 'y'
-                },
-                {
-                  label: 'Độ dẫn điện EC (µS/cm)',
-                  data: ecs,
-                  borderColor: '#a855f7',
-                  backgroundColor: 'rgba(168, 85, 247, 0.08)',
-                  fill: true,
-                  tension: 0.35,
-                  borderWidth: 2,
-                  pointRadius: 2,
-                  yAxisID: 'y1'
-                }
-              ]
-            },
-            options: {
-              responsive: true,
-              maintainAspectRatio: false,
-              interaction: { mode: 'index', intersect: false },
-              plugins: {
-                legend: { labels: { color: '#cbd5e1', font: { family: 'Plus Jakarta Sans', size: 12 } } },
-                tooltip: { backgroundColor: 'rgba(15, 25, 43, 0.95)', titleColor: '#fff', padding: 10 }
-              },
-              scales: {
-                x: {
-                  ticks: { color: '#64748b', maxTicksLimit: 6, font: { size: 11 } },
-                  grid: { color: 'rgba(255, 255, 255, 0.04)' }
-                },
-                y: {
-                  type: 'linear',
-                  position: 'left',
-                  title: { display: true, text: 'Độ pH (0 - 14)', color: '#10b981', font: { size: 11 } },
-                  ticks: { color: '#10b981', font: { size: 11 } },
-                  grid: { color: 'rgba(255, 255, 255, 0.04)' },
-                  min: 0,
-                  max: 14
-                },
-                y1: {
-                  type: 'linear',
-                  position: 'right',
-                  title: { display: true, text: 'EC (µS/cm)', color: '#a855f7', font: { size: 11 } },
-                  ticks: { color: '#a855f7', font: { size: 11 } },
-                  grid: { drawOnChartArea: false },
-                  suggestedMin: 0
-                }
-              }
-            }
-          });
-        } else {
-          chemChart.data.labels = labels;
-          chemChart.data.datasets[0].data = phs;
-          chemChart.data.datasets[1].data = ecs;
-          chemChart.update('none');
-        }
-
-      } catch (err) {
-        console.warn('History fetch warning:', err);
-      }
-    }
-
-    // =========================================================================
-    // BẢN ĐỒ KHU ĐẤT (ESRI OVERZOOM + DRAGGABLE PIN + PORTABLE/FIXED + ZONE MAP)
-    // =========================================================================
-    let soilMap = null;
-    let mapLayerGroup = null;
-    let draggablePinMarker = null;
-    let mapInitializedBounds = false;
-    let cachedZones = [];
-
-    function getMetricColor(metric, val) {
-      if (val == null) return '#94a3b8';
-      if (metric === 'health_score') {
-        if (val >= 75) return '#10b981';
-        if (val >= 45) return '#f59e0b';
-        return '#ef4444';
-      }
-      if (metric === 'moisture') {
-        if (val < 35) return '#ef4444';
-        if (val <= 75) return '#10b981';
-        return '#38bdf8';
-      }
-      if (metric === 'ph') {
-        if (val < 5.5) return '#ef4444';
-        if (val <= 7.2) return '#10b981';
-        return '#a855f7';
-      }
-      if (metric === 'ec') {
-        if (val < 400) return '#f59e0b';
-        if (val <= 1500) return '#10b981';
-        return '#ef4444';
-      }
-      return val > 34 ? '#ef4444' : '#38bdf8';
-    }
-
-    function formatAreaDisplay(areaM2) {
-      const m2 = Number(areaM2 || 0);
-      if (m2 <= 0) return '0 m²';
-      const ha = (m2 / 10000).toFixed(4);
-      return `${m2.toLocaleString('vi-VN', { maximumFractionDigits: 1 })} m² (${ha} ha)`;
-    }
-
-    function setPinInputs(lat, lon) {
-      const latEl = document.getElementById('geo-lat-input');
-      const lonEl = document.getElementById('geo-lon-input');
-      if (latEl) latEl.value = Number(lat).toFixed(6);
-      if (lonEl) lonEl.value = Number(lon).toFixed(6);
-    }
-
-    function placeOrMoveDraggablePin(lat, lon, panMap = false) {
-      if (!soilMap) return;
-      if (!draggablePinMarker) {
-        const pinIcon = L.divIcon({
-          className: 'custom-drag-pin',
-          html: '<div style="width:22px;height:22px;border-radius:50%;background:#f59e0b;border:3px solid #fff;box-shadow:0 2px 10px rgba(0,0,0,0.6);cursor:grab;"></div>',
-          iconSize: [22, 22],
-          iconAnchor: [11, 11]
-        });
-        draggablePinMarker = L.marker([lat, lon], { draggable: true, icon: pinIcon, zIndexOffset: 1000 })
-          .addTo(soilMap)
-          .bindTooltip('Kéo ghim đến đúng vị trí cắm cảm biến', { direction: 'top', offset: [0, -10] });
-        draggablePinMarker.on('dragend', () => {
-          const pos = draggablePinMarker.getLatLng();
-          setPinInputs(pos.lat, pos.lng);
-          const statusEl = document.getElementById('geo-checkin-status');
-          if (statusEl) {
-            statusEl.innerHTML = `<span style="color:#fbbf24;">Đã tinh chỉnh ghim: ${pos.lat.toFixed(6)}, ${pos.lng.toFixed(6)} — Bấm nút xác nhận để lưu.</span>`;
-          }
-        });
-      } else {
-        draggablePinMarker.setLatLng([lat, lon]);
-      }
-      setPinInputs(lat, lon);
-      if (panMap) {
-        soilMap.setView([lat, lon], Math.max(soilMap.getZoom(), 18));
-      }
-    }
-
-    function syncDraggablePinFromInputs() {
-      const lat = parseFloat(document.getElementById('geo-lat-input')?.value);
-      const lon = parseFloat(document.getElementById('geo-lon-input')?.value);
-      if (!Number.isNaN(lat) && !Number.isNaN(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
-        placeOrMoveDraggablePin(lat, lon, false);
-      }
-    }
-
-    function initSoilMap() {
-      if (soilMap || typeof L === 'undefined') return;
-      // Cấu hình Overzoom (maxNativeZoom: 17, maxZoom: 22) triệt tiêu hoàn toàn "Map data not available"
-      const sat = L.tileLayer(
-        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-        {
-          maxNativeZoom: 17,
-          maxZoom: 22,
-          attribution: '&copy; Esri World Imagery'
-        }
-      );
-      const osm = L.tileLayer(
-        'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-        {
-          maxNativeZoom: 19,
-          maxZoom: 22,
-          attribution: '&copy; OpenStreetMap'
-        }
-      );
-      soilMap = L.map('soil-leaflet-map', {
-        center: [10.8231, 106.6297],
-        zoom: 17,
-        maxZoom: 22,
-        layers: [sat]
-      });
-      L.control.layers({ 'Ảnh Vệ Tinh (Esri)': sat, 'Bản Đồ Đường (OSM)': osm }).addTo(soilMap);
-      mapLayerGroup = L.layerGroup().addTo(soilMap);
-
-      // Click bản đồ chỉ đặt/di chuyển ghim kéo thả, KHÔNG tự ý chốt ngay
-      soilMap.on('click', (e) => {
-        placeOrMoveDraggablePin(e.latlng.lat, e.latlng.lng, false);
-        const statusEl = document.getElementById('geo-checkin-status');
-        if (statusEl) {
-          statusEl.innerHTML = `<span style="color:#fbbf24;">Đã đặt ghim tại (${e.latlng.lat.toFixed(6)}, ${e.latlng.lng.toFixed(6)}). Kéo tinh chỉnh rồi bấm xác nhận!</span>`;
-        }
-      });
-    }
-
-    function onDeployModeChange() {
-      const mode = document.getElementById('geo-deploy-mode')?.value || 'PORTABLE';
-      const btn = document.getElementById('btn-confirm-pin');
-      if (!btn) return;
-      if (mode === 'FIXED') {
-        btn.innerHTML = '<i class="fa-solid fa-tower-broadcast"></i> Cập nhật vị trí thiết bị FIXED';
-      } else {
-        btn.innerHTML = '<i class="fa-solid fa-map-pin"></i> Chốt điểm đo tại ghim';
-      }
-    }
-
-    function onZoneSelectionChange() {
-      mapInitializedBounds = false;
-      refreshSoilMap();
-    }
-
-    async function loadZonesDropdown() {
-      const sel = document.getElementById('geo-zone-select');
-      if (!sel) return;
-      const prevVal = sel.value;
-      try {
-        const fRes = await fetch('/api/v1/farms/');
-        if (!fRes.ok) return;
-        const farms = await fRes.json();
-        const zones = [];
-        for (const farm of farms) {
-          const zRes = await fetch(`/api/v1/farms/${farm.id}/zones`);
-          if (zRes.ok) {
-            const zList = await zRes.json();
-            zList.forEach(z => zones.push({ ...z, farm_name: farm.name }));
-          }
-        }
-        cachedZones = zones;
-        sel.innerHTML = '<option value="">Tất cả điểm (Tổng quan)</option>' +
-          zones.map(z => `<option value="${z.id}">${escapeHtml(z.farm_name)} — ${escapeHtml(z.name)} (#${z.id})</option>`).join('');
-        if (prevVal && zones.some(z => String(z.id) === String(prevVal))) {
-          sel.value = prevVal;
-        }
-      } catch (err) {
-        console.warn('Zones load warning:', err);
-      }
-    }
-
-    async function quickCreateZonePrompt() {
-      const statusEl = document.getElementById('geo-checkin-status');
-      const zoneName = prompt('Nhập tên lô/khu vực trồng mới (vd: Vườn Sầu Riêng Lô A):');
-      if (!zoneName || !zoneName.trim()) return;
-      try {
-        let farms = [];
-        const fRes = await fetch('/api/v1/farms/');
-        if (fRes.ok) farms = await fRes.json();
-        let farmId = farms.length > 0 ? farms[0].id : null;
-        if (!farmId) {
-          const createFarmRes = await fetch('/api/v1/farms/', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: 'Trang trại chính', location: 'Việt Nam' })
-          });
-          if (!createFarmRes.ok) throw new Error('Không tạo được trang trại mặc định');
-          const createdFarm = await createFarmRes.json();
-          farmId = createdFarm.id;
-        }
-        const zRes = await fetch(`/api/v1/farms/${farmId}/zones`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: zoneName.trim() })
-        });
-        if (!zRes.ok) throw new Error('HTTP ' + zRes.status);
-        const createdZone = await zRes.json();
-        await loadZonesDropdown();
-        const sel = document.getElementById('geo-zone-select');
-        if (sel) sel.value = String(createdZone.id);
-        if (statusEl) statusEl.innerHTML = `<span style="color:#34d399;">Đã tạo vùng "${escapeHtml(createdZone.name)}" (#${createdZone.id}).</span>`;
-        refreshSoilMap();
-      } catch (err) {
-        if (statusEl) statusEl.innerHTML = `<span style="color:#f87171;">Lỗi tạo vùng: ${escapeHtml(err.message)}</span>`;
-      }
-    }
-
-    // Chỉ dùng vị trí trình duyệt để di chuyển ghim sơ bộ (không chốt thẳng vì IP laptop thường lệch)
-    function panToBrowserHint() {
-      const statusEl = document.getElementById('geo-checkin-status');
-      if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
-        if (statusEl) statusEl.innerHTML = `<span style="color:#fbbf24;">Cần HTTPS để đọc vị trí trình duyệt. Hãy click trực tiếp lên ảnh vệ tinh hoặc dùng Flutter App ngoài vườn!</span>`;
-        return;
-      }
-      if (!navigator.geolocation) {
-        if (statusEl) statusEl.innerText = 'Trình duyệt không hỗ trợ định vị.';
-        return;
-      }
-      if (statusEl) statusEl.innerText = 'Đang dò vị trí sơ bộ để đưa bản đồ tới khu vực của bạn...';
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          placeOrMoveDraggablePin(pos.coords.latitude, pos.coords.longitude, true);
-          if (statusEl) {
-            statusEl.innerHTML = `<span style="color:#fbbf24;">Vị trí sơ bộ (±${Math.round(pos.coords.accuracy)}m). Hãy KÉO GHIM VÀNG về đúng vị trí thực tế trên ảnh vệ tinh trước khi xác nhận!</span>`;
-          }
-        },
-        (err) => {
-          if (statusEl) statusEl.innerHTML = `<span style="color:#fbbf24;">Không lấy được vị trí trình duyệt (${escapeHtml(err.message)}). Hãy click trực tiếp trên bản đồ.</span>`;
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-      );
-    }
-
-    async function confirmPinAction() {
-      const statusEl = document.getElementById('geo-checkin-status');
-      const mode = document.getElementById('geo-deploy-mode')?.value || 'PORTABLE';
-      const zoneIdRaw = document.getElementById('geo-zone-select')?.value;
-      const zoneId = zoneIdRaw ? parseInt(zoneIdRaw, 10) : null;
-      const lat = parseFloat(document.getElementById('geo-lat-input')?.value);
-      const lon = parseFloat(document.getElementById('geo-lon-input')?.value);
-      const labelInput = document.getElementById('geo-label-input');
-      const label = (labelInput && labelInput.value.trim()) ? labelInput.value.trim() : null;
-
-      if (Number.isNaN(lat) || Number.isNaN(lon)) {
-        if (statusEl) statusEl.innerHTML = `<span style="color:#f87171;">Vui lòng click lên bản đồ vệ tinh hoặc nhập Vĩ độ/Kinh độ trước khi xác nhận.</span>`;
-        return;
-      }
-
-      if (statusEl) statusEl.innerText = 'Đang gửi yêu cầu...';
-      try {
-        if (mode === 'FIXED') {
-          const res = await fetch('/api/v1/farms/devices/ESP32_SOIL_01/location', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              deployment_mode: 'FIXED',
-              latitude: lat,
-              longitude: lon,
-              zone_id: zoneId
-            })
-          });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-          if (statusEl) {
-            statusEl.innerHTML = `<span style="color:#34d399;">Đã chuyển ESP32_SOIL_01 sang chế độ FIXED tại (${lat.toFixed(6)}, ${lon.toFixed(6)}). Mọi gói tin gửi về sẽ tự gắn tọa độ này.</span>`;
-          }
-        } else {
-          const res = await fetch('/api/v1/telemetry/pin-point', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              device_id: 'ESP32_SOIL_01',
-              zone_id: zoneId,
-              latitude: lat,
-              longitude: lon,
-              gps_accuracy_m: null,
-              point_label: label
-            })
-          });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-          if (statusEl) {
-            statusEl.innerHTML = `<span style="color:#34d399;">Đã chốt điểm #${data.id} (trung vị ${data.sample_count} mẫu VALID) tại (${lat.toFixed(6)}, ${lon.toFixed(6)}).</span>`;
-          }
-          if (labelInput) labelInput.value = '';
-        }
-        await Promise.all([fetchLatest(), fetchHistoryAndRender(), refreshSoilMap()]);
-      } catch (err) {
-        if (statusEl) statusEl.innerHTML = `<span style="color:#f87171;">${escapeHtml(err.message)}</span>`;
-      }
-    }
-
-    async function rebuildZoneBoundaryAction() {
-      const statusEl = document.getElementById('geo-checkin-status');
-      const zoneIdRaw = document.getElementById('geo-zone-select')?.value;
-      if (!zoneIdRaw) {
-        if (statusEl) statusEl.innerHTML = `<span style="color:#fbbf24;">Hãy chọn một lô/vùng cụ thể ở danh sách trên (hoặc bấm "Tạo lô/vùng mới") để dựng ranh giới diện tích.</span>`;
-        return;
-      }
-      const mode = document.getElementById('geo-boundary-mode')?.value || 'convex_hull';
-      try {
-        const res = await fetch(`/api/v1/farms/zones/${zoneIdRaw}/boundary/rebuild`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mode })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
-        if (statusEl) {
-          statusEl.innerHTML = `<span style="color:#34d399;">Đã dựng đa giác (${mode}) từ ${data.point_count} điểm • Diện tích: ${formatAreaDisplay(data.area_m2)}</span>`;
-        }
-        mapInitializedBounds = false;
-        await refreshSoilMap();
-      } catch (err) {
-        if (statusEl) statusEl.innerHTML = `<span style="color:#f87171;">${escapeHtml(err.message)}</span>`;
-      }
-    }
-
-    async function removeSingleMapPoint(recordId) {
-      const statusEl = document.getElementById('geo-checkin-status');
-      try {
-        const res = await fetch(`/api/v1/map/points/${recordId}`, { method: 'DELETE' });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json();
-        if (statusEl) statusEl.innerHTML = `<span style="color:#34d399;">Đã gỡ điểm #${recordId} (${data.cleared_count} bản ghi) khỏi bản đồ</span>`;
-        mapInitializedBounds = false;
-        await Promise.all([fetchLatest(), fetchHistoryAndRender(), refreshSoilMap()]);
-      } catch (err) {
-        if (statusEl) statusEl.innerHTML = `<span style="color:#f87171;">Lỗi gỡ điểm: ${escapeHtml(err.message)}</span>`;
-      }
-    }
-
-    async function clearManualPins() {
-      const statusEl = document.getElementById('geo-checkin-status');
-      if (!confirm('Gỡ toàn bộ các điểm đã chấm tay (manual_pin) khỏi bản đồ? (Số đo cảm biến vẫn được giữ nguyên)')) return;
-      try {
-        const res = await fetch('/api/v1/map/points?device_id=ESP32_SOIL_01&source=manual_pin', { method: 'DELETE' });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json();
-        if (statusEl) statusEl.innerHTML = `<span style="color:#34d399;">Đã gỡ toàn bộ điểm chấm tay (${data.cleared_count} bản ghi)</span>`;
-        mapInitializedBounds = false;
-        await Promise.all([fetchLatest(), fetchHistoryAndRender(), refreshSoilMap()]);
-      } catch (err) {
-        if (statusEl) statusEl.innerHTML = `<span style="color:#f87171;">Lỗi gỡ điểm chấm tay: ${escapeHtml(err.message)}</span>`;
-      }
-    }
-
-    async function refreshSoilMap() {
-      initSoilMap();
-      if (!soilMap || !mapLayerGroup) return;
-      const metric = document.getElementById('map-metric-select')?.value || 'moisture';
-      const zoneIdRaw = document.getElementById('geo-zone-select')?.value || '';
-      const areaEl = document.getElementById('geo-area-info');
-
-      try {
-        mapLayerGroup.clearLayers();
-        const bounds = [];
-
-        if (zoneIdRaw) {
-          // Chế độ Zone Map Summary (Layer 1: Polygon + diện tích, Layer 2: Markers + AI)
-          const res = await fetch(`/api/v1/farms/zones/${zoneIdRaw}/map-summary`);
-          if (!res.ok) return;
-          const summary = await res.json();
-
-          if (areaEl) {
-            const areaTxt = summary.area_m2 ? formatAreaDisplay(summary.area_m2) : 'Chưa dựng đa giác';
-            areaEl.innerText = `${summary.point_count} điểm • ${areaTxt}`;
-          }
-
-          if (summary.boundary_geojson && summary.boundary_geojson.type === 'Polygon') {
-            const latlngs = summary.boundary_geojson.coordinates[0].map(c => [c[1], c[0]]);
-            L.polygon(latlngs, {
-              color: '#38bdf8',
-              weight: 2.5,
-              fillColor: '#0ea5e9',
-              fillOpacity: 0.16
-            }).addTo(mapLayerGroup);
-            latlngs.forEach(ll => bounds.push(ll));
-          }
-
-          (summary.points || []).forEach(p => {
-            const ll = [p.latitude, p.longitude];
-            bounds.push(ll);
-            const metricVal = metric === 'health_score'
-              ? (p.ai_evaluation ? p.ai_evaluation.health_score : null)
-              : p[metric];
-            const color = getMetricColor(metric, metricVal);
-            const marker = L.circleMarker(ll, {
-              radius: 9, color: '#ffffff', weight: 2, fillColor: color, fillOpacity: 0.95
-            }).addTo(mapLayerGroup);
-            const locTime = p.measured_at ? formatTime(parseDateUTC(p.measured_at)) : '--';
-            const accTxt = p.gps_accuracy_m != null ? ` (±${Number(p.gps_accuracy_m).toFixed(1)}m)` : '';
-            const aiHtml = p.ai_evaluation
-              ? `<div style="margin-top:4px;padding:4px 6px;background:#0f172a;color:#34d399;border-radius:4px;font-size:11px;">AI: <b>${Math.round(p.ai_evaluation.health_score ?? 0)}/100</b> • ${escapeHtml(p.ai_evaluation.soil_profile || p.ai_evaluation.risk_level || '')}</div>`
-              : '';
-            marker.bindPopup(`
-              <div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 215px;">
-                <strong>${escapeHtml(p.point_label || 'Điểm đo')}</strong> (#${p.record_id})<br/>
-                <small>${escapeHtml(p.device_id)} [${escapeHtml(p.mode)}] • ${p.sample_count || 1} mẫu</small><br/>
-                <small>Tọa độ: ${Number(p.latitude).toFixed(6)}, ${Number(p.longitude).toFixed(6)}${accTxt}</small><br/>
-                <small>Thời gian: ${locTime}</small>
-                <hr style="margin:6px 0;"/>
-                Ẩm: <b>${p.moisture}%</b> | Nhiệt: <b>${p.temperature}°C</b><br/>
-                pH: <b>${p.ph}</b> | EC: <b>${Math.round(p.ec)} µS/cm</b><br/>
-                NPK: <b>${Math.round(p.nitrogen || 0)} - ${Math.round(p.phosphorus || 0)} - ${Math.round(p.potassium || 0)}</b>
-                ${aiHtml}
-                <div style="margin-top:8px;">
-                  <button type="button" onclick="removeSingleMapPoint(${p.record_id})" style="background:#ef4444;color:#fff;border:none;border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;width:100%;">
-                    Gỡ điểm này khỏi bản đồ
-                  </button>
-                </div>
-              </div>
-            `);
-          });
-        } else {
-          // Chế độ tổng quan mặc định (/api/v1/map/geojson)
-          const mapMetric = metric === 'health_score' ? 'moisture' : metric;
-          const res = await fetch(`/api/v1/map/geojson?metric=${encodeURIComponent(mapMetric)}`);
-          if (!res.ok) return;
-          const payload = await res.json();
-
-          if (areaEl) {
-            if (payload.geometry_mode === 'polygon') {
-              areaEl.innerText = `${payload.point_count} điểm • ${formatAreaDisplay(payload.area_m2)}`;
-            } else if (payload.geometry_mode === 'line') {
-              areaEl.innerText = `2 điểm • Cách nhau ${payload.distance_m} m`;
-            } else {
-              areaEl.innerText = `${payload.point_count} điểm`;
-            }
-          }
-
-          (payload.idw_grid || []).forEach(cell => {
-            L.circleMarker([cell.lat, cell.lon], {
-              radius: 10,
-              stroke: false,
-              fillColor: getMetricColor(mapMetric, cell.value),
-              fillOpacity: 0.28
-            }).addTo(mapLayerGroup);
-          });
-
-          (payload.geojson?.features || []).forEach(feat => {
-            const g = feat.geometry;
-            const p = feat.properties || {};
-            if (g.type === 'Polygon') {
-              const latlngs = g.coordinates[0].map(c => [c[1], c[0]]);
-              L.polygon(latlngs, { color: '#38bdf8', weight: 2.5, fillColor: '#0ea5e9', fillOpacity: 0.14 }).addTo(mapLayerGroup);
-              latlngs.forEach(ll => bounds.push(ll));
-            } else if (g.type === 'LineString') {
-              const latlngs = g.coordinates.map(c => [c[1], c[0]]);
-              L.polyline(latlngs, { color: '#fbbf24', weight: 2.5, dashArray: '6, 6' }).addTo(mapLayerGroup);
-              latlngs.forEach(ll => bounds.push(ll));
-            } else if (g.type === 'Point') {
-              const ll = [g.coordinates[1], g.coordinates[0]];
-              bounds.push(ll);
-              const color = getMetricColor(mapMetric, p[mapMetric]);
-              const marker = L.circleMarker(ll, {
-                radius: 8, color: '#ffffff', weight: 2, fillColor: color, fillOpacity: 0.95
-              }).addTo(mapLayerGroup);
-              const locTime = p.located_at ? formatTime(parseDateUTC(p.located_at)) : (p.created_at ? formatTime(parseDateUTC(p.created_at)) : '--');
-              marker.bindPopup(`
-                <div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 200px;">
-                  <strong>${escapeHtml(p.location_label || 'Điểm đo')}</strong> (#${p.id})<br/>
-                  <small>Thiết bị: ${escapeHtml(p.device_id)} • ${p.sample_count || 1} mẫu trung vị</small><br/>
-                  <small>Tọa độ: ${Number(p.latitude).toFixed(6)}, ${Number(p.longitude).toFixed(6)}</small><br/>
-                  <small>Thời gian vị trí: ${locTime}</small>
-                  <hr style="margin:6px 0;"/>
-                  Ẩm: <b>${p.moisture}%</b> | Nhiệt: <b>${p.temperature}°C</b><br/>
-                  pH: <b>${p.ph}</b> | EC: <b>${Math.round(p.ec)} µS/cm</b><br/>
-                  NPK: <b>${Math.round(p.nitrogen || 0)} - ${Math.round(p.phosphorus || 0)} - ${Math.round(p.potassium || 0)}</b>
-                  <div style="margin-top:8px;">
-                    <button type="button" onclick="removeSingleMapPoint(${p.id})" style="background:#ef4444;color:#fff;border:none;border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;width:100%;">
-                      Gỡ điểm này khỏi bản đồ
-                    </button>
-                  </div>
-                </div>
-              `);
-            }
-          });
-        }
-
-        if (bounds.length > 0 && !mapInitializedBounds) {
-          soilMap.fitBounds(bounds, { padding: [36, 36], maxZoom: 19 });
-          mapInitializedBounds = true;
-        }
-      } catch (err) {
-        console.warn('Soil map fetch warning:', err);
-      }
-    }
-
-    // Manual Refresh Trigger
-    function manualRefresh() {
-      const spinner = document.getElementById('refresh-spinner');
-      if (spinner) spinner.classList.add('fa-spin');
-      Promise.all([fetchLatest(), fetchHistoryAndRender(), loadZonesDropdown(), refreshSoilMap()]).finally(() => {
-        if (spinner) setTimeout(() => spinner.classList.remove('fa-spin'), 400);
-      });
-    }
-
-    // Auto-update every 3 seconds
-    loadZonesDropdown();
-    fetchLatest();
-    fetchHistoryAndRender();
-    refreshSoilMap();
-    setInterval(() => {
-      fetchLatest();
-      fetchHistoryAndRender();
-    }, 3000);
-    setInterval(() => {
-      refreshSoilMap();
-    }, 10000);
-  </script>
+  <script src="/static/js/core.js"></script>
+  <script src="/static/js/telemetry.js"></script>
+  <script src="/static/js/ai.js"></script>
+  <script src="/static/js/map.js"></script>
 </body>
 </html>
