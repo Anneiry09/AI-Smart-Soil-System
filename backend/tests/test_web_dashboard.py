@@ -138,10 +138,25 @@ def test_map_js_handles_tab_activation_and_light_popups(client):
         "rebuildZoneBoundaryAction",
         "removeSingleMapPoint",
         "clearManualPins",
+        "vertex_count",
+        "soil_profile_code",
+        "syncInputs",
     ):
         assert symbol in js
+    assert "p.record_id" not in js or "p.id ?? p.record_id" in js
     assert "#0f172a" not in js.lower()
     assert "#34d399" not in js.lower()
+
+
+def test_hardware_error_and_no_data_toggle_all_ai_layers(client):
+    html = client.get("/").text
+    ai_js = client.get("/static/js/ai.js").text
+    tel_js = client.get("/static/js/telemetry.js").text
+    assert 'id="ai-action-crops-section"' in html
+    assert "ai-action-crops-section" in ai_js
+    assert "ai-deep-analysis" in ai_js
+    assert "ai-error-box" in tel_js
+    assert "ai-action-crops-section" in tel_js
 
 
 def test_all_dashboard_js_files_have_valid_syntax():

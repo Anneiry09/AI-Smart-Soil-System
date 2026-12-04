@@ -76,7 +76,7 @@
     pendingBounds = null;
   }
 
-  function placeOrMoveDraggablePin(lat, lon, panMap = false) {
+  function placeOrMoveDraggablePin(lat, lon, panMap = false, syncInputs = true) {
     initSoilMap();
     if (!soilMap) return;
     if (!draggablePinMarker) {
@@ -108,7 +108,9 @@
     } else {
       draggablePinMarker.setLatLng([lat, lon]);
     }
-    setPinInputs(lat, lon);
+    if (syncInputs) {
+      setPinInputs(lat, lon);
+    }
     if (panMap && isMapContainerVisible()) {
       soilMap.setView([lat, lon], Math.max(soilMap.getZoom(), 18));
     }
@@ -125,7 +127,7 @@
       lon >= -180 &&
       lon <= 180
     ) {
-      placeOrMoveDraggablePin(lat, lon, false);
+      placeOrMoveDraggablePin(lat, lon, false, false);
     }
   }
 
@@ -253,6 +255,8 @@
         `Đã tạo vùng "${SD.escapeHtml(createdZone.name)}" (#${createdZone.id}).`,
         'ok'
       );
+      mapInitializedBounds = false;
+      pendingBounds = null;
       refreshSoilMap();
     } catch (err) {
       setStatusMessage(`Lỗi tạo vùng: ${SD.escapeHtml(err.message)}`, 'err');
@@ -387,8 +391,9 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      const vertexCount = data.vertex_count ?? data.point_count ?? 0;
       setStatusMessage(
-        `Đã dựng đa giác (${SD.escapeHtml(mode)}) từ ${data.point_count} điểm, diện tích ${formatAreaDisplay(
+        `Đã dựng đa giác (${SD.escapeHtml(mode)}) từ ${vertexCount} điểm, diện tích ${formatAreaDisplay(
           data.area_m2
         )}.`,
         'ok'
@@ -503,21 +508,27 @@
             fillColor: color,
             fillOpacity: 0.95,
           }).addTo(mapLayerGroup);
-          const locTime = p.measured_at ? SD.formatTime(SD.parseDateUTC(p.measured_at)) : '--';
+          const recId = p.id ?? p.record_id;
+          const modeLabel = p.location_source || (p.is_pinned_point ? 'PORTABLE' : 'FIXED');
+          const rawTime = p.located_at || p.created_at || p.measured_at;
+          const locTime = rawTime ? SD.formatTime(SD.parseDateUTC(rawTime)) : '--';
           const accTxt =
             p.gps_accuracy_m != null ? ` (±${Number(p.gps_accuracy_m).toFixed(1)}m)` : '';
+          const profileTxt =
+            p.ai_evaluation?.soil_profile_code ||
+            p.ai_evaluation?.soil_profile ||
+            p.ai_evaluation?.risk_level ||
+            '';
           const aiHtml = p.ai_evaluation
             ? `<div class="map-popup-ai">AI: <b>${Math.round(
                 p.ai_evaluation.health_score ?? 0
-              )}/100</b> (${SD.escapeHtml(
-                p.ai_evaluation.soil_profile || p.ai_evaluation.risk_level || ''
-              )})</div>`
+              )}/100</b>${profileTxt ? ` (${SD.escapeHtml(profileTxt)})` : ''}</div>`
             : '';
 
           marker.bindPopup(`
             <div class="map-popup">
-              <strong>${SD.escapeHtml(p.point_label || 'Điểm đo')}</strong> (#${p.record_id})<br/>
-              <small>${SD.escapeHtml(p.device_id)} [${SD.escapeHtml(p.mode)}] — ${
+              <strong>${SD.escapeHtml(p.point_label || 'Điểm đo')}</strong> (#${recId})<br/>
+              <small>${SD.escapeHtml(p.device_id)} [${SD.escapeHtml(modeLabel)}] — ${
                 p.sample_count || 1
               } mẫu</small><br/>
               <small>Tọa độ: ${Number(p.latitude).toFixed(6)}, ${Number(p.longitude).toFixed(
@@ -531,9 +542,7 @@
                 p.phosphorus || 0
               )} - ${Math.round(p.potassium || 0)}</b>
               ${aiHtml}
-              <button type="button" class="map-popup-remove" onclick="removeSingleMapPoint(${
-                p.record_id
-              })">
+              <button type="button" class="map-popup-remove" onclick="removeSingleMapPoint(${recId})">
                 Gỡ điểm này khỏi bản đồ
               </button>
             </div>
@@ -633,6 +642,8 @@
       if (bounds.length > 0 && !mapInitializedBounds) {
         pendingBounds = bounds;
         applyPendingBoundsIfVisible();
+      } else if (bounds.length === 0) {
+        pendingBounds = null;
       }
     } catch (err) {
       console.warn('Cảnh báo tải bản đồ:', err);

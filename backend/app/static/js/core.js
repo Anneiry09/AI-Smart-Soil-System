@@ -6,10 +6,14 @@
   const modules = {};
   let activeTab = 'overview';
   let pollingStarted = false;
+  let isRefreshingTelemetry = false;
+  let isRefreshingMap = false;
 
   function parseDateUTC(isoStr) {
     if (!isoStr) return null;
-    const cleanIso = String(isoStr).endsWith('Z') ? String(isoStr) : `${isoStr}Z`;
+    const raw = String(isoStr).trim();
+    const hasTz = /(Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+    const cleanIso = hasTz ? raw : `${raw}Z`;
     const d = new Date(cleanIso);
     return Number.isNaN(d.getTime()) ? null : d;
   }
@@ -112,18 +116,28 @@
 
   async function refreshTelemetryAndAI() {
     const tel = modules.telemetry;
-    if (!tel) return;
-    const tasks = [];
-    if (typeof tel.fetchLatest === 'function') tasks.push(tel.fetchLatest());
-    if (typeof tel.fetchHistoryAndRender === 'function') tasks.push(tel.fetchHistoryAndRender());
-    await Promise.all(tasks);
+    if (!tel || isRefreshingTelemetry) return;
+    isRefreshingTelemetry = true;
+    try {
+      const tasks = [];
+      if (typeof tel.fetchLatest === 'function') tasks.push(tel.fetchLatest());
+      if (typeof tel.fetchHistoryAndRender === 'function') tasks.push(tel.fetchHistoryAndRender());
+      await Promise.all(tasks);
+    } finally {
+      isRefreshingTelemetry = false;
+    }
   }
 
   async function refreshMapData() {
     const mapMod = modules.map;
-    if (!mapMod) return;
-    if (typeof mapMod.refreshSoilMap === 'function') {
-      await mapMod.refreshSoilMap();
+    if (!mapMod || isRefreshingMap) return;
+    isRefreshingMap = true;
+    try {
+      if (typeof mapMod.refreshSoilMap === 'function') {
+        await mapMod.refreshSoilMap();
+      }
+    } finally {
+      isRefreshingMap = false;
     }
   }
 

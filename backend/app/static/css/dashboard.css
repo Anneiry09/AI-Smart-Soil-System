@@ -1679,11 +1679,11 @@ table.data-table tbody tr:hover {
   margin-top: auto;
   display: inline-block;
   align-self: flex-start;
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  font-weight: 500;
-  padding: 3px 8px;
-  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
   background: var(--surface-elevated);
   border: 1px solid var(--border-hairline);
   color: var(--ink-secondary);

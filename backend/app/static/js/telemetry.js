@@ -24,7 +24,7 @@
   }
 
   function updateMetricStatus(m, t, ph, ec) {
-    const isFault = t <= -35 || ec >= 19999 || (m === 100 && ph === 14);
+    const isFault = t <= -30 || ec >= 19000 || ph >= 13.5 || (m === 100 && ph === 14);
     if (isFault) {
       setMetricBadge('badge-moisture', 'Lỗi tín hiệu', 'badge-danger');
       setMetricBadge('badge-temp', 'Cực trị (-40°C)', 'badge-danger');
@@ -63,11 +63,26 @@
     const dot = document.getElementById('pill-dot');
     const text = document.getElementById('pill-text');
     const banner = document.getElementById('offline-banner');
+    const errorBox = document.getElementById('ai-error-box');
+    const diagBody = document.getElementById('ai-diag-body');
+    const actionSection = document.getElementById('ai-action-crops-section');
+    const deepAnalysis = document.getElementById('ai-deep-analysis');
+    const riskTag = document.getElementById('ai-risk-tag');
+    const weatherBadge = document.getElementById('ai-weather-badge');
 
     if (pill) pill.className = 'status-pill pill-offline';
     if (dot) dot.className = 'status-dot dot-red';
     if (text) text.textContent = 'Ngoại tuyến (Chờ dữ liệu)';
     if (banner) banner.classList.remove('show');
+    if (errorBox) errorBox.style.display = 'none';
+    if (diagBody) diagBody.style.display = '';
+    if (actionSection) actionSection.style.display = '';
+    if (deepAnalysis) deepAnalysis.style.display = '';
+    if (weatherBadge) weatherBadge.style.display = 'none';
+    if (riskTag) {
+      riskTag.className = 'ai-risk-tag risk-low';
+      riskTag.textContent = 'Chờ dữ liệu';
+    }
 
     setText('meta-relative-time', 'Chờ ESP32 gửi dữ liệu');
     setText('ai-overall-title', 'Chờ dữ liệu thực từ thiết bị ESP32');
@@ -133,13 +148,13 @@
         isOnline ? 'Đang cập nhật trực tuyến' : `Lần cuối: ${SD.getRelativeTimeString(diffSeconds)}`
       );
 
-      setText('val-moisture', Number(data.moisture).toFixed(1));
-      setText('val-temperature', Number(data.temperature).toFixed(1));
-      setText('val-ph', Number(data.ph).toFixed(1));
-      setText('val-ec', String(Math.round(data.ec)));
-      setText('val-n', String(Math.round(data.nitrogen)));
-      setText('val-p', String(Math.round(data.phosphorus)));
-      setText('val-k', String(Math.round(data.potassium)));
+      setText('val-moisture', data.moisture != null ? Number(data.moisture).toFixed(1) : '--');
+      setText('val-temperature', data.temperature != null ? Number(data.temperature).toFixed(1) : '--');
+      setText('val-ph', data.ph != null ? Number(data.ph).toFixed(1) : '--');
+      setText('val-ec', data.ec != null ? String(Math.round(data.ec)) : '--');
+      setText('val-n', data.nitrogen != null ? String(Math.round(data.nitrogen)) : '--');
+      setText('val-p', data.phosphorus != null ? String(Math.round(data.phosphorus)) : '--');
+      setText('val-k', data.potassium != null ? String(Math.round(data.potassium)) : '--');
 
       const coordsEl = document.getElementById('geo-latest-coords');
       const locTimeEl = document.getElementById('geo-latest-time');

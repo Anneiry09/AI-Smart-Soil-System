@@ -294,23 +294,29 @@
   function renderAIDiagnostic(data) {
     const errorBox = document.getElementById('ai-error-box');
     const diagBody = document.getElementById('ai-diag-body');
+    const actionSection = document.getElementById('ai-action-crops-section');
+    const deepAnalysis = document.getElementById('ai-deep-analysis');
     const metaText = document.getElementById('ai-meta-text');
+    const wBadge = document.getElementById('ai-weather-badge');
+    const wText = document.getElementById('ai-weather-text');
     const ai = data?.ai_evaluation;
     if (!ai) return;
 
-    if (data.weather) {
-      const wBadge = document.getElementById('ai-weather-badge');
-      const wText = document.getElementById('ai-weather-text');
-      if (wBadge && wText) {
+    if (wBadge && wText) {
+      if (data.weather) {
         wBadge.style.display = 'inline-flex';
         const wSrc = data.weather.source === 'open-meteo-live' ? 'Live' : 'Dự báo';
         wText.textContent = `TP.HCM ${data.weather.temperature}°C, ẩm ${data.weather.humidity}%, mưa ${data.weather.rainfall}mm (${wSrc})`;
+      } else {
+        wBadge.style.display = 'none';
       }
     }
 
     if (ai.is_hardware_error) {
       if (errorBox) errorBox.style.display = 'flex';
       if (diagBody) diagBody.style.display = 'none';
+      if (actionSection) actionSection.style.display = 'none';
+      if (deepAnalysis) deepAnalysis.style.display = 'none';
       if (metaText) metaText.textContent = 'Phát hiện sự cố cảm biến RS485 (Lớp 0)';
       const reasonsList = document.getElementById('ai-error-reasons');
       if (reasonsList) {
@@ -323,6 +329,8 @@
 
     if (errorBox) errorBox.style.display = 'none';
     if (diagBody) diagBody.style.display = '';
+    if (actionSection) actionSection.style.display = '';
+    if (deepAnalysis) deepAnalysis.style.display = '';
 
     const meta = ai.analysis_meta || {};
     const sampleCount = meta.sample_count || data.sample_count || 1;

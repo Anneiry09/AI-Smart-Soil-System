@@ -184,7 +184,7 @@
             </div>
             <div class="section-meta">
               <span>Bản ghi <strong class="mono-code" id="meta-record-id">#---</strong></span>
-              <span class="mono-code" id="meta-time-text">--:--:--</span>
+              <span class="tabular-nums" id="meta-time-text">--:--:--</span>
               <span id="meta-relative-time">Đang kiểm tra</span>
             </div>
           </div>
@@ -282,7 +282,7 @@
         </section>
 
         <!-- Tầng 3: Phác đồ xử lý ưu tiên & Top 3 cây trồng phù hợp -->
-        <section class="action-crops-grid">
+        <section class="action-crops-grid" id="ai-action-crops-section">
           <article class="surface-card">
             <div class="ai-plan-head">
               <div>
@@ -395,7 +395,7 @@
               <h2 class="section-title"><i class="fa-solid fa-clock-rotate-left" style="color: var(--accent-botanical);" aria-hidden="true"></i> Nhật ký dữ liệu đo đạc gần nhất</h2>
               <p class="section-subtitle">Hiển thị tối đa 10 bản ghi mới nhất kèm tọa độ và số mẫu trung vị</p>
             </div>
-            <a href="/api/v1/telemetry/history?limit=50" target="_blank" class="btn btn-secondary">
+            <a href="/api/v1/telemetry/history?limit=50" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
               <i class="fa-solid fa-code" aria-hidden="true"></i>
               <span>Xem dữ liệu JSON</span>
             </a>
@@ -446,7 +446,7 @@
           </div>
           <div class="geo-stat-chip">
             <span class="geo-stat-label"><i class="fa-solid fa-clock" style="color: var(--status-warning-dot);" aria-hidden="true"></i> Thời gian vị trí</span>
-            <span class="geo-stat-value mono-code" id="geo-latest-time">--:--:--</span>
+            <span class="geo-stat-value tabular-nums" id="geo-latest-time">--:--:--</span>
           </div>
           <div class="geo-stat-chip">
             <span class="geo-stat-label"><i class="fa-solid fa-layer-group" style="color: #7C3AED;" aria-hidden="true"></i> Số mẫu trung vị</span>
@@ -609,15 +609,15 @@
             <p class="section-subtitle prose-limit">Hệ thống cung cấp chuẩn RESTful API phục vụ kết nối thiết bị IoT ESP32, ứng dụng di động Flutter và mô hình AI Machine Learning.</p>
           </div>
           <div class="gateway-actions">
-            <a href="/docs" target="_blank" class="btn btn-primary">
+            <a href="/docs" target="_blank" rel="noopener noreferrer" class="btn btn-primary">
               <i class="fa-solid fa-book-open" aria-hidden="true"></i>
               <span>Mở Swagger UI (/docs)</span>
             </a>
-            <a href="/redoc" target="_blank" class="btn btn-secondary">
+            <a href="/redoc" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
               <i class="fa-solid fa-file-lines" aria-hidden="true"></i>
               <span>Mở ReDoc (/redoc)</span>
             </a>
-            <a href="/api/v1/telemetry/latest" target="_blank" class="btn btn-secondary">
+            <a href="/api/v1/telemetry/latest" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
               <i class="fa-solid fa-bolt" aria-hidden="true"></i>
               <span>Số đo mới nhất (JSON)</span>
             </a>
