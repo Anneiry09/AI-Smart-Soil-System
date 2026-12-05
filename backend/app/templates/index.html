@@ -616,6 +616,13 @@
                   <option value="FIXED">Cắm cố định (FIXED)</option>
                 </select>
               </div>
+              <div id="geo-record-picker-wrap">
+                <label class="field-label" for="geo-record-select">Bản ghi Trung vị cần chốt (1-1)</label>
+                <select id="geo-record-select" class="geo-select" onchange="onUnpinnedRecordChange()">
+                  <option value="">Đang tải danh sách lô chưa chốt...</option>
+                </select>
+                <div id="geo-record-age-hint" class="geo-age-hint"></div>
+              </div>
               <div>
                 <label class="field-label" for="geo-label-input">Nhãn điểm đo</label>
                 <input type="text" id="geo-label-input" class="geo-input" placeholder="Ví dụ: Góc Tây Bắc" />

@@ -2013,6 +2013,29 @@ table.data-table tbody tr:hover {
   background: var(--status-danger-bg);
 }
 
+.geo-age-hint {
+  margin-top: 5px;
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.geo-age-warn {
+  color: var(--status-warning-ink);
+  background: var(--status-warning-bg);
+  border: 1px solid var(--status-warning-border);
+  border-radius: var(--radius-sm);
+  padding: 5px 8px;
+}
+
+.geo-age-empty {
+  color: var(--accent-water);
+  background: #EDF6FB;
+  border: 1px solid #C7E3F4;
+  border-radius: var(--radius-sm);
+  padding: 5px 8px;
+}
+
 @media (max-width: 1120px) {
   .dual-logs-grid {
     grid-template-columns: 1fr;
