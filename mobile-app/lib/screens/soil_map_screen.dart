@@ -4,6 +4,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
+import '../models/device_control.dart';
+import '../models/soil_data.dart';
 import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
@@ -48,6 +50,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   List<FarmZoneItem> _zones = [];
   int? _selectedZoneId;
   ZoneMapSummary? _mapSummary;
+  List<SoilData> _unpinnedMedians = [];
+  int? _selectedMedianId;
+  DeviceControlState? _esp32Control;
+  Timer? _batchPollTimer;
   bool _isLoadingMap = false;
   bool _isSubmitting = false;
 
@@ -80,6 +86,8 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
   @override
   void dispose() {
+    _batchPollTimer?.cancel();
+    _batchPollTimer = null;
     _stopGpsStream(updateUi: false);
     _labelController.dispose();
     super.dispose();
@@ -113,6 +121,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       if (zoneId != null) {
         summary = await ApiService.fetchZoneMapSummary(zoneId);
       }
+      await _loadUnpinnedAndControl();
 
       if (mounted) {
         LatLng? moveTarget;
@@ -139,14 +148,84 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     }
   }
 
+  Future<void> _loadUnpinnedAndControl() async {
+    try {
+      final unpinned = await ApiService.fetchUnpinnedMedians(
+        deviceId: widget.deviceId,
+        limit: 20,
+      );
+      DeviceControlState? ctrl;
+      try {
+        ctrl = await ApiService.fetchDeviceControl(deviceId: widget.deviceId);
+      } catch (_) {}
+
+      if (!mounted) return;
+      setState(() {
+        _unpinnedMedians = unpinned;
+        if (_selectedMedianId == null ||
+            !unpinned.any((r) => r.id == _selectedMedianId)) {
+          _selectedMedianId = unpinned.isNotEmpty ? unpinned.first.id : null;
+        }
+        if (ctrl != null) {
+          _esp32Control = ctrl;
+        }
+      });
+    } catch (_) {
+      // Giữ trạng thái hiện tại nếu mạng chập chờn
+    }
+  }
+
+  Future<void> _triggerQuickBatchMeasure() async {
+    if (_isSubmitting) return;
+    setState(() => _isSubmitting = true);
+    try {
+      final next = await ApiService.sendDeviceControl(
+        deviceId: widget.deviceId,
+        action: 'start_batch',
+        targetSampleCount: 10,
+      );
+      if (mounted) {
+        setState(() => _esp32Control = next);
+        _showSnack('Đã bật đo 1 lô 10 mẫu. Chờ ~10 giây sẽ tự tắt và sẵn sàng chốt điểm!');
+      }
+      _batchPollTimer?.cancel();
+      _batchPollTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) async {
+        if (!mounted) {
+          timer.cancel();
+          return;
+        }
+        try {
+          final ctrl = await ApiService.fetchDeviceControl(deviceId: widget.deviceId);
+          if (!mounted) return;
+          setState(() => _esp32Control = ctrl);
+          if (!ctrl.isMeasuring) {
+            timer.cancel();
+            await _loadUnpinnedAndControl();
+            if (mounted && _selectedMedianId != null) {
+              _showSnack('Đã đo xong lô 10 mẫu (TV #$_selectedMedianId) — sẵn sàng chốt điểm!');
+            }
+          }
+        } catch (_) {}
+      });
+    } catch (e) {
+      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
   Future<void> _refreshZoneSummary() async {
-    if (_selectedZoneId == null || !mounted) return;
+    if (!mounted) return;
     setState(() => _isLoadingMap = true);
     try {
-      final summary = await ApiService.fetchZoneMapSummary(_selectedZoneId!);
+      ZoneMapSummary? summary;
+      if (_selectedZoneId != null) {
+        summary = await ApiService.fetchZoneMapSummary(_selectedZoneId!);
+      }
+      await _loadUnpinnedAndControl();
       if (mounted) {
         setState(() {
-          _mapSummary = summary;
+          if (summary != null) _mapSummary = summary;
           _isLoadingMap = false;
         });
       }
@@ -259,10 +338,19 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   }
 
   Future<void> _confirmPinLocation() async {
+    if (_isSubmitting) return;
     if (!_isPinManuallyRefined &&
         (_lockedAccuracyM == null || _lockedAccuracyM! > _maxAllowedAccuracyM)) {
       _showSnack(
         'Sai số GPS đang > 10m hoặc chưa khóa GPS. Bấm Định vị GPS hoặc kéo bản đồ đặt ghim thủ công.',
+        isError: true,
+      );
+      return;
+    }
+
+    if (_deployMode == 'PORTABLE' && _selectedMedianId == null) {
+      _showSnack(
+        'Chưa có bản ghi Trung vị mới chưa chốt — hãy bấm "Đo 1 lô" để đo 10 mẫu trước khi chốt điểm.',
         isError: true,
       );
       return;
@@ -283,6 +371,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         final label = _labelController.text.trim();
         final res = await ApiService.pinMeasurementPoint(
           deviceId: widget.deviceId,
+          telemetryRecordId: _selectedMedianId,
           zoneId: _selectedZoneId,
           latitude: _pinCenter.latitude,
           longitude: _pinCenter.longitude,
@@ -290,7 +379,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           pointLabel: label.isEmpty ? null : label,
         );
         _labelController.clear();
-        _showSnack('Đã chốt điểm #${res['id']} (trung vị ${res['sample_count']} mẫu)');
+        _showSnack('Đã chốt 1-1 cho TV #${res['id']} (${res['sample_count']} mẫu)');
       }
       await _refreshZoneSummary();
     } catch (e) {
@@ -596,6 +685,28 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                   ),
                 ),
               ],
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.dangerInk,
+                    side: const BorderSide(color: AppColors.dangerBorder),
+                  ),
+                  icon: const Icon(Icons.location_off_outlined, size: 18),
+                  label: const Text('Gỡ điểm này khỏi bản đồ (trả về chưa chốt)'),
+                  onPressed: () async {
+                    Navigator.of(ctx).pop();
+                    try {
+                      await ApiService.removeSingleMapPoint(p.recordId);
+                      _showSnack('Đã gỡ điểm #${p.recordId} — bạn có thể chốt lại vị trí mới.');
+                      await _refreshZoneSummary();
+                    } catch (e) {
+                      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+                    }
+                  },
+                ),
+              ),
             ],
           ),
         ),
@@ -933,6 +1044,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                 ],
               ),
               const SizedBox(height: 8),
+              if (_deployMode == 'PORTABLE') ...[
+                _buildUnpinnedPickerRow(),
+                const SizedBox(height: 8),
+              ],
               Row(
                 children: [
                   Expanded(
@@ -957,7 +1072,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                       style: ElevatedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
                       ),
-                      onPressed: _isSubmitting ? null : _confirmPinLocation,
+                      onPressed: (_isSubmitting ||
+                              (_deployMode == 'PORTABLE' && _selectedMedianId == null))
+                          ? null
+                          : _confirmPinLocation,
                       icon: const Icon(Icons.push_pin_rounded, size: 17),
                       label: Text(
                         _deployMode == 'FIXED' ? 'Lưu vị trí cố định' : 'Xác nhận chốt điểm',
@@ -971,6 +1089,108 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
             ],
           ),
         ),
+      ],
+    );
+  }
+
+  String _formatAgeShort(DateTime createdAt) {
+    final diff = DateTime.now().difference(createdAt);
+    if (diff.inSeconds < 60) return 'vừa đo';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}p trước';
+    if (diff.inHours < 24) return '${diff.inHours}g trước';
+    return '${diff.inDays}ng trước';
+  }
+
+  Widget _buildUnpinnedPickerRow() {
+    final isMeasuring = _esp32Control?.isMeasuring == true;
+    final collected = _esp32Control?.collectedInBatch ?? 0;
+    final target = _esp32Control?.targetSampleCount ?? _esp32Control?.batchSize ?? 10;
+
+    SoilData? selected;
+    for (final r in _unpinnedMedians) {
+      if (r.id == _selectedMedianId) {
+        selected = r;
+        break;
+      }
+    }
+    final isStale = selected != null &&
+        DateTime.now().difference(selected.createdAt).inMinutes >= 15;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: DropdownButtonFormField<int>(
+                key: ValueKey<String>(
+                  '${_selectedMedianId ?? "none"}_${_unpinnedMedians.length}',
+                ),
+                initialValue: _selectedMedianId,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  hintText: 'Chưa có lô mới — bấm Đo 1 lô',
+                  hintStyle: const TextStyle(fontSize: 12, color: AppColors.inkSecondary),
+                  filled: true,
+                  fillColor: AppColors.subtle,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: AppColors.border),
+                  ),
+                ),
+                items: _unpinnedMedians.map((r) {
+                  final env = (r.environmentLabel != null && r.environmentLabel!.isNotEmpty)
+                      ? '${r.environmentLabel} • '
+                      : '';
+                  final label =
+                      'TV #${r.id} • ${env}pH ${r.ph.toStringAsFixed(1)} (${_formatAgeShort(r.createdAt)})';
+                  return DropdownMenuItem<int>(
+                    value: r.id,
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: AppColors.inkPrimary),
+                    ),
+                  );
+                }).toList(),
+                onChanged: (val) => setState(() => _selectedMedianId = val),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              ),
+              onPressed: (_isSubmitting || isMeasuring) ? null : _triggerQuickBatchMeasure,
+              icon: isMeasuring
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.bolt_rounded, size: 16),
+              label: Text(
+                isMeasuring ? '$collected/$target' : 'Đo 1 lô',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+        if (isStale)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              'Lưu ý: TV #${selected.id} đo ${_formatAgeShort(selected.createdAt)} (cũ hơn 15 phút) — kiểm tra trước khi chốt.',
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                color: AppColors.warningInk,
+              ),
+            ),
+          ),
       ],
     );
   }
