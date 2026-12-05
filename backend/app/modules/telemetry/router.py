@@ -1,8 +1,7 @@
 import csv
 import io
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import List, Optional
-import numpy as np
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import desc
@@ -189,11 +188,31 @@ def ingest_telemetry(
     )
 
 
+@router.get(
+    "/unpinned-medians",
+    response_model=List[TelemetryResponse],
+    summary="Danh sách các bản ghi Trung vị chưa chốt tọa độ (không lỗi phần cứng) sẵn sàng gắn ghim",
+)
+def list_unpinned_median_records(
+    device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
+    limit: int = Query(20, ge=1, le=100, description="Số bản ghi tối đa"),
+    db: Session = Depends(get_db),
+):
+    query = db.query(TelemetryRecord).filter(
+        TelemetryRecord.is_pinned_point.is_(False),
+        TelemetryRecord.latitude.is_(None),
+        TelemetryRecord.data_quality != "HARDWARE_ERROR",
+    )
+    if device_id:
+        query = query.filter(TelemetryRecord.device_id == device_id)
+    return query.order_by(desc(TelemetryRecord.id)).limit(limit).all()
+
+
 @router.post(
     "/pin-point",
     response_model=TelemetryResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Chốt 1 điểm đo thực địa (PORTABLE): tính trung vị các mẫu VALID gần nhất và gắn cứng tọa độ",
+    summary="Chốt 1 điểm đo thực địa (PORTABLE): gắn tọa độ trực tiếp 1-1 vào bản ghi Trung vị chưa chốt",
 )
 def pin_measurement_point(
     payload: PinPointRequest,
@@ -201,7 +220,6 @@ def pin_measurement_point(
     db: Session = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(seconds=payload.window_seconds)
 
     device = db.query(Device).filter(Device.device_id == payload.device_id).first()
     if not device:
@@ -210,79 +228,98 @@ def pin_measurement_point(
             detail=f"Thiết bị '{payload.device_id}' chưa gửi dữ liệu đo nào.",
         )
 
-    # Lấy tối đa 10 bản ghi VALID gần nhất trong cửa sổ thời gian (không lấy lại điểm đã pin)
-    recent_candidates = (
+    if payload.telemetry_record_id is not None:
+        target = (
+            db.query(TelemetryRecord)
+            .filter(TelemetryRecord.id == payload.telemetry_record_id)
+            .first()
+        )
+        if not target:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Không tìm thấy bản ghi trung vị #{payload.telemetry_record_id}.",
+            )
+        if target.device_id != payload.device_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Bản ghi #{target.id} không thuộc thiết bị '{payload.device_id}'.",
+            )
+        if target.data_quality == "HARDWARE_ERROR":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Không thể chốt điểm cho bản ghi lỗi phần cứng cảm biến (HARDWARE_ERROR).",
+            )
+        if target.is_pinned_point or (target.latitude is not None and target.longitude is not None):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Bản ghi trung vị #{target.id} đã được chốt điểm trước đó — hãy đo lô 10 mẫu mới hoặc gỡ điểm cũ trước.",
+            )
+    else:
+        target = (
+            db.query(TelemetryRecord)
+            .filter(
+                TelemetryRecord.device_id == payload.device_id,
+                TelemetryRecord.is_pinned_point.is_(False),
+                TelemetryRecord.latitude.is_(None),
+                TelemetryRecord.data_quality != "HARDWARE_ERROR",
+            )
+            .order_by(desc(TelemetryRecord.id))
+            .first()
+        )
+        if not target:
+            has_any_pinned = (
+                db.query(TelemetryRecord.id)
+                .filter(
+                    TelemetryRecord.device_id == payload.device_id,
+                    TelemetryRecord.is_pinned_point.is_(True),
+                )
+                .first()
+                is not None
+            )
+            msg = (
+                f"Các lô đo gần nhất của '{payload.device_id}' đều đã được chốt điểm — hãy bấm 'Đo 1 lô (10 mẫu)' để lấy dữ liệu mới cho điểm tiếp theo."
+                if has_any_pinned
+                else f"Thiết bị '{payload.device_id}' chưa có bản ghi trung vị hợp lệ nào để chốt điểm."
+            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
+
+    label = (payload.point_label or "").strip() or f"Điểm #{target.id}"
+    target_zone_id = payload.zone_id if payload.zone_id is not None else (target.zone_id if target.zone_id is not None else device.zone_id)
+
+    # Cập nhật nguyên tử (atomic) bảo đảm mỗi bản ghi trung vị chỉ được chốt đúng 1 lần duy nhất
+    updated_rows = (
         db.query(TelemetryRecord)
         .filter(
-            TelemetryRecord.device_id == payload.device_id,
-            TelemetryRecord.data_quality == "VALID",
+            TelemetryRecord.id == target.id,
             TelemetryRecord.is_pinned_point.is_(False),
+            TelemetryRecord.latitude.is_(None),
         )
-        .order_by(desc(TelemetryRecord.created_at))
-        .limit(10)
-        .all()
+        .update(
+            {
+                TelemetryRecord.zone_id: target_zone_id,
+                TelemetryRecord.latitude: round(payload.latitude, 7),
+                TelemetryRecord.longitude: round(payload.longitude, 7),
+                TelemetryRecord.gps_accuracy_m: payload.gps_accuracy_m,
+                TelemetryRecord.location_accuracy_m: payload.gps_accuracy_m,
+                TelemetryRecord.is_pinned_point: True,
+                TelemetryRecord.point_label: label[:60],
+                TelemetryRecord.location_label: label[:100],
+                TelemetryRecord.location_source: "pin_point",
+                TelemetryRecord.located_at: now,
+            },
+            synchronize_session=False,
+        )
     )
-
-    recent_valid: List[TelemetryRecord] = []
-    for r in recent_candidates:
-        ts = r.created_at
-        if ts is not None:
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            if ts >= cutoff:
-                recent_valid.append(r)
-
-    if not recent_valid:
+    if updated_rows == 0:
+        db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Thiết bị '{payload.device_id}' chưa gửi mẫu VALID nào trong {payload.window_seconds} giây gần nhất để chốt điểm.",
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Bản ghi trung vị #{target.id} vừa được chốt điểm ở một yêu cầu khác.",
         )
 
-    med_raw = {
-        "moisture": round(float(np.median([r.moisture for r in recent_valid])), 2),
-        "temperature": round(float(np.median([r.temperature for r in recent_valid])), 2),
-        "ec": round(float(np.median([r.ec for r in recent_valid])), 2),
-        "ph": round(float(np.median([r.ph for r in recent_valid])), 2),
-        "nitrogen": round(float(np.median([r.nitrogen or 0.0 for r in recent_valid])), 2),
-        "phosphorus": round(float(np.median([r.phosphorus or 0.0 for r in recent_valid])), 2),
-        "potassium": round(float(np.median([r.potassium or 0.0 for r in recent_valid])), 2),
-    }
-    calibrated = apply_calibration(med_raw, device.calibration_config)
-    label = payload.point_label or f"Điểm {now.strftime('%H:%M:%S')}"
-    target_zone_id = payload.zone_id if payload.zone_id is not None else device.zone_id
-
-    pinned = TelemetryRecord(
-        device_id=payload.device_id,
-        zone_id=target_zone_id,
-        moisture=med_raw["moisture"],
-        temperature=med_raw["temperature"],
-        ec=med_raw["ec"],
-        ph=med_raw["ph"],
-        nitrogen=med_raw["nitrogen"],
-        phosphorus=med_raw["phosphorus"],
-        potassium=med_raw["potassium"],
-        calibrated_data=calibrated,
-        data_quality="VALID",
-        is_clean_for_training=True,
-        latitude=round(payload.latitude, 7),
-        longitude=round(payload.longitude, 7),
-        gps_accuracy_m=payload.gps_accuracy_m,
-        location_accuracy_m=payload.gps_accuracy_m,
-        is_pinned_point=True,
-        point_label=label,
-        location_label=label,
-        location_source="pin_point",
-        located_at=now,
-        sample_count=len(recent_valid),
-        environment_label=device.current_environment_label or ENVIRONMENT_DEFAULT_LABELS.get(device.current_environment_type or "field_production", "Đất trồng thực tế"),
-        created_at=now,
-    )
-    db.add(pinned)
     db.commit()
-    db.refresh(pinned)
-
-    background_tasks.add_task(run_and_persist_ai_evaluation, pinned.id, pinned.device_id, db.get_bind())
-    return TelemetryResponse.model_validate(pinned)
+    refreshed = db.query(TelemetryRecord).filter(TelemetryRecord.id == target.id).first()
+    return TelemetryResponse.model_validate(refreshed)
 
 
 @router.get("/latest", summary="Lấy bản ghi đo đạc mới nhất")

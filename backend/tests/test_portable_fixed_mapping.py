@@ -118,3 +118,110 @@ def test_fixed_mode_auto_attaches_device_coordinates_to_telemetry(client):
     summary = client.get(f"/api/v1/farms/zones/{zone['id']}/map-summary").json()
     assert len(summary["points"]) == 1
     assert summary["points"][0]["device_id"] == "ESP32_FIXED_01"
+
+
+def test_pin_point_1_to_1_no_30s_limit_blocks_duplicates_and_hardware_error_and_unpin_restores(client):
+    from datetime import datetime, timedelta, timezone
+
+    farm = client.post("/api/v1/farms/", json={"name": "Vuon Test 1-1"}).json()
+    zone = client.post(f"/api/v1/farms/{farm['id']}/zones", json={"name": "Lo 1-1"}).json()
+    zone_id = zone["id"]
+
+    # 1. Tạo bản ghi trung vị cũ hơn 20 phút (trước đây sẽ bị lỗi 30 giây!)
+    old_ts = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
+    ing_old = client.post("/api/v1/telemetry/", json={
+        "device_id": "ESP32_PIN_1TO1",
+        "moisture": 58.0,
+        "temperature": 27.0,
+        "ec": 750.0,
+        "ph": 6.4,
+        "nitrogen": 45.0,
+        "phosphorus": 22.0,
+        "potassium": 70.0,
+        "sample_count": 10,
+        "environment_label": "Đất chậu 1",
+        "timestamp": old_ts,
+    })
+    assert ing_old.status_code == 201
+    old_rec_id = ing_old.json()["record_id"]
+
+    # 2. Tạo thêm 1 bản ghi lỗi phần cứng (HARDWARE_ERROR -> phải bị loại khỏi /unpinned-medians & bị chặn chốt)
+    ing_err = client.post("/api/v1/telemetry/", json={
+        "device_id": "ESP32_PIN_1TO1",
+        "moisture": 100.0,
+        "temperature": -40.0,
+        "ec": 20000.0,
+        "ph": 14.0,
+        "sample_count": 1,
+    })
+    assert ing_err.status_code == 201
+    err_rec_id = ing_err.json()["record_id"]
+
+    # /unpinned-medians chỉ trả về bản ghi hợp lệ (không có HARDWARE_ERROR)
+    unpinned = client.get("/api/v1/telemetry/unpinned-medians?device_id=ESP32_PIN_1TO1").json()
+    assert [u["id"] for u in unpinned] == [old_rec_id]
+
+    # Chặn chốt bản ghi HARDWARE_ERROR
+    err_pin = client.post("/api/v1/telemetry/pin-point", json={
+        "device_id": "ESP32_PIN_1TO1",
+        "telemetry_record_id": err_rec_id,
+        "zone_id": zone_id,
+        "latitude": 10.951,
+        "longitude": 106.841,
+    })
+    assert err_pin.status_code == 400
+
+    # 3. Chốt điểm 1-1 cho bản ghi đo cách đây 20 phút -> thành công và giữ nguyên chính ID đó (không nhân bản dòng!)
+    hist_before = client.get("/api/v1/telemetry/history?device_id=ESP32_PIN_1TO1").json()
+    pin1 = client.post("/api/v1/telemetry/pin-point", json={
+        "device_id": "ESP32_PIN_1TO1",
+        "telemetry_record_id": old_rec_id,
+        "zone_id": zone_id,
+        "latitude": 10.9510,
+        "longitude": 106.8410,
+        "gps_accuracy_m": 3.8,
+        "point_label": "Gốc sầu riêng 1",
+    })
+    assert pin1.status_code == 201
+    assert pin1.json()["id"] == old_rec_id
+    assert pin1.json()["is_pinned_point"] is True
+    hist_after = client.get("/api/v1/telemetry/history?device_id=ESP32_PIN_1TO1").json()
+    assert len(hist_after) == len(hist_before)  # Không tạo thêm dòng nhân bản!
+
+    # 4. Bấm đúp chốt lại chính bản ghi đó -> 409 Conflict; gọi không kèm ID -> 400 (hết bản ghi chưa chốt)
+    pin_dup = client.post("/api/v1/telemetry/pin-point", json={
+        "device_id": "ESP32_PIN_1TO1",
+        "telemetry_record_id": old_rec_id,
+        "zone_id": zone_id,
+        "latitude": 10.9520,
+        "longitude": 106.8420,
+    })
+    assert pin_dup.status_code == 409
+
+    pin_empty = client.post("/api/v1/telemetry/pin-point", json={
+        "device_id": "ESP32_PIN_1TO1",
+        "zone_id": zone_id,
+        "latitude": 10.9520,
+        "longitude": 106.8420,
+    })
+    assert pin_empty.status_code == 400
+
+    # 5. Gỡ điểm khỏi bản đồ -> bản ghi quay lại danh sách /unpinned-medians để chốt lại đúng vị trí
+    unpin = client.delete(f"/api/v1/map/points/{old_rec_id}")
+    assert unpin.status_code == 200
+    assert unpin.json()["cleared_count"] == 1
+
+    unpinned_again = client.get("/api/v1/telemetry/unpinned-medians?device_id=ESP32_PIN_1TO1").json()
+    assert [u["id"] for u in unpinned_again] == [old_rec_id]
+
+    re_pin = client.post("/api/v1/telemetry/pin-point", json={
+        "device_id": "ESP32_PIN_1TO1",
+        "telemetry_record_id": old_rec_id,
+        "zone_id": zone_id,
+        "latitude": 10.9530,
+        "longitude": 106.8430,
+        "point_label": "Gốc sầu riêng 1 (đã sửa)",
+    })
+    assert re_pin.status_code == 201
+    assert re_pin.json()["id"] == old_rec_id
+    assert re_pin.json()["latitude"] == 10.9530
