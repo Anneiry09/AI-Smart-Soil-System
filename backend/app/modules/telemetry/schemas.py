@@ -56,12 +56,16 @@ class TelemetryResponse(BaseModel):
 
 class PinPointRequest(BaseModel):
     device_id: str = Field(..., min_length=1, max_length=50)
+    telemetry_record_id: Optional[int] = Field(
+        None,
+        description="ID bản ghi Trung vị cụ thể muốn gắn tọa độ (bỏ trống sẽ lấy bản mới nhất chưa chốt)",
+    )
     zone_id: Optional[int] = None
     latitude: float = Field(..., ge=-90.0, le=90.0)
     longitude: float = Field(..., ge=-180.0, le=180.0)
     gps_accuracy_m: Optional[float] = Field(None, ge=0.0)
     point_label: Optional[str] = Field(None, max_length=60)
-    window_seconds: int = Field(default=30, ge=5, le=120)
+    window_seconds: Optional[int] = Field(default=None, ge=5, le=86400)
 
 
 class IngestionSuccessResponse(BaseModel):

@@ -9,6 +9,8 @@
   let mapInitializedBounds = false;
   let pendingBounds = null;
   let cachedZones = [];
+  let cachedUnpinnedMedians = [];
+  let isPinSubmitting = false;
 
   function setStatusMessage(htmlContent, level) {
     const statusEl = document.getElementById('geo-checkin-status');
@@ -170,6 +172,90 @@
     });
   }
 
+  function updatePinButtonAndHint() {
+    const mode = document.getElementById('geo-deploy-mode')?.value || 'PORTABLE';
+    const pickerWrap = document.getElementById('geo-record-picker-wrap');
+    const sel = document.getElementById('geo-record-select');
+    const hint = document.getElementById('geo-record-age-hint');
+    const btn = document.getElementById('btn-confirm-pin');
+
+    if (pickerWrap) {
+      pickerWrap.style.display = mode === 'FIXED' ? 'none' : '';
+    }
+
+    if (mode === 'FIXED') {
+      if (btn) btn.disabled = isPinSubmitting;
+      return;
+    }
+
+    const selectedId = sel && sel.value ? parseInt(sel.value, 10) : null;
+    const rec = cachedUnpinnedMedians.find((r) => r.id === selectedId) || null;
+
+    if (!rec) {
+      if (hint) {
+        hint.className = 'geo-age-hint geo-age-empty';
+        hint.textContent =
+          'Chưa có lô Trung vị nào chưa chốt — hãy bấm "Đo 1 lô (10 mẫu)" ở thanh điều khiển phía trên để đo điểm mới.';
+      }
+      if (btn) btn.disabled = true;
+      return;
+    }
+
+    if (btn) btn.disabled = isPinSubmitting;
+
+    const recDate = SD.parseDateUTC(rec.created_at);
+    const ageSec = recDate ? Math.max(0, (Date.now() - recDate.getTime()) / 1000) : 0;
+    const relTxt = SD.getRelativeTimeString(ageSec);
+    if (hint) {
+      if (ageSec > 900) {
+        hint.className = 'geo-age-hint geo-age-warn';
+        hint.textContent = `Lưu ý: TV #${rec.id} được đo ${relTxt} (cũ hơn 15 phút) — kiểm tra lại để tránh gắn nhầm vị trí.`;
+      } else {
+        hint.className = 'geo-age-hint';
+        hint.textContent = `Sẵn sàng chốt 1-1 cho TV #${rec.id} (${rec.sample_count || 1} mẫu • đo ${relTxt}).`;
+      }
+    }
+  }
+
+  function onUnpinnedRecordChange() {
+    updatePinButtonAndHint();
+  }
+
+  async function loadUnpinnedMedians() {
+    const sel = document.getElementById('geo-record-select');
+    if (!sel) return;
+    const prevVal = sel.value;
+    try {
+      const res = await fetch('/api/v1/telemetry/unpinned-medians?device_id=ESP32_SOIL_01&limit=20');
+      if (!res.ok) return;
+      const list = await res.json();
+      cachedUnpinnedMedians = Array.isArray(list) ? list : [];
+
+      if (cachedUnpinnedMedians.length === 0) {
+        sel.innerHTML = '<option value="">(Không có bản ghi Trung vị chưa chốt)</option>';
+      } else {
+        sel.innerHTML = cachedUnpinnedMedians
+          .map((r) => {
+            const d = SD.parseDateUTC(r.created_at);
+            const ageSec = d ? Math.max(0, (Date.now() - d.getTime()) / 1000) : 0;
+            const env = r.environment_label ? `${r.environment_label} • ` : '';
+            const qual = r.data_quality ? `[${r.data_quality}]` : '';
+            const text = `TV #${r.id} • ${env}pH ${Number(r.ph).toFixed(1)} • Ẩm ${Number(
+              r.moisture
+            ).toFixed(0)}% ${qual} (${SD.getRelativeTimeString(ageSec)})`;
+            return `<option value="${r.id}">${SD.escapeHtml(text)}</option>`;
+          })
+          .join('');
+        if (prevVal && cachedUnpinnedMedians.some((r) => String(r.id) === String(prevVal))) {
+          sel.value = prevVal;
+        }
+      }
+      updatePinButtonAndHint();
+    } catch (err) {
+      console.warn('Cảnh báo tải bản ghi trung vị chưa chốt:', err);
+    }
+  }
+
   function onDeployModeChange() {
     const mode = document.getElementById('geo-deploy-mode')?.value || 'PORTABLE';
     const btn = document.getElementById('btn-confirm-pin');
@@ -180,6 +266,7 @@
     } else {
       btn.innerHTML = '<i class="fa-solid fa-map-pin" aria-hidden="true"></i> Chốt điểm tại ghim';
     }
+    updatePinButtonAndHint();
   }
 
   function onZoneSelectionChange() {
@@ -303,6 +390,7 @@
   }
 
   async function confirmPinAction() {
+    if (isPinSubmitting) return;
     const mode = document.getElementById('geo-deploy-mode')?.value || 'PORTABLE';
     const zoneIdRaw = document.getElementById('geo-zone-select')?.value;
     const zoneId = zoneIdRaw ? parseInt(zoneIdRaw, 10) : null;
@@ -310,6 +398,9 @@
     const lon = parseFloat(document.getElementById('geo-lon-input')?.value);
     const labelInput = document.getElementById('geo-label-input');
     const label = labelInput && labelInput.value.trim() ? labelInput.value.trim() : null;
+    const recSel = document.getElementById('geo-record-select');
+    const selectedRecordId = recSel && recSel.value ? parseInt(recSel.value, 10) : null;
+    const btn = document.getElementById('btn-confirm-pin');
 
     if (Number.isNaN(lat) || Number.isNaN(lon)) {
       setStatusMessage(
@@ -319,6 +410,16 @@
       return;
     }
 
+    if (mode === 'PORTABLE' && !selectedRecordId) {
+      setStatusMessage(
+        'Chưa có bản ghi Trung vị chưa chốt nào. Hãy bấm "Đo 1 lô (10 mẫu)" trước khi chốt điểm.',
+        'warn'
+      );
+      return;
+    }
+
+    isPinSubmitting = true;
+    if (btn) btn.disabled = true;
     setStatusMessage('Đang gửi yêu cầu lưu tọa độ...', '');
     try {
       if (mode === 'FIXED') {
@@ -346,6 +447,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             device_id: 'ESP32_SOIL_01',
+            telemetry_record_id: selectedRecordId,
             zone_id: zoneId,
             latitude: lat,
             longitude: lon,
@@ -356,20 +458,23 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
         setStatusMessage(
-          `Đã chốt điểm #${data.id} (trung vị ${data.sample_count} mẫu VALID) tại (${lat.toFixed(
+          `Đã chốt 1-1 cho TV #${data.id} (${data.sample_count} mẫu) tại (${lat.toFixed(
             6
           )}, ${lon.toFixed(6)}).`,
           'ok'
         );
         if (labelInput) labelInput.value = '';
       }
-      const tasks = [refreshSoilMap()];
+      const tasks = [refreshSoilMap(), loadUnpinnedMedians()];
       if (SD.telemetry) {
         tasks.push(SD.telemetry.fetchLatest(), SD.telemetry.fetchHistoryAndRender());
       }
       await Promise.all(tasks);
     } catch (err) {
       setStatusMessage(SD.escapeHtml(err.message), 'err');
+    } finally {
+      isPinSubmitting = false;
+      updatePinButtonAndHint();
     }
   }
 
@@ -417,7 +522,7 @@
       );
       mapInitializedBounds = false;
       pendingBounds = null;
-      const tasks = [refreshSoilMap()];
+      const tasks = [refreshSoilMap(), loadUnpinnedMedians()];
       if (SD.telemetry) {
         tasks.push(SD.telemetry.fetchLatest(), SD.telemetry.fetchHistoryAndRender());
       }
@@ -447,7 +552,7 @@
       );
       mapInitializedBounds = false;
       pendingBounds = null;
-      const tasks = [refreshSoilMap()];
+      const tasks = [refreshSoilMap(), loadUnpinnedMedians()];
       if (SD.telemetry) {
         tasks.push(SD.telemetry.fetchLatest(), SD.telemetry.fetchHistoryAndRender());
       }
@@ -645,6 +750,7 @@
       } else if (bounds.length === 0) {
         pendingBounds = null;
       }
+      await loadUnpinnedMedians();
     } catch (err) {
       console.warn('Cảnh báo tải bản đồ:', err);
     }
@@ -653,6 +759,7 @@
   SD.onTabChange((tab) => {
     if (tab !== 'map') return;
     initSoilMap();
+    loadUnpinnedMedians();
     requestAnimationFrame(() => {
       setTimeout(() => {
         if (soilMap) {
@@ -667,6 +774,8 @@
     initSoilMap,
     refreshSoilMap,
     loadZonesDropdown,
+    loadUnpinnedMedians,
+    onUnpinnedRecordChange,
     confirmPinAction,
     panToBrowserHint,
     rebuildZoneBoundaryAction,
@@ -685,6 +794,7 @@
   window.refreshSoilMap = refreshSoilMap;
   window.onZoneSelectionChange = onZoneSelectionChange;
   window.onDeployModeChange = onDeployModeChange;
+  window.onUnpinnedRecordChange = onUnpinnedRecordChange;
   window.syncDraggablePinFromInputs = syncDraggablePinFromInputs;
   window.confirmPinAction = confirmPinAction;
   window.panToBrowserHint = panToBrowserHint;

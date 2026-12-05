@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_soil_app/main.dart';
 import 'package:smart_soil_app/models/ai_recommendation.dart';
@@ -5,6 +6,12 @@ import 'package:smart_soil_app/models/device_control.dart';
 import 'package:smart_soil_app/models/measurement_session.dart';
 import 'package:smart_soil_app/models/soil_data.dart';
 import 'package:smart_soil_app/models/zone_map_summary.dart';
+import 'package:smart_soil_app/screens/app_shell_screen.dart';
+import 'package:smart_soil_app/screens/control_tab.dart';
+import 'package:smart_soil_app/screens/history_tab.dart';
+import 'package:smart_soil_app/screens/overview_tab.dart';
+import 'package:smart_soil_app/screens/soil_map_screen.dart';
+import 'package:smart_soil_app/theme/app_theme.dart';
 
 void main() {
   testWidgets('App smoke test', (WidgetTester tester) async {
@@ -206,5 +213,382 @@ void main() {
     expect(median.rawEndId, 110);
     expect(median.sampleCount, 10);
     expect(median.environmentLabel, 'Đất chậu 1');
+  });
+
+  test('AiRecommendation.fromJson parses backend crop_recommendations and soil_profile', () {
+    final backendJson = {
+      'device_id': 'ESP32_SOIL_01',
+      'ai_evaluation': {
+        'is_hardware_error': false,
+        'overall_title': 'Đất cân bằng tốt',
+        'overall_summary': 'Các chỉ số nằm trong ngưỡng an toàn.',
+        'primary_risk': 'Rủi ro thấp',
+        'risk_level': 'LOW',
+        'soil_health': {'code': 'TOT', 'health_score': 86.0},
+        'soil_profile': {
+          'profile_code': 'DAT_TRUNG_TINH_TOT',
+          'profile_name': 'Đất trung tính giàu ẩm',
+          'common_match': 'pH và độ ẩm cân đối',
+          'tags': ['pH 6.5', 'EC 820'],
+          'measurement_warnings': [],
+        },
+        'crop_recommendations': [
+          {'crop_vi': 'Lúa', 'crop_en': 'rice', 'confidence_percent': 88.5},
+        ],
+        'pillars': [
+          {
+            'title': 'Hóa tính',
+            'value_text': 'pH 6.5',
+            'status': 'TOT',
+            'status_vi': 'Tốt',
+            'short_note': 'Ổn định',
+          },
+        ],
+        'action_plan': [
+          {
+            'step': 1,
+            'priority': 'CHAM_SOC',
+            'priority_vi': 'Chăm sóc',
+            'title': 'Giữ ẩm',
+            'detail': 'Tưới nhẹ sáng sớm',
+          },
+        ],
+      },
+    };
+    final rec = AiRecommendation.fromJson(backendJson);
+    expect(rec.overallSummary, 'Các chỉ số nằm trong ngưỡng an toàn.');
+    expect(rec.soilProfile?.profileName, 'Đất trung tính giàu ẩm');
+    expect(rec.topCrops.first.cropNameVi, 'Lúa');
+    expect(rec.topCrops.first.confidencePercent, closeTo(88.5, 0.01));
+    expect(rec.pillars.first.shortNote, 'Ổn định');
+    expect(rec.actionPlan.first.priority, 'CHAM_SOC');
+  });
+
+  test('ZoneMapPoint.fromJson parses backend id, located_at, and soil_profile_code', () {
+    final pt = ZoneMapPoint.fromJson({
+      'id': 77,
+      'device_id': 'ESP32_SOIL_01',
+      'is_pinned_point': true,
+      'point_label': 'Góc Đông',
+      'latitude': 10.821,
+      'longitude': 106.621,
+      'located_at': '2026-12-04T09:00:00Z',
+      'sample_count': 10,
+      'moisture': 60.0,
+      'temperature': 27.0,
+      'ec': 780.0,
+      'ph': 6.4,
+      'nitrogen': 40.0,
+      'phosphorus': 22.0,
+      'potassium': 75.0,
+      'ai_evaluation': {
+        'health_score': 81.0,
+        'soil_profile_code': 'DAT_TRUNG_TINH_TOT',
+        'risk_level': 'LOW',
+      },
+    });
+    expect(pt.recordId, 77);
+    expect(pt.mode, 'PORTABLE');
+    expect(pt.measuredAt, isNotNull);
+    expect(pt.soilProfile, 'DAT_TRUNG_TINH_TOT');
+  });
+
+  testWidgets('AppShellScreen renders 4 bottom navigation tabs and switches cleanly', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: const AppShellScreen(enableAutoFetch: false),
+      ),
+    );
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.text('Tổng quan'), findsOneWidget);
+    expect(find.text('Đo & ESP32'), findsOneWidget);
+    expect(find.text('Bản đồ'), findsOneWidget);
+    expect(find.text('Lịch sử'), findsOneWidget);
+
+    await tester.tap(find.text('Lịch sử'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đối chiếu dữ liệu đo'), findsOneWidget);
+  });
+
+  testWidgets(
+      'OverviewTab renders cleanly on 360x640, toggles checklist, and hides AI advice on RS485 fault',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final sampleSoil = SoilData(
+      id: 12,
+      deviceId: 'ESP32_SOIL_01',
+      moisture: 58.4,
+      temperature: 27.6,
+      ec: 840,
+      ph: 6.4,
+      nitrogen: 48,
+      phosphorus: 29,
+      potassium: 92,
+      createdAt: DateTime.now(),
+    );
+    final sampleAi = AiRecommendation.fromJson({
+      'device_id': 'ESP32_SOIL_01',
+      'ai_evaluation': {
+        'is_hardware_error': false,
+        'overall_title': 'Đất cân bằng tốt',
+        'overall_summary': 'Độ ẩm và pH thuận lợi.',
+        'risk_level': 'LOW',
+        'soil_health': {'code': 'TOT', 'health_score': 82},
+        'crop_recommendations': [
+          {'crop_vi': 'Lúa', 'confidence_percent': 88.5},
+        ],
+        'pillars': [
+          {'title': 'Hóa tính', 'value_text': 'pH 6.4', 'status': 'TOT', 'status_vi': 'Tốt'},
+        ],
+        'action_plan': [
+          {
+            'step': 1,
+            'priority': 'CHAM_SOC',
+            'priority_vi': 'Chăm sóc',
+            'title': 'Tưới nhẹ',
+            'detail': 'Giữ ẩm sáng sớm',
+          },
+        ],
+      },
+    });
+
+    final completed = <String>{};
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => OverviewTab(
+              latestData: sampleSoil,
+              aiRecommendation: sampleAi,
+              isLoading: false,
+              errorMessage: null,
+              isAutoRefresh: true,
+              completedActionKeys: completed,
+              onToggleActionStep: (k) => setState(
+                () => completed.contains(k) ? completed.remove(k) : completed.add(k),
+              ),
+              onRefresh: () async {},
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('82'), findsOneWidget);
+    expect(find.text('Độ ẩm đất'), findsOneWidget);
+    expect(find.text('Dinh dưỡng đa lượng (NPK)'), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.text('Tưới nhẹ'), 120);
+    await tester.pumpAndSettle();
+    expect(find.text('0/1 xong'), findsOneWidget);
+    await tester.tap(find.text('Tưới nhẹ'));
+    await tester.pumpAndSettle();
+    expect(find.text('1/1 xong'), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.text('Lúa'), 120);
+    expect(find.text('Lúa'), findsOneWidget);
+
+    final faultAi = AiRecommendation.fromJson({
+      'device_id': 'ESP32_SOIL_01',
+      'ai_evaluation': {
+        'is_hardware_error': true,
+        'overall_title': 'Lỗi cảm biến RS485',
+        'fault_reasons': ['Nhiệt độ -40°C'],
+      },
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: OverviewTab(
+            latestData: sampleSoil,
+            aiRecommendation: faultAi,
+            isLoading: false,
+            errorMessage: null,
+            isAutoRefresh: true,
+            completedActionKeys: const {},
+            onToggleActionStep: (_) {},
+            onRefresh: () async {},
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Nhiệt độ -40°C'), findsOneWidget);
+    expect(find.text('Cây trồng phù hợp nhất'), findsNothing);
+  });
+
+  testWidgets('ControlTab shows ESP32 controls prominently and keeps session controls collapsible',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final activeSess = MeasurementSession(
+      id: 9,
+      deviceId: 'ESP32_SOIL_01',
+      sessionName: 'Đo vườn sầu riêng',
+      environmentType: 'field_production',
+      isActive: true,
+      startedAt: DateTime.now(),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: ControlTab(
+            controlState: null,
+            isControlBusy: false,
+            activeSession: activeSess,
+            isSessionBusy: false,
+            onDeviceCommand: (_, _, _, _) async {},
+            onStartSession: (_, _) async => true,
+            onStopSession: (_) async {},
+            onRefresh: () async {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Đo 1 lô (10 mẫu)'), findsOneWidget);
+    expect(find.text('Đo liên tục'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Quản lý phiên đo thực tế'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.textContaining('Đo vườn sầu riêng'), findsOneWidget);
+    expect(find.text('Kết thúc'), findsOneWidget);
+    expect(find.text('Quản lý phiên đo thực tế'), findsOneWidget);
+  });
+
+  testWidgets('SoilMapScreen embedded layout shows one-tap dock and opens options BottomSheet',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: const Scaffold(
+          body: SoilMapScreen(
+            embeddedInTab: true,
+            autoLoadOnInit: false,
+            enableTileLayer: false,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Định vị GPS'), findsOneWidget);
+    expect(find.text('Xác nhận chốt điểm'), findsOneWidget);
+    expect(find.text('Tùy chọn'), findsOneWidget);
+
+    await tester.tap(find.text('Tùy chọn'));
+    await tester.pumpAndSettle();
+    expect(find.text('Di động'), findsWidgets);
+    expect(find.text('Cố định'), findsOneWidget);
+    expect(find.text('Dựng ranh giới vùng'), findsOneWidget);
+  });
+
+  testWidgets('HistoryTab switches between median and raw logs cleanly on 360x640', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final medianList = [
+      SoilData(
+        id: 12,
+        deviceId: 'ESP32_SOIL_01',
+        moisture: 58.0,
+        temperature: 27.0,
+        ec: 800,
+        ph: 6.5,
+        nitrogen: 40,
+        phosphorus: 24,
+        potassium: 60,
+        sampleCount: 10,
+        rawStartId: 101,
+        rawEndId: 110,
+        environmentLabel: 'Đất chậu sầu riêng thử nghiệm lô A phía Đông Nam',
+        createdAt: DateTime(2026, 12, 4, 14, 20),
+      ),
+    ];
+    final rawList = [
+      RawSoilData(
+        id: 105,
+        deviceId: 'ESP32_SOIL_01',
+        controlEpoch: 2,
+        moisture: 58.2,
+        temperature: 27.1,
+        ec: 810,
+        ph: 6.5,
+        nitrogen: 42,
+        phosphorus: 25,
+        potassium: 61,
+        dataQuality: 'VALID',
+        environmentLabel: 'Đất chậu 1',
+        medianRecordId: 12,
+        createdAt: DateTime(2026, 12, 4, 14, 19),
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: HistoryTab(
+            medianHistory: medianList,
+            rawHistory: rawList,
+            onRefresh: () async {},
+            onDeleteSingleRaw: (_) async {},
+            onDeleteBulkRaw: (_) async {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('TV #12'), findsOneWidget);
+    expect(find.textContaining('101'), findsOneWidget);
+
+    await tester.tap(find.text('Dữ liệu đo thô'));
+    await tester.pumpAndSettle();
+    expect(find.text('Thô #105'), findsOneWidget);
+    expect(find.text('Xóa đang gom'), findsOneWidget);
+    expect(find.text('Xóa hết thô'), findsOneWidget);
+  });
+
+  test('ZoneMapPoint.fromJson normalizes naive UTC ISO timestamps from SQLite', () {
+    final naiveUtc = ZoneMapPoint.fromJson({
+      'id': 88,
+      'latitude': 10.82,
+      'longitude': 106.62,
+      'located_at': '2026-12-04T09:00:00',
+    });
+    final explicitUtc = ZoneMapPoint.fromJson({
+      'id': 89,
+      'latitude': 10.82,
+      'longitude': 106.62,
+      'located_at': '2026-12-04T09:00:00Z',
+    });
+    expect(naiveUtc.measuredAt, explicitUtc.measuredAt);
   });
 }

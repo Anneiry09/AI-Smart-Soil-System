@@ -195,8 +195,25 @@ class ApiService {
     );
   }
 
+  static Future<List<SoilData>> fetchUnpinnedMedians({
+    String deviceId = 'ESP32_SOIL_01',
+    int limit = 20,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.get(
+        Uri.parse('$root/telemetry/unpinned-medians?device_id=$deviceId&limit=$limit'),
+      ),
+    );
+    if (res.statusCode == 200) {
+      final list = _decodeBody(res) as List<dynamic>;
+      return list.map((item) => SoilData.fromJson(Map<String, dynamic>.from(item))).toList();
+    }
+    throw Exception(_extractError(res, 'Không thể tải danh sách lô chưa chốt'));
+  }
+
   static Future<Map<String, dynamic>> pinMeasurementPoint({
     required String deviceId,
+    int? telemetryRecordId,
     int? zoneId,
     required double latitude,
     required double longitude,
@@ -209,6 +226,7 @@ class ApiService {
         headers: {'Content-Type': 'application/json'},
         body: json.encode({
           'device_id': deviceId,
+          'telemetry_record_id': telemetryRecordId,
           'zone_id': zoneId,
           'latitude': latitude,
           'longitude': longitude,
@@ -221,6 +239,17 @@ class ApiService {
       return Map<String, dynamic>.from(_decodeBody(res));
     }
     throw Exception(_extractError(res, 'Không thể chốt điểm đo'));
+  }
+
+  static Future<int> removeSingleMapPoint(int recordId) async {
+    final res = await _requestWithFallback(
+      (root) => http.delete(Uri.parse('$root/map/points/$recordId')),
+    );
+    if (res.statusCode == 200) {
+      final map = Map<String, dynamic>.from(_decodeBody(res));
+      return (map['cleared_count'] as num?)?.toInt() ?? 0;
+    }
+    throw Exception(_extractError(res, 'Không thể gỡ điểm #$recordId khỏi bản đồ'));
   }
 
   static Future<Map<String, dynamic>> updateDeviceLocation({

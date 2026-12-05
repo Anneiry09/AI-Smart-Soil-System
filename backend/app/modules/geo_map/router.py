@@ -114,10 +114,13 @@ def remove_single_map_point(record_id: int, db: Session = Depends(get_db)):
             .all()
         )
         for row in rows:
-            if round(float(row.latitude), 6) == lat_r and round(float(row.longitude), 6) == lon_r:
+            if row.id == record_id or (round(float(row.latitude), 6) == lat_r and round(float(row.longitude), 6) == lon_r):
                 row.latitude = None
                 row.longitude = None
+                row.gps_accuracy_m = None
                 row.location_accuracy_m = None
+                row.is_pinned_point = False
+                row.point_label = None
                 row.location_label = None
                 row.location_source = None
                 row.located_at = None
@@ -156,7 +159,10 @@ def remove_map_points(
     for row in rows:
         row.latitude = None
         row.longitude = None
+        row.gps_accuracy_m = None
         row.location_accuracy_m = None
+        row.is_pinned_point = False
+        row.point_label = None
         row.location_label = None
         row.location_source = None
         row.located_at = None
