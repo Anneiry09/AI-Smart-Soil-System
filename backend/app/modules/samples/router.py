@@ -9,10 +9,9 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
-from app.core.database import active_primary_key, get_db
-from app.core.storage_manager import storage_manager
+from app.core.database import get_db
 from app.modules.samples.classifier import SAMPLE_TYPES_META, classify_sample_conditions
+from app.modules.samples.models import MeasurementSample
 from app.modules.samples.schemas import (
     MeasurementSampleCreate,
     MeasurementSampleResponse,
@@ -25,7 +24,7 @@ from app.modules.samples.spatial import (
     compute_point_severity,
     compute_polygon_area_m2,
 )
-from app.modules.telemetry.models import MeasurementSample, TelemetryRecord
+from app.modules.telemetry.models import TelemetryRecord
 
 router = APIRouter(prefix="/samples", tags=["Multi-Environment Samples & Notes"])
 
@@ -187,39 +186,7 @@ def record_measurement_sample(
     db.commit()
     db.refresh(sample)
 
-    # Ghi kép đồng thời vào MySQL + SQL Server khi bật ENABLE_DUAL_DB=true
-    dual_res = {"dual_db_enabled": False}
-    if settings.ENABLE_DUAL_DB:
-        dual_res = storage_manager.persist_dual_with_offline_fallback(
-            record_type="measurement_sample",
-            already_written_target=active_primary_key,
-            payload={
-                "record_uuid": rec_uuid,
-                "device_id": sample.device_id,
-                "farm_owner": sample.farm_owner,
-                "zone_name": sample.zone_name,
-                "point_label": sample.point_label,
-                "latitude": sample.latitude,
-                "longitude": sample.longitude,
-                "gps_accuracy_m": sample.gps_accuracy_m,
-                "sample_type": sample.sample_type,
-                "environment_detail": sample.environment_detail,
-                "moisture": sample.moisture,
-                "temperature": sample.temperature,
-                "ec": sample.ec,
-                "ph": sample.ph,
-                "nitrogen": sample.nitrogen,
-                "phosphorus": sample.phosphorus,
-                "potassium": sample.potassium,
-                "auto_condition_tags": sample.auto_condition_tags,
-                "confirmed_condition_tags": sample.confirmed_condition_tags,
-                "condition_summary": sample.condition_summary,
-                "note": sample.note,
-                "created_at": now_dt.isoformat(),
-            },
-        )
-
-    return _to_response(sample, sync_res=dual_res)
+    return _to_response(sample)
 
 
 @router.patch(
@@ -662,36 +629,6 @@ def seed_demo_zone_points(
         db.commit()
         db.refresh(sample)
         created_ids.append(sample.id)
-
-        if settings.ENABLE_DUAL_DB:
-            storage_manager.persist_dual_with_offline_fallback(
-                record_type="measurement_sample",
-                already_written_target=active_primary_key,
-                payload={
-                    "record_uuid": rec_uuid,
-                    "device_id": sample.device_id,
-                    "farm_owner": sample.farm_owner,
-                    "zone_name": sample.zone_name,
-                    "point_label": sample.point_label,
-                    "latitude": sample.latitude,
-                    "longitude": sample.longitude,
-                    "gps_accuracy_m": sample.gps_accuracy_m,
-                    "sample_type": sample.sample_type,
-                    "environment_detail": sample.environment_detail,
-                    "moisture": sample.moisture,
-                    "temperature": sample.temperature,
-                    "ec": sample.ec,
-                    "ph": sample.ph,
-                    "nitrogen": sample.nitrogen,
-                    "phosphorus": sample.phosphorus,
-                    "potassium": sample.potassium,
-                    "auto_condition_tags": sample.auto_condition_tags,
-                    "confirmed_condition_tags": sample.confirmed_condition_tags,
-                    "condition_summary": sample.condition_summary,
-                    "note": sample.note,
-                    "created_at": now_dt.isoformat(),
-                },
-            )
 
     return {
         "status": "CREATED",

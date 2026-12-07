@@ -1,6 +1,5 @@
 import csv
 import io
-import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response, status
@@ -9,10 +8,8 @@ from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.database import active_primary_key, get_db, get_storage_info
-from app.core.offline_sync import offline_buffer
+from app.core.database import get_db
 from app.core.security import verify_device_api_key
-from app.core.storage_manager import storage_manager
 from app.modules.farms.models import Device
 from app.modules.recommendations.service import run_and_persist_ai_evaluation
 from app.modules.telemetry.control_service import (
@@ -20,54 +17,25 @@ from app.modules.telemetry.control_service import (
     delete_single_raw_record,
     ingest_raw_sample,
 )
-from app.modules.telemetry.models import CalibrationSample, RawTelemetryRecord, TelemetryRecord
+from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
 from app.modules.telemetry.quality import (
     ENVIRONMENT_DEFAULT_LABELS,
     apply_calibration,
     classify_telemetry_quality,
 )
 from app.modules.telemetry.schemas import (
-    BatchSyncResponse,
-    CalibrationSampleCreate,
-    CalibrationSampleResponse,
     IngestionSuccessResponse,
     PinPointRequest,
     RawDeleteResponse,
     RawIngestionResponse,
     RawTelemetryCreate,
     RawTelemetryResponse,
-    TelemetryBatchCreate,
     TelemetryCreate,
     TelemetryResponse,
 )
 from app.modules.telemetry.session_models import MeasurementSession
 
 router = APIRouter(prefix="/telemetry", tags=["Telemetry Ingestion"])
-
-
-def _is_plausible_reading(payload: TelemetryCreate) -> bool:
-    """Lọc nhiễu ngoại lai vật lý (tránh lưu các gói tin lỗi khi cảm biến tuột khỏi đất/dung dịch)."""
-    if payload.ph <= 0.5 or payload.ph >= 13.8:
-        return False
-    if payload.temperature < -10.0 or payload.temperature > 65.0:
-        return False
-    return True
-
-
-def _get_ph_calibration_offset(db: Session, device_id: str) -> float:
-    """Tính sai số bù pH trung bình từ các mẫu hiệu chuẩn (nước khoáng / NaOH / dung môi)."""
-    samples = (
-        db.query(CalibrationSample)
-        .filter(CalibrationSample.device_id == device_id)
-        .order_by(desc(CalibrationSample.created_at))
-        .limit(20)
-        .all()
-    )
-    if not samples:
-        return 0.0
-    offsets = [s.reference_ph - s.measured_ph for s in samples]
-    avg_offset = sum(offsets) / len(offsets)
-    return round(max(-1.5, min(1.5, avg_offset)), 3)
 
 
 @router.post(
@@ -84,7 +52,6 @@ def ingest_telemetry(
 ):
     """Endpoint nhận dữ liệu JSON 7-in-1 từ ESP32, gắn cờ chất lượng, áp dụng hiệu chuẩn và ghi DB."""
     now = datetime.now(timezone.utc)
-    rec_uuid = str(uuid.uuid4())
 
     # Auto-provision device nếu chưa có (chỉ khi không bật ENFORCE_DEVICE_KEY)
     device = db.query(Device).filter(Device.device_id == payload.device_id).first()
@@ -174,7 +141,6 @@ def ingest_telemetry(
         loc_at = loc_at.replace(tzinfo=timezone.utc)
 
     new_record = TelemetryRecord(
-        record_uuid=rec_uuid,
         device_id=payload.device_id,
         session_id=active_session.id if active_session else None,
         zone_id=rec_zone_id,
@@ -209,29 +175,6 @@ def ingest_telemetry(
     db.add(new_record)
     db.commit()
     db.refresh(new_record)
-
-    # Tùy chọn ghi song song Dual-DB (MySQL + SQL Server + SQLite Offline) khi bật ENABLE_DUAL_DB=true
-    if settings.ENABLE_DUAL_DB:
-        try:
-            storage_manager.persist_dual_with_offline_fallback(
-                record_type="telemetry",
-                already_written_target=active_primary_key,
-                payload={
-                    "record_uuid": rec_uuid,
-                    "device_id": new_record.device_id,
-                    "moisture": new_record.moisture,
-                    "temperature": new_record.temperature,
-                    "ec": new_record.ec,
-                    "ph": new_record.ph,
-                    "nitrogen": new_record.nitrogen,
-                    "phosphorus": new_record.phosphorus,
-                    "potassium": new_record.potassium,
-                    "data_quality": new_record.data_quality,
-                    "created_at": new_record.created_at.isoformat() if new_record.created_at else now.isoformat(),
-                },
-            )
-        except Exception:
-            pass
 
     if new_record.data_quality == "VALID":
         background_tasks.add_task(run_and_persist_ai_evaluation, new_record.id, new_record.device_id, db.get_bind())
@@ -698,232 +641,3 @@ def delete_raw_telemetry_bulk(
     db: Session = Depends(get_db),
 ):
     return delete_raw_records_bulk(db=db, device_id=device_id, scope=scope)
-
-
-# ==============================================================================
-# CÁC API ĐỒNG BỘ OFFLINE, DUAL-DB (MYSQL + SQL SERVER) & HIỆU CHUẨN (dev-tri)
-# ==============================================================================
-
-
-@router.post(
-    "/sync-batch",
-    response_model=BatchSyncResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Đồng bộ hàng loạt dữ liệu từ bộ đệm SQLite offline lên Server chính",
-)
-def sync_telemetry_batch(batch: TelemetryBatchCreate, db: Session = Depends(get_db)):
-    """Nhận danh sách bản ghi từ SQLite cục bộ khi có mạng trở lại và ghi vào Database chính."""
-    inserted = 0
-    skipped = 0
-    offset_cache: dict[str, float] = {}
-    ensured_devices: set[str] = set()
-
-    for item in batch.records:
-        if not _is_plausible_reading(item):
-            skipped += 1
-            continue
-        if item.device_id not in ensured_devices:
-            dev = db.query(Device).filter(Device.device_id == item.device_id).first()
-            if not dev:
-                db.add(Device(device_id=item.device_id, name=item.device_id, calibration_config={}))
-                db.flush()
-            ensured_devices.add(item.device_id)
-        if item.device_id not in offset_cache:
-            offset_cache[item.device_id] = _get_ph_calibration_offset(db, item.device_id)
-
-        rec_uuid = str(uuid.uuid4())
-        calibrated_ph = round(max(0.0, min(14.0, item.ph + offset_cache[item.device_id])), 2)
-        rec = TelemetryRecord(
-            record_uuid=rec_uuid,
-            device_id=item.device_id,
-            moisture=round(item.moisture, 2),
-            temperature=round(item.temperature, 2),
-            ec=round(item.ec, 2),
-            ph=calibrated_ph,
-            nitrogen=round(item.nitrogen, 2) if item.nitrogen is not None else None,
-            phosphorus=round(item.phosphorus, 2) if item.phosphorus is not None else None,
-            potassium=round(item.potassium, 2) if item.potassium is not None else None,
-            data_quality="VALID",
-            is_clean_for_training=True,
-            created_at=item.timestamp or datetime.now(timezone.utc),
-        )
-        db.add(rec)
-        if settings.ENABLE_DUAL_DB:
-            try:
-                storage_manager.persist_dual_with_offline_fallback(
-                    record_type="telemetry",
-                    already_written_target=active_primary_key,
-                    payload={
-                        "record_uuid": rec_uuid,
-                        "device_id": rec.device_id,
-                        "moisture": rec.moisture,
-                        "temperature": rec.temperature,
-                        "ec": rec.ec,
-                        "ph": rec.ph,
-                        "nitrogen": rec.nitrogen,
-                        "phosphorus": rec.phosphorus,
-                        "potassium": rec.potassium,
-                        "data_quality": rec.data_quality,
-                        "created_at": rec.created_at.isoformat() if rec.created_at else datetime.now(timezone.utc).isoformat(),
-                    },
-                )
-            except Exception:
-                pass
-        inserted += 1
-
-    db.commit()
-    return BatchSyncResponse(status="success", inserted_count=inserted, skipped_outliers=skipped)
-
-
-@router.get(
-    "/storage-status",
-    summary="Kiểm tra kiến trúc lưu trữ đa tầng (PostgreSQL + Dual-DB MySQL/SQL Server + SQLite Offline)",
-)
-def get_multi_storage_status():
-    info = get_storage_info()
-    info["offline_queue_stats"] = storage_manager.get_queue_stats()
-    info["legacy_http_buffer_stats"] = offline_buffer.stats()
-    return info
-
-
-@router.post(
-    "/storage-sync-now",
-    summary="Đồng bộ toàn bộ dữ liệu tồn đọng từ SQLite Offline lên cả MySQL và SQL Server khi có mạng",
-)
-def sync_sqlite_to_mysql_and_mssql(limit: int = Query(200, ge=1, le=1000)):
-    return storage_manager.sync_pending_to_primaries(limit=limit)
-
-
-@router.post(
-    "/storage-reconnect",
-    summary="Thử kết nối lại MySQL và SQL Server khi mạng phục hồi",
-)
-def reconnect_primary_databases():
-    from app.core.database import Base
-    res = storage_manager.reconnect_primaries(base_metadata=Base.metadata)
-    return {"reconnected": res, "status": storage_manager.get_status()}
-
-
-@router.get(
-    "/sync-audit-logs",
-    summary="Xem nhật ký các đợt đồng bộ từ SQLite phụ lên MySQL & SQL Server",
-)
-def get_sync_audit_logs(limit: int = Query(20, ge=1, le=200)):
-    return {"logs": storage_manager.get_recent_audit_logs(limit=limit)}
-
-
-@router.get(
-    "/offline-status",
-    summary="Xem trạng thái hàng đợi SQLite lưu trữ phụ khi mất mạng",
-)
-def get_offline_buffer_status():
-    return offline_buffer.stats()
-
-
-@router.post(
-    "/offline-enqueue",
-    status_code=status.HTTP_201_CREATED,
-    summary="Lưu tạm dữ liệu vào bộ đệm SQLite cục bộ khi mất mạng",
-)
-def enqueue_offline_telemetry(payload: TelemetryCreate):
-    queue_id = offline_buffer.enqueue(payload.model_dump())
-    return {"status": "queued_offline", "queue_id": queue_id, "stats": offline_buffer.stats()}
-
-
-@router.post(
-    "/offline-sync",
-    summary="Đẩy dữ liệu từ SQLite phụ lên Server chính (VPS) khi có mạng",
-)
-def trigger_offline_sync(
-    server_batch_url: str = Query(
-        "https://smartsoil.duckdns.org/api/v1/telemetry/sync-batch",
-        description="URL endpoint /sync-batch của Server chính (VPS)",
-    ),
-    limit: int = Query(100, ge=1, le=500),
-):
-    return offline_buffer.sync_to_server(server_batch_url=server_batch_url, limit=limit)
-
-
-@router.post(
-    "/calibration-sample",
-    response_model=CalibrationSampleResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Ghi nhận mẫu đo hiệu chuẩn (nước khoáng, NaOH, dung môi, đất chuẩn)",
-)
-def record_calibration_sample(payload: CalibrationSampleCreate, db: Session = Depends(get_db)):
-    sample = CalibrationSample(
-        device_id=payload.device_id,
-        environment_type=payload.environment_type,
-        measured_ph=round(payload.measured_ph, 2),
-        reference_ph=round(payload.reference_ph, 2),
-        measured_ec=round(payload.measured_ec, 2),
-        reference_ec=round(payload.reference_ec, 2),
-        measured_moisture=round(payload.measured_moisture, 2) if payload.measured_moisture is not None else None,
-        note=payload.note,
-    )
-    db.add(sample)
-    db.commit()
-    db.refresh(sample)
-
-    ph_offset = round(sample.reference_ph - sample.measured_ph, 3)
-    ec_ratio = round(sample.reference_ec / sample.measured_ec, 3) if sample.measured_ec > 0 else 1.0
-
-    return CalibrationSampleResponse(
-        id=sample.id,
-        device_id=sample.device_id,
-        environment_type=sample.environment_type,
-        measured_ph=sample.measured_ph,
-        reference_ph=sample.reference_ph,
-        ph_offset=ph_offset,
-        measured_ec=sample.measured_ec,
-        reference_ec=sample.reference_ec,
-        ec_ratio=ec_ratio,
-        measured_moisture=sample.measured_moisture,
-        note=sample.note,
-        created_at=sample.created_at,
-    )
-
-
-@router.get(
-    "/calibration-summary",
-    summary="Tổng hợp sai số và hệ số hiệu chuẩn theo từng môi trường test",
-)
-def get_calibration_summary(
-    device_id: str = Query("ESP32_SOIL_01"),
-    db: Session = Depends(get_db),
-):
-    samples = (
-        db.query(CalibrationSample)
-        .filter(CalibrationSample.device_id == device_id)
-        .order_by(desc(CalibrationSample.created_at))
-        .limit(50)
-        .all()
-    )
-    if not samples:
-        return {
-            "device_id": device_id,
-            "sample_count": 0,
-            "recommended_ph_offset": 0.0,
-            "environments": {},
-        }
-
-    env_groups: dict[str, list[CalibrationSample]] = {}
-    for s in samples:
-        env_groups.setdefault(s.environment_type, []).append(s)
-
-    env_summary = {}
-    for env_name, items in env_groups.items():
-        avg_ph_err = sum(i.reference_ph - i.measured_ph for i in items) / len(items)
-        avg_ec_err = sum(i.reference_ec - i.measured_ec for i in items) / len(items)
-        env_summary[env_name] = {
-            "count": len(items),
-            "avg_ph_offset": round(avg_ph_err, 3),
-            "avg_ec_diff": round(avg_ec_err, 2),
-        }
-
-    return {
-        "device_id": device_id,
-        "sample_count": len(samples),
-        "recommended_ph_offset": _get_ph_calibration_offset(db, device_id),
-        "environments": env_summary,
-    }
