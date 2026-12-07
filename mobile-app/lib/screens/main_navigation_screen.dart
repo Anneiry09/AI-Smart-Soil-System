@@ -5,6 +5,7 @@ import '../services/api_service.dart';
 import 'home_screen.dart';
 import 'measurement_screen.dart';
 import 'recommendation_screen.dart';
+import 'soil_zone_map_screen.dart';
 
 class MainNavigationScreen extends StatefulWidget {
   const MainNavigationScreen({super.key});
@@ -84,19 +85,64 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
             },
           ),
 
-          // Tab 2: Khuyến nghị
+          // Tab 2: Bản đồ Khu vực đo (GPS Spatial Soil Map)
+          SoilZoneMapScreen(
+            latestData: _latestData,
+            selectedNode: _selectedNode,
+          ),
+
+          // Tab 3: Khuyến nghị
           RecommendationScreen(
             latestData: _latestData,
           ),
         ],
       ),
 
-      // BOTTOM NAVIGATION BAR THEO PHONG CÁCH ENFARM
+      // BOTTOM NAVIGATION BAR 4 TAB CÂN ĐỐI
       bottomNavigationBar: _buildEnfarmBottomBar(),
     );
   }
 
   Widget _buildEnfarmBottomBar() {
+    Widget navItem({
+      required int idx,
+      required IconData icon,
+      required String label,
+    }) {
+      final active = _currentIndex == idx;
+      return Expanded(
+        child: InkWell(
+          onTap: () => setState(() => _currentIndex = idx),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                decoration: BoxDecoration(
+                  color: active ? const Color(0xFF2E7D32).withAlpha(24) : Colors.transparent,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  icon,
+                  color: active ? const Color(0xFF2E7D32) : Colors.grey.shade400,
+                  size: 23,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: active ? FontWeight.bold : FontWeight.w500,
+                  color: active ? const Color(0xFF2E7D32) : Colors.grey.shade500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Container(
       decoration: const BoxDecoration(
         color: Colors.white,
@@ -110,90 +156,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         child: SizedBox(
           height: 68,
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              // 1. Tab Trang chủ (Nông trại / Tổng quan)
-              Expanded(
-                child: InkWell(
-                  onTap: () => setState(() => _currentIndex = 0),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.grid_view_rounded,
-                        color: _currentIndex == 0 ? const Color(0xFF2E7D32) : Colors.grey.shade400,
-                        size: 24,
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        'Trang chủ',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: _currentIndex == 0 ? FontWeight.bold : FontWeight.w500,
-                          color: _currentIndex == 0 ? const Color(0xFF2E7D32) : Colors.grey.shade500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-              // 2. Nút Đo Nổi Bật Ở Giữa (Center Floating Action Button)
-              GestureDetector(
-                onTap: () => setState(() => _currentIndex = 1),
-                child: Container(
-                  width: 58,
-                  height: 58,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF2E7D32),
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFF2E7D32).withAlpha(90),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                    border: Border.all(color: Colors.white, width: 3),
-                  ),
-                  child: const Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.wifi_tethering, color: Colors.white, size: 24),
-                      Text(
-                        'Đo',
-                        style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-              // 3. Tab Khuyến nghị
-              Expanded(
-                child: InkWell(
-                  onTap: () => setState(() => _currentIndex = 2),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.eco_rounded,
-                        color: _currentIndex == 2 ? const Color(0xFF2E7D32) : Colors.grey.shade400,
-                        size: 24,
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        'Khuyến nghị',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: _currentIndex == 2 ? FontWeight.bold : FontWeight.w500,
-                          color: _currentIndex == 2 ? const Color(0xFF2E7D32) : Colors.grey.shade500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              navItem(idx: 0, icon: Icons.grid_view_rounded, label: 'Trang chủ'),
+              navItem(idx: 1, icon: Icons.wifi_tethering, label: 'Đo đạc'),
+              navItem(idx: 2, icon: Icons.map_rounded, label: 'Bản đồ'),
+              navItem(idx: 3, icon: Icons.eco_rounded, label: 'Khuyến nghị'),
             ],
           ),
         ),
