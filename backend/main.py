@@ -9,15 +9,22 @@ from app.core.database import engine, Base
 from app.modules.telemetry.router import router as telemetry_router
 from app.modules.telemetry.sessions_router import router as sessions_router
 from app.modules.farms.router import router as farms_router
+from app.modules.farms.actuators_router import router as actuators_router
 from app.modules.geo_map.router import router as geo_map_router
+from app.modules.samples.router import router as samples_router
 from app.modules.recommendations.router import router as recommendations_router
+from app.modules.recommendations.approvals_router import router as approvals_router
 from app.modules.soil_ai.router import router as soil_ai_router
+from app.modules.soil_ai.dashboard_router import router as dashboard_ai_router
 import app.modules.farms.models  # noqa: F401
 import app.modules.telemetry.models  # noqa: F401
 import app.modules.telemetry.session_models  # noqa: F401
+import app.modules.samples.models  # noqa: F401
 import app.modules.soil_ai.models  # noqa: F401
 
 TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "app", "templates", "index.html")
+BENTO_TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "app", "templates", "index_ai_bento.html")
+TRI_TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "app", "templates", "tri_dashboard.html")
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "app", "static")
 
 @asynccontextmanager
@@ -27,6 +34,7 @@ async def lifespan(app: FastAPI):
     print("\n" + "=" * 54)
     print("  AI Smart Soil System da san sang!")
     print("  -> Dashboard Local : http://127.0.0.1:8000")
+    print("  -> Command Center  : http://127.0.0.1:8000/tri-dashboard")
     print("  -> API Docs        : http://127.0.0.1:8000/docs")
     print("=" * 54 + "\n")
     yield
@@ -50,7 +58,7 @@ app.add_middleware(
 os.makedirs(STATIC_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-# Đăng ký router telemetry, recommendations và soil_ai
+# Đăng ký router gốc của main (giữ nguyên 100%)
 app.include_router(telemetry_router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")
 app.include_router(farms_router, prefix="/api/v1")
@@ -58,12 +66,32 @@ app.include_router(geo_map_router, prefix="/api/v1")
 app.include_router(recommendations_router, prefix="/api/v1")
 app.include_router(soil_ai_router, prefix="/api/v1")
 
+# Đăng ký router tính năng mở rộng của dev-tri (chạy độc lập trên PostgreSQL, không đụng router cũ)
+app.include_router(samples_router, prefix="/api/v1")
+app.include_router(actuators_router, prefix="/api/v1")
+app.include_router(approvals_router, prefix="/api/v1")
+app.include_router(dashboard_ai_router, prefix="/api/v1")
+
 @app.get("/", tags=["Dashboard"], response_class=HTMLResponse)
 def root_dashboard():
     """Trang chủ tổng quan giám sát chỉ số đất thời gian thực."""
     if os.path.exists(TEMPLATE_PATH):
         return FileResponse(TEMPLATE_PATH)
     return HTMLResponse("<h1>Hệ thống IOT phân tích tình hình của đất và gợi ý hướng chăm sóc cho cây trồng</h1><p><a href='/docs'>Mở Swagger API Docs</a></p>")
+
+@app.get("/ai-dashboard", tags=["Dashboard"], response_class=HTMLResponse)
+def bento_ai_dashboard():
+    """Giao diện Bento Dark Dashboard chuyên sâu cho lõi AI chẩn đoán đất."""
+    if os.path.exists(BENTO_TEMPLATE_PATH):
+        return FileResponse(BENTO_TEMPLATE_PATH)
+    return root_dashboard()
+
+@app.get("/tri-dashboard", tags=["Dashboard"], response_class=HTMLResponse)
+def tri_command_center_dashboard():
+    """Giao diện mở rộng Command Center của dev-tri (Mẫu đa môi trường & Bản đồ GPS Hotspot)."""
+    if os.path.exists(TRI_TEMPLATE_PATH):
+        return FileResponse(TRI_TEMPLATE_PATH)
+    return root_dashboard()
 
 @app.get("/api", tags=["General"])
 def api_status():

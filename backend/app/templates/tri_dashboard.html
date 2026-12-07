@@ -1,0 +1,3755 @@
+﻿<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Smart Soil System • Bảng Điều Khiển Giám Sát Đất & Nông Nghiệp Thông Minh</title>
+  <link rel="icon"
+    href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌱</text></svg>">
+
+  <!-- Google Fonts: Plus Jakarta Sans & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap"
+    rel="stylesheet">
+
+  <!-- FontAwesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <!-- Leaflet Interactive GIS Map -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <style>
+    /* ========================================================
+       DESIGN TOKENS: MODERN CLEAN AGRITECH DESIGN SYSTEM
+       Professional, human-crafted, no cheesy neon or AI clutter
+       ======================================================== */
+    :root[data-theme="light"] {
+      --bg-body: #f8fafc;
+      --bg-card: #ffffff;
+      --bg-card-subtle: #f1f5f9;
+      --border: #e2e8f0;
+      --border-focus: #cbd5e1;
+
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+      --text-subtle: #94a3b8;
+
+      --primary: #059669;
+      /* Emerald Forest Green */
+      --primary-hover: #047857;
+      --primary-subtle: #ecfdf5;
+      --primary-border: #a7f3d0;
+      --primary-text: #065f46;
+
+      --blue: #0284c7;
+      /* Sky Blue */
+      --blue-subtle: #f0f9ff;
+      --blue-border: #bae6fd;
+      --blue-text: #0369a1;
+
+      --amber: #d97706;
+      /* Warm Earthy Amber */
+      --amber-subtle: #fffbeb;
+      --amber-border: #fde68a;
+      --amber-text: #b45309;
+
+      --red: #e11d48;
+      /* Rose Red */
+      --red-subtle: #fff1f2;
+      --red-border: #fecdd3;
+      --red-text: #be123c;
+
+      --purple: #7c3aed;
+      /* Purple / Violet */
+      --purple-subtle: #f5f3ff;
+      --purple-border: #ddd6fe;
+      --purple-text: #6d28d9;
+
+      --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+      --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.06), 0 1px 2px -1px rgba(0, 0, 0, 0.04);
+      --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.07), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
+      --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -4px rgba(0, 0, 0, 0.04);
+
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 16px;
+      --radius-xl: 20px;
+    }
+
+    :root[data-theme="dark"] {
+      --bg-body: #090d16;
+      --bg-card: #111827;
+      --bg-card-subtle: #1a2234;
+      --border: #1f293d;
+      --border-focus: #374151;
+
+      --text-main: #f9fafb;
+      --text-muted: #9ca3af;
+      --text-subtle: #6b7280;
+
+      --primary: #10b981;
+      --primary-hover: #059669;
+      --primary-subtle: rgba(16, 185, 129, 0.12);
+      --primary-border: rgba(16, 185, 129, 0.28);
+      --primary-text: #34d399;
+
+      --blue: #38bdf8;
+      --blue-subtle: rgba(56, 189, 248, 0.12);
+      --blue-border: rgba(56, 189, 248, 0.28);
+      --blue-text: #7dd3fc;
+
+      --amber: #fbbf24;
+      --amber-subtle: rgba(251, 191, 36, 0.12);
+      --amber-border: rgba(251, 191, 36, 0.28);
+      --amber-text: #fcd34d;
+
+      --red: #f43f5e;
+      --red-subtle: rgba(244, 63, 94, 0.12);
+      --red-border: rgba(244, 63, 94, 0.28);
+      --red-text: #fda4af;
+
+      --purple: #a78bfa;
+      --purple-subtle: rgba(167, 139, 250, 0.12);
+      --purple-border: rgba(167, 139, 250, 0.28);
+      --purple-text: #c4b5fd;
+
+      --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.5);
+      --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.6);
+      --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.6);
+      --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.7);
+
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 16px;
+      --radius-xl: 20px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg-body);
+      background-image:
+        radial-gradient(at 12% 0%, rgba(16, 185, 129, 0.11) 0px, transparent 48%),
+        radial-gradient(at 90% 18%, rgba(132, 204, 22, 0.08) 0px, transparent 42%);
+      color: var(--text-main);
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      min-height: 100vh;
+      transition: background-color 0.25s ease, color 0.25s ease;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* APP SHELL LAYOUT (SIDEBAR + CONTENT) */
+    .app-shell {
+      display: flex;
+      min-height: 100vh;
+    }
+
+    .sidebar {
+      width: 272px;
+      background: linear-gradient(180deg, #11301e 0%, #0b2014 60%, #07150d 100%);
+      color: #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      position: fixed;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      z-index: 120;
+      border-right: 1px solid rgba(110, 231, 183, 0.14);
+      padding: 20px 14px;
+      overflow-y: auto;
+    }
+
+    .sidebar-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 6px 10px 18px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      margin-bottom: 16px;
+    }
+
+    .brand-logo {
+      width: 42px;
+      height: 42px;
+      background: linear-gradient(135deg, #10b981, #059669);
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      font-size: 20px;
+      box-shadow: 0 6px 18px rgba(16, 185, 129, 0.35);
+      flex-shrink: 0;
+    }
+
+    .brand-info h1 {
+      font-size: 0.96rem;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .brand-tag {
+      font-size: 0.6rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.2);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .brand-info p {
+      font-size: 0.7rem;
+      color: #94a3b8;
+      font-weight: 500;
+      margin-top: 2px;
+    }
+
+    .nav-group-label {
+      font-size: 0.65rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #64748b;
+      padding: 10px 12px 6px;
+    }
+
+    .nav-tabs-container {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+    }
+
+    .nav-tab-btn {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 11px 13px;
+      font-size: 0.83rem;
+      font-weight: 600;
+      color: #cbd5e1;
+      border-radius: 11px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      user-select: none;
+      border: 1px solid transparent;
+    }
+
+    .nav-tab-btn i {
+      width: 18px;
+      text-align: center;
+      font-size: 0.92rem;
+      color: #94a3b8;
+      transition: color 0.18s ease;
+    }
+
+    .nav-tab-btn:hover {
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .nav-tab-btn:hover i {
+      color: #6ee7b7;
+    }
+
+    .nav-tab-btn.active {
+      color: #ffffff;
+      background: linear-gradient(90deg, rgba(16, 185, 129, 0.24), rgba(16, 185, 129, 0.08));
+      border: 1px solid rgba(16, 185, 129, 0.38);
+      font-weight: 700;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+    }
+
+    .nav-tab-btn.active i {
+      color: #34d399;
+    }
+
+    .sidebar-storage-card {
+      margin-top: 16px;
+      padding: 13px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      font-size: 0.74rem;
+    }
+
+    .sidebar-storage-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 700;
+      color: #a7f3d0;
+      margin-bottom: 6px;
+    }
+
+    .sidebar-storage-row {
+      display: flex;
+      justify-content: space-between;
+      color: #94a3b8;
+      margin-top: 3px;
+      font-size: 0.71rem;
+    }
+
+    .sidebar-storage-row strong {
+      color: #f8fafc;
+    }
+
+    .content-wrapper {
+      flex: 1;
+      margin-left: 272px;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    /* TOP HEADER (MATCHING MOBILE APP GREEN THEME) */
+    .header-top {
+      background: linear-gradient(135deg, #2E7D32 0%, #1B5E20 100%);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+      padding: 14px 28px;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      box-shadow: 0 4px 16px rgba(27, 94, 32, 0.22);
+      transition: background 0.2s ease, border-color 0.2s ease;
+    }
+
+    [data-theme="dark"] .header-top {
+      background: linear-gradient(135deg, #1E5622 0%, #123815 100%);
+      border-bottom-color: rgba(255, 255, 255, 0.12);
+    }
+
+    .header-content {
+      max-width: 1420px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .topbar-title {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .topbar-title span.sub {
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: #C8E6C9;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .topbar-title strong {
+      font-size: 1.06rem;
+      font-weight: 800;
+      color: #FFFFFF;
+      letter-spacing: -0.01em;
+    }
+
+    .header-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* PHỐI MÀU CÁC KHUNG CHỮ & NÚT TRÊN NỀN XANH */
+    .header-top .status-pill {
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.30);
+      color: #FFFFFF;
+      backdrop-filter: blur(8px);
+    }
+
+    .header-top .status-pill .indicator-dot {
+      background: #76FF03;
+      box-shadow: 0 0 0 3px rgba(118, 255, 3, 0.28);
+    }
+
+    .header-top .btn,
+    .header-top .theme-toggle-btn {
+      background: rgba(255, 255, 255, 0.15);
+      border: 1px solid rgba(255, 255, 255, 0.26);
+      color: #FFFFFF;
+      box-shadow: none;
+    }
+
+    .header-top .btn:hover,
+    .header-top .theme-toggle-btn:hover {
+      background: rgba(255, 255, 255, 0.26);
+      border-color: rgba(255, 255, 255, 0.45);
+      color: #FFFFFF;
+    }
+
+    .header-top .btn-primary {
+      background: linear-gradient(135deg, #F57C00, #EF6C00);
+      border-color: rgba(255, 255, 255, 0.25);
+      color: #FFFFFF;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+    }
+
+    .header-top .btn-primary:hover {
+      background: linear-gradient(135deg, #FB8C00, #F57C00);
+      border-color: rgba(255, 255, 255, 0.45);
+      color: #FFFFFF;
+    }
+
+    @media (max-width: 1024px) {
+      .app-shell {
+        flex-direction: column;
+      }
+
+      .sidebar {
+        position: static;
+        width: 100%;
+        padding: 14px 18px;
+      }
+
+      .nav-tabs-container {
+        flex-direction: row;
+        overflow-x: auto;
+        padding-bottom: 4px;
+      }
+
+      .nav-tab-btn {
+        white-space: nowrap;
+      }
+
+      .nav-group-label,
+      .sidebar-storage-card {
+        display: none;
+      }
+
+      .content-wrapper {
+        margin-left: 0;
+      }
+
+      .header-top {
+        padding: 12px 18px;
+      }
+    }
+
+    /* STATUS PILL */
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      border-radius: 30px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      background: var(--primary-subtle);
+      border: 1px solid var(--primary-border);
+      color: var(--primary-text);
+    }
+
+    .status-pill .indicator-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25);
+      animation: pulseDot 2s infinite ease-in-out;
+    }
+
+    @keyframes pulseDot {
+
+      0%,
+      100% {
+        transform: scale(1);
+        opacity: 1;
+      }
+
+      50% {
+        transform: scale(1.3);
+        opacity: 0.7;
+      }
+    }
+
+    /* BUTTONS */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 15px;
+      border-radius: 10px;
+      font-size: 0.81rem;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-main);
+      box-shadow: var(--shadow-xs);
+    }
+
+    .btn:hover {
+      background: var(--bg-card-subtle);
+      border-color: var(--border-focus);
+      transform: translateY(-1px);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #059669, #047857);
+      color: #ffffff;
+      border-color: transparent;
+      box-shadow: 0 4px 12px rgba(5, 150, 105, 0.25);
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #047857, #065f46);
+      color: #ffffff;
+      box-shadow: 0 6px 16px rgba(5, 150, 105, 0.35);
+    }
+
+    .theme-toggle-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .theme-toggle-btn:hover {
+      color: var(--text-main);
+      background: var(--bg-card-subtle);
+    }
+
+    /* MAIN BODY */
+    .main-body {
+      max-width: 1420px;
+      width: 100%;
+      margin: 22px auto 0;
+      padding: 0 28px 50px;
+    }
+
+    .tab-pane {
+      display: none;
+    }
+
+    .tab-pane.active {
+      display: block;
+      animation: tabFadeIn 0.22s ease-out;
+    }
+
+    @keyframes tabFadeIn {
+      from {
+        opacity: 0;
+        transform: translateY(6px);
+      }
+
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    /* SECTION BANNER */
+    .section-banner {
+      background: linear-gradient(135deg, var(--bg-card) 0%, var(--primary-subtle) 100%);
+      border: 1px solid var(--primary-border);
+      border-radius: var(--radius-lg);
+      padding: 20px 24px;
+      margin-bottom: 22px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+      box-shadow: var(--shadow-md);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .section-title-wrap h2 {
+      font-size: 1.15rem;
+      font-weight: 800;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      letter-spacing: -0.01em;
+    }
+
+    .section-title-wrap p {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    .meta-tags-row {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+
+    .meta-tag-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .meta-tag-item .meta-lbl {
+      font-size: 0.68rem;
+      font-weight: 700;
+      color: var(--text-subtle);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .meta-tag-item .meta-val {
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--text-main);
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    /* BALANCED TWO-TIER METRIC GRID */
+    .metric-section-title {
+      font-size: 0.8rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .grid-tier-1 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+
+    .grid-tier-2 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-bottom: 22px;
+    }
+
+    @media (max-width: 1024px) {
+      .grid-tier-1 {
+        grid-template-columns: repeat(2, 1fr);
+      }
+
+      .grid-tier-2 {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    @media (max-width: 640px) {
+      .grid-tier-1 {
+        grid-template-columns: 1fr;
+      }
+
+      .grid-tier-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .card-metric {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      box-shadow: var(--shadow-sm);
+      transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .card-metric::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 3px;
+      background: linear-gradient(90deg, #10b981, #84cc16);
+      opacity: 0.78;
+    }
+
+    .card-metric:hover {
+      transform: translateY(-3px);
+      box-shadow: var(--shadow-lg);
+      border-color: var(--primary-border);
+    }
+
+    .metric-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+
+    .metric-icon-box {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1rem;
+    }
+
+    .icon-box-blue {
+      background: var(--blue-subtle);
+      color: var(--blue-text);
+      border: 1px solid var(--blue-border);
+    }
+
+    .icon-box-amber {
+      background: var(--amber-subtle);
+      color: var(--amber-text);
+      border: 1px solid var(--amber-border);
+    }
+
+    .icon-box-emerald {
+      background: var(--primary-subtle);
+      color: var(--primary-text);
+      border: 1px solid var(--primary-border);
+    }
+
+    .icon-box-purple {
+      background: var(--purple-subtle);
+      color: var(--purple-text);
+      border: 1px solid var(--purple-border);
+    }
+
+    .icon-box-red {
+      background: var(--red-subtle);
+      color: var(--red-text);
+      border: 1px solid var(--red-border);
+    }
+
+    .metric-meta {
+      text-align: right;
+    }
+
+    .metric-target-lbl {
+      font-size: 0.7rem;
+      color: var(--text-subtle);
+      font-weight: 500;
+    }
+
+    .metric-name {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .metric-body {
+      margin-bottom: 14px;
+    }
+
+    .metric-val-wrap {
+      display: flex;
+      align-items: baseline;
+      gap: 5px;
+    }
+
+    .metric-num {
+      font-size: 2.1rem;
+      font-weight: 800;
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      color: var(--text-main);
+      line-height: 1;
+      letter-spacing: -0.03em;
+    }
+
+    .metric-unit {
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    /* MINI PROGRESS RANGE BAR UNDER NUMBER */
+    .metric-range-bar {
+      height: 6px;
+      background: var(--bg-card-subtle);
+      border-radius: 4px;
+      margin: 12px 0 10px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      position: relative;
+    }
+
+    .range-fill {
+      height: 100%;
+      border-radius: 3px;
+      transition: width 0.4s ease;
+    }
+
+    .fill-blue {
+      background: #0284c7;
+    }
+
+    .fill-amber {
+      background: #d97706;
+    }
+
+    .fill-emerald {
+      background: #059669;
+    }
+
+    .fill-purple {
+      background: #7c3aed;
+    }
+
+    .fill-red {
+      background: #e11d48;
+    }
+
+    .metric-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .pill-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 20px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      width: fit-content;
+    }
+
+    .badge-success {
+      background: var(--primary-subtle);
+      color: var(--primary-text);
+      border: 1px solid var(--primary-border);
+    }
+
+    .badge-warn {
+      background: var(--amber-subtle);
+      color: var(--amber-text);
+      border: 1px solid var(--amber-border);
+    }
+
+    .badge-danger {
+      background: var(--red-subtle);
+      color: var(--red-text);
+      border: 1px solid var(--red-border);
+    }
+
+    .badge-info {
+      background: var(--blue-subtle);
+      color: var(--blue-text);
+      border: 1px solid var(--blue-border);
+    }
+
+    /* NOTICE BOX / ADVISORY */
+    .advisory-notice {
+      background: linear-gradient(90deg, var(--primary-subtle) 0%, var(--bg-card) 42%);
+      border: 1px solid var(--primary-border);
+      border-left: 4px solid var(--primary);
+      border-radius: var(--radius-md);
+      padding: 18px 22px;
+      margin-bottom: 22px;
+      display: flex;
+      align-items: flex-start;
+      gap: 16px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .advisory-icon-circle {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: var(--primary-subtle);
+      border: 1px solid var(--primary-border);
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.1rem;
+      flex-shrink: 0;
+    }
+
+    .advisory-body {
+      flex: 1;
+    }
+
+    .advisory-body h4 {
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: var(--text-main);
+      margin-bottom: 4px;
+    }
+
+    .advisory-body p {
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
+    .scenario-test-row {
+      margin-top: 10px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* CHARTS CONTAINER */
+    .charts-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      margin-bottom: 22px;
+    }
+
+    @media (max-width: 992px) {
+      .charts-grid-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .chart-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .chart-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+
+    .chart-header h3 {
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .chart-canvas-wrap {
+      position: relative;
+      height: 280px;
+      width: 100%;
+    }
+
+    /* TABLES (LOGS) */
+    .table-container {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .table-toolbar {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 0.83rem;
+    }
+
+    .data-table th {
+      background: var(--bg-card-subtle);
+      color: var(--text-muted);
+      font-weight: 700;
+      text-transform: uppercase;
+      font-size: 0.7rem;
+      letter-spacing: 0.05em;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .data-table td {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-main);
+    }
+
+    .data-table tr:hover td {
+      background: var(--bg-card-subtle);
+    }
+
+    /* SWITCH TOGGLE */
+    .switch-ui {
+      position: relative;
+      display: inline-block;
+      width: 44px;
+      height: 24px;
+    }
+
+    .switch-ui input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .switch-slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background-color: var(--border-focus);
+      transition: .2s;
+      border-radius: 24px;
+    }
+
+    .switch-slider:before {
+      position: absolute;
+      content: "";
+      height: 18px;
+      width: 18px;
+      left: 3px;
+      bottom: 3px;
+      background-color: white;
+      transition: .2s;
+      border-radius: 50%;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    }
+
+    input:checked+.switch-slider {
+      background-color: var(--primary);
+    }
+
+    input:checked+.switch-slider:before {
+      transform: translateX(20px);
+    }
+
+    /* ACTUATORS GRID */
+    .actuators-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+      margin-top: 16px;
+    }
+
+    .actuator-item {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .actuator-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .actuator-name {
+      font-weight: 700;
+      color: var(--text-main);
+      font-size: 0.92rem;
+    }
+
+    .actuator-sub {
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    /* APPROVAL CARDS */
+    .approval-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px 24px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .approval-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+
+    .approval-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 16px;
+      border-top: 1px solid var(--border);
+      padding-top: 14px;
+    }
+
+    /* MULTI-ENVIRONMENT SAMPLES & NOTES */
+    .samples-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .sample-kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .sample-kpi-label {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+
+    .sample-kpi-val {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 1.45rem;
+      font-weight: 800;
+      color: var(--text-main);
+    }
+
+    .sample-form-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 18px;
+    }
+
+    .sample-live-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-card-subtle);
+      border: 1px dashed var(--border-focus);
+      margin-bottom: 14px;
+      font-size: 0.8rem;
+      align-items: center;
+    }
+
+    .sample-form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .sample-field label {
+      display: block;
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+    }
+
+    .sample-input {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-card-subtle);
+      color: var(--text-main);
+      font-family: inherit;
+      font-size: 0.85rem;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    .sample-input:focus {
+      border-color: var(--primary);
+    }
+
+    .preset-chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 6px;
+      margin-bottom: 12px;
+    }
+
+    .preset-chip {
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg-card-subtle);
+      color: var(--text-main);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .preset-chip:hover,
+    .preset-chip.active {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+
+    .sample-filter-btn {
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card-subtle);
+      color: var(--text-muted);
+      font-size: 0.76rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .sample-filter-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    .tag-stack {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    /* SOIL ZONE SPATIAL MAP (LEAFLET) */
+    .map-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px 16px;
+      margin-bottom: 14px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .map-layout-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 2.2fr) minmax(300px, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (max-width: 1100px) {
+      .map-layout-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    #soil-zone-map {
+      width: 100%;
+      height: 540px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      z-index: 1;
+    }
+
+    .map-legend-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      align-items: center;
+      padding: 10px 14px;
+      margin-top: 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-card-subtle);
+      border: 1px solid var(--border);
+      font-size: 0.76rem;
+      color: var(--text-muted);
+    }
+
+    .legend-dot {
+      display: inline-block;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      margin-right: 5px;
+      vertical-align: middle;
+    }
+
+    .zone-side-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 14px;
+    }
+
+    .zone-list-item {
+      padding: 11px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-card-subtle);
+      margin-bottom: 8px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .zone-list-item:hover, .zone-list-item.active {
+      border-color: var(--primary);
+      background: var(--primary-subtle);
+    }
+
+    .hotspot-box {
+      padding: 12px 14px;
+      border-radius: var(--radius-sm);
+      background: rgba(239, 68, 68, 0.08);
+      border: 1px solid rgba(239, 68, 68, 0.28);
+      margin-top: 10px;
+    }
+
+    /* GLOBAL TOAST */
+    #global-toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: #0f172a;
+      color: #ffffff;
+      padding: 12px 20px;
+      border-radius: var(--radius-md);
+      font-size: 0.85rem;
+      font-weight: 600;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
+      z-index: 1000;
+      display: none;
+      animation: toastIn 0.25s ease-out;
+    }
+
+    @keyframes toastIn {
+      from {
+        transform: translateY(12px);
+        opacity: 0;
+      }
+
+      to {
+        transform: translateY(0);
+        opacity: 1;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+  <div class="app-shell">
+    <!-- ========================================================
+         LEFT COMMAND SIDEBAR
+         ======================================================== -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-logo">
+          <i class="fa-solid fa-seedling"></i>
+        </div>
+        <div class="brand-info">
+          <h1>
+            AI SMART SOIL
+            <span class="brand-tag">v2.4</span>
+          </h1>
+          <p>Hệ Thống Quan Trắc AIoT</p>
+        </div>
+      </div>
+
+      <div class="nav-tabs-container">
+        <div class="nav-group-label">Giám Sát & Phân Tích</div>
+        <div class="nav-tab-btn active" onclick="switchNav('tab-1-live')">
+          <i class="fa-solid fa-gauge-high"></i> Giám Sát Thời Gian Thực
+        </div>
+        <div class="nav-tab-btn" onclick="switchNav('tab-2-forecast')">
+          <i class="fa-solid fa-chart-line"></i> Phân Tích & Dự Báo (Bi-LSTM)
+        </div>
+        <div class="nav-tab-btn" onclick="switchNav('tab-3-logs')">
+          <i class="fa-solid fa-table-list"></i> Nhật Ký Dữ Liệu & API
+        </div>
+        <div class="nav-tab-btn" onclick="switchNav('tab-8-map')">
+          <i class="fa-solid fa-map-location-dot"></i> Bản Đồ Khu Vực Đo (GPS)
+        </div>
+
+        <div class="nav-group-label">AI Nông Học & Điều Khiển</div>
+        <div class="nav-tab-btn" onclick="switchNav('tab-4-agronomy')">
+          <i class="fa-solid fa-dna"></i> Chẩn Đoán Sinh Lý (XGBoost)
+        </div>
+        <div class="nav-tab-btn" onclick="switchNav('tab-5-actuators')">
+          <i class="fa-solid fa-sliders"></i> Điều Khiển Thiết Bị (Fuzzy)
+        </div>
+
+        <div class="nav-group-label">Vận Hành & Cấu Hình</div>
+        <div class="nav-tab-btn" onclick="switchNav('tab-6-approvals')">
+          <i class="fa-solid fa-clipboard-check"></i> Trạm Phê Duyệt Tự Động
+        </div>
+        <div class="nav-tab-btn" onclick="switchNav('tab-7-config')">
+          <i class="fa-solid fa-microchip"></i> Quản Lý Trạm & Vùng Trồng
+        </div>
+      </div>
+
+      <div class="sidebar-storage-card">
+        <div class="sidebar-storage-title">
+          <i class="fa-solid fa-database"></i> Kiến Trúc Lưu Trữ
+        </div>
+        <div class="sidebar-storage-row">
+          <span>Kho chính:</span>
+          <strong id="sidebar-primary-db">Đang kiểm tra...</strong>
+        </div>
+        <div class="sidebar-storage-row">
+          <span>SQLite Offline:</span>
+          <strong id="sidebar-offline-queue">0 chờ đồng bộ</strong>
+        </div>
+      </div>
+    </aside>
+
+    <div class="content-wrapper">
+      <!-- ========================================================
+           TOP NAVIGATION BAR
+           ======================================================== -->
+      <header class="header-top">
+        <div class="header-content">
+          <div class="topbar-title">
+            <span class="sub">AI Smart Soil System • Đồng Nai</span>
+            <strong id="topbar-active-title">Giám Sát Thời Gian Thực</strong>
+          </div>
+
+          <div class="header-controls">
+            <div class="status-pill" id="live-indicator">
+              <span class="indicator-dot"></span>
+              <span id="live-node-title">ESP32_SOIL_01 • TRỰC TUYẾN</span>
+            </div>
+
+            <button class="btn" onclick="switchNav('tab-8-map')" title="Xem bản đồ khu vực đo đạc GPS">
+              <i class="fa-solid fa-map-location-dot" style="color: #93C5FD;"></i> Bản Đồ GPS
+            </button>
+
+            <button class="btn" onclick="jumpToSampleRecorder()" title="Chốt mẫu đo đa môi trường và ghi chú">
+              <i class="fa-solid fa-flask" style="color: #FDE047;"></i> Chốt Mẫu
+            </button>
+
+            <a href="/docs" target="_blank" class="btn" title="Mở Swagger API Specification">
+              <i class="fa-solid fa-code" style="color: #BAE6FD;"></i> API Docs
+            </a>
+
+            <a href="/api/v1/telemetry/export-csv" class="btn" title="Xuất tập dữ liệu CSV">
+              <i class="fa-solid fa-file-arrow-down" style="color: #B9F6CA;"></i> Xuất CSV
+            </a>
+
+            <button class="theme-toggle-btn" onclick="toggleTheme()" title="Chuyển chế độ Sáng / Tối">
+              <i class="fa-solid fa-moon" id="theme-icon"></i>
+            </button>
+
+            <button class="btn btn-primary" onclick="refreshAll()" title="Làm mới dữ liệu">
+              <i class="fa-solid fa-rotate" id="refresh-spin"></i> Làm mới
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- ========================================================
+           MAIN BODY (7 TABS CONTENT)
+           ======================================================== -->
+      <main class="main-body">
+
+        <!-- ====================================================
+         TAB 1: GIÁM SÁT THỜI GIAN THỰC (LIVE OVERVIEW)
+         ==================================================== -->
+        <div id="tab-1-live" class="tab-pane active">
+          <!-- HERO BANNER -->
+          <div class="section-banner">
+            <div class="section-title-wrap">
+              <h2><i class="fa-solid fa-location-dot" style="color: var(--primary);"></i> Trạm Quan Trắc Lô A2 • Vùng
+                Canh Tác Mẫu</h2>
+              <p>Khu vực Đồng Nai • Cảm biến 7-in-1 công nghiệp RS485 Modbus RTU • Lọc trung vị 5 mẫu</p>
+            </div>
+            <div class="meta-tags-row">
+              <div class="meta-tag-item">
+                <span class="meta-lbl">Thời gian đo</span>
+                <span class="meta-val" id="meta-time">--:--:--</span>
+              </div>
+              <div class="meta-tag-item">
+                <span class="meta-lbl">Bản ghi ID</span>
+                <span class="meta-val" id="meta-id">#--</span>
+              </div>
+              <div class="meta-tag-item">
+                <span class="meta-lbl">Tần suất gửi</span>
+                <span class="meta-val" style="color: var(--primary);">3 Giây / Lần</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- TIER 1: 4 CHỈ SỐ LÝ - HÓA MÔI TRƯỜNG ĐẤT -->
+          <div class="metric-section-title">
+            <i class="fa-solid fa-earth-americas" style="color: var(--blue);"></i> 4 Chỉ Số Lý - Hóa Môi Trường Đất
+          </div>
+          <div class="grid-tier-1">
+            <!-- 1. ĐỘ ẨM -->
+            <div class="card-metric">
+              <div class="metric-header">
+                <div class="metric-icon-box icon-box-blue">
+                  <i class="fa-solid fa-droplet"></i>
+                </div>
+                <div class="metric-meta">
+                  <span class="metric-name">Độ Ẩm Đất</span>
+                  <div class="metric-target-lbl">Chuẩn: 40 - 60%</div>
+                </div>
+              </div>
+              <div class="metric-body">
+                <div class="metric-val-wrap">
+                  <span class="metric-num" id="val-moist">--</span>
+                  <span class="metric-unit">%</span>
+                </div>
+                <div class="metric-range-bar">
+                  <div class="range-fill fill-blue" id="bar-moist" style="width: 50%;"></div>
+                </div>
+              </div>
+              <div class="metric-footer">
+                <span class="pill-badge badge-success" id="badge-moist">Đang Tải...</span>
+                <span style="font-size: 0.72rem; color: var(--text-subtle);">Tầng Rễ Mặt</span>
+              </div>
+            </div>
+
+            <!-- 2. NHIỆT ĐỘ -->
+            <div class="card-metric">
+              <div class="metric-header">
+                <div class="metric-icon-box icon-box-amber">
+                  <i class="fa-solid fa-temperature-half"></i>
+                </div>
+                <div class="metric-meta">
+                  <span class="metric-name">Nhiệt Độ Đất</span>
+                  <div class="metric-target-lbl">Chuẩn: 22 - 32°C</div>
+                </div>
+              </div>
+              <div class="metric-body">
+                <div class="metric-val-wrap">
+                  <span class="metric-num" id="val-temp">--</span>
+                  <span class="metric-unit">°C</span>
+                </div>
+                <div class="metric-range-bar">
+                  <div class="range-fill fill-amber" id="bar-temp" style="width: 55%;"></div>
+                </div>
+              </div>
+              <div class="metric-footer">
+                <span class="pill-badge badge-success" id="badge-temp">Đang Tải...</span>
+                <span style="font-size: 0.72rem; color: var(--text-subtle);">Nhiệt Tầng Rễ</span>
+              </div>
+            </div>
+
+            <!-- 3. PH -->
+            <div class="card-metric">
+              <div class="metric-header">
+                <div class="metric-icon-box icon-box-emerald">
+                  <i class="fa-solid fa-flask-vial"></i>
+                </div>
+                <div class="metric-meta">
+                  <span class="metric-name">Độ Chua (pH)</span>
+                  <div class="metric-target-lbl">Chuẩn: 6.0 - 7.0</div>
+                </div>
+              </div>
+              <div class="metric-body">
+                <div class="metric-val-wrap">
+                  <span class="metric-num" id="val-ph">--</span>
+                  <span class="metric-unit">pH</span>
+                </div>
+                <div class="metric-range-bar">
+                  <div class="range-fill fill-emerald" id="bar-ph" style="width: 65%;"></div>
+                </div>
+              </div>
+              <div class="metric-footer">
+                <span class="pill-badge badge-success" id="badge-ph">Đang Tải...</span>
+                <span style="font-size: 0.72rem; color: var(--text-subtle);">Cân Bằng Ion</span>
+              </div>
+            </div>
+
+            <!-- 4. EC -->
+            <div class="card-metric">
+              <div class="metric-header">
+                <div class="metric-icon-box icon-box-purple">
+                  <i class="fa-solid fa-bolt"></i>
+                </div>
+                <div class="metric-meta">
+                  <span class="metric-name">Độ Dẫn Điện (EC)</span>
+                  <div class="metric-target-lbl">Chuẩn: 450 - 950 µS</div>
+                </div>
+              </div>
+              <div class="metric-body">
+                <div class="metric-val-wrap">
+                  <span class="metric-num" id="val-ec">--</span>
+                  <span class="metric-unit">µS/cm</span>
+                </div>
+                <div class="metric-range-bar">
+                  <div class="range-fill fill-purple" id="bar-ec" style="width: 60%;"></div>
+                </div>
+              </div>
+              <div class="metric-footer">
+                <span class="pill-badge badge-success" id="badge-ec">Đang Tải...</span>
+                <span style="font-size: 0.72rem; color: var(--text-subtle);">Tổng Khoáng Tan</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- TIER 2: 3 CHỈ SỐ DINH DƯỠNG ĐA LƯỢNG N-P-K (BALANCED 3 COLUMNS) -->
+          <div class="metric-section-title">
+            <i class="fa-solid fa-seedling" style="color: var(--primary);"></i> 3 Chỉ Số Dinh Dưỡng Đa Lượng N-P-K
+          </div>
+          <div class="grid-tier-2">
+            <!-- 5. ĐẠM N -->
+            <div class="card-metric">
+              <div class="metric-header">
+                <div class="metric-icon-box icon-box-emerald">
+                  <i class="fa-solid fa-leaf"></i>
+                </div>
+                <div class="metric-meta">
+                  <span class="metric-name">Đạm Khả Dụng (N)</span>
+                  <div class="metric-target-lbl">Chuẩn: 45 - 80 mg/kg</div>
+                </div>
+              </div>
+              <div class="metric-body">
+                <div class="metric-val-wrap">
+                  <span class="metric-num" id="val-n">--</span>
+                  <span class="metric-unit">mg/kg</span>
+                </div>
+                <div class="metric-range-bar">
+                  <div class="range-fill fill-emerald" id="bar-n" style="width: 58%;"></div>
+                </div>
+              </div>
+              <div class="metric-footer">
+                <span class="pill-badge badge-success" id="badge-n">Hòa Tan Tốt</span>
+                <span style="font-size: 0.72rem; color: var(--text-subtle);">Phát Triển Chồi Đọt</span>
+              </div>
+            </div>
+
+            <!-- 6. LÂN P -->
+            <div class="card-metric">
+              <div class="metric-header">
+                <div class="metric-icon-box icon-box-amber">
+                  <i class="fa-solid fa-hourglass-half"></i>
+                </div>
+                <div class="metric-meta">
+                  <span class="metric-name">Lân Dễ Tiêu (P)</span>
+                  <div class="metric-target-lbl">Chuẩn: 25 - 50 mg/kg</div>
+                </div>
+              </div>
+              <div class="metric-body">
+                <div class="metric-val-wrap">
+                  <span class="metric-num" id="val-p">--</span>
+                  <span class="metric-unit">mg/kg</span>
+                </div>
+                <div class="metric-range-bar">
+                  <div class="range-fill fill-amber" id="bar-p" style="width: 62%;"></div>
+                </div>
+              </div>
+              <div class="metric-footer">
+                <span class="pill-badge badge-success" id="badge-p">Hòa Tan Tốt</span>
+                <span style="font-size: 0.72rem; color: var(--text-subtle);">Bộ Rễ & Mầm Hoa</span>
+              </div>
+            </div>
+
+            <!-- 7. KALI K -->
+            <div class="card-metric">
+              <div class="metric-header">
+                <div class="metric-icon-box icon-box-blue">
+                  <i class="fa-solid fa-gem"></i>
+                </div>
+                <div class="metric-meta">
+                  <span class="metric-name">Kali Trao Đổi (K)</span>
+                  <div class="metric-target-lbl">Chuẩn: 80 - 140 mg/kg</div>
+                </div>
+              </div>
+              <div class="metric-body">
+                <div class="metric-val-wrap">
+                  <span class="metric-num" id="val-k">--</span>
+                  <span class="metric-unit">mg/kg</span>
+                </div>
+                <div class="metric-range-bar">
+                  <div class="range-fill fill-blue" id="bar-k" style="width: 68%;"></div>
+                </div>
+              </div>
+              <div class="metric-footer">
+                <span class="pill-badge badge-success" id="badge-k">Hòa Tan Tốt</span>
+                <span style="font-size: 0.72rem; color: var(--text-subtle);">Đậm Vị & Vận Chuyển Đường</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- ADVISORY BOX -->
+          <div class="advisory-notice">
+            <div class="advisory-icon-circle">
+              <i class="fa-solid fa-user-doctor"></i>
+            </div>
+            <div class="advisory-body">
+              <h4 id="adv-heading">Đánh Giá & Khuyến Nghị Kỹ Thuật Canh Tác Thổ Nhưỡng</h4>
+              <p id="adv-content">
+                Đang phân tích dữ liệu cảm biến đa tầng...
+              </p>
+              <div class="scenario-test-row">
+                <span style="font-size: 0.75rem; color: var(--text-muted); align-self: center; font-weight: 600;">Kịch
+                  bản thử nghiệm:</span>
+                <button class="btn" style="padding: 4px 10px; font-size: 0.75rem;" onclick="mockScenario('ACID')">
+                  <i class="fa-solid fa-triangle-exclamation" style="color: var(--red);"></i> Thử Đất Chua Phèn (pH 4.8)
+                </button>
+                <button class="btn" style="padding: 4px 10px; font-size: 0.75rem;" onclick="mockScenario('OPTIMAL')">
+                  <i class="fa-solid fa-circle-check" style="color: var(--primary);"></i> Thử Đất Lý Tưởng (pH 6.5)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- QUICK REALTIME CHARTS -->
+          <div class="charts-grid-2">
+            <div class="chart-card">
+              <div class="chart-header">
+                <h3><i class="fa-solid fa-chart-line" style="color: var(--blue);"></i> Diễn Biến Độ Ẩm & Nhiệt Độ</h3>
+                <span class="pill-badge badge-info">15 Bản Ghi Gần Nhất</span>
+              </div>
+              <div class="chart-canvas-wrap">
+                <canvas id="chart-quick-env"></canvas>
+              </div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-header">
+                <h3><i class="fa-solid fa-chart-area" style="color: var(--primary);"></i> Diễn Biến pH & Độ Dẫn Điện EC
+                </h3>
+                <span class="pill-badge badge-success">Động Thái Hóa Sinh</span>
+              </div>
+              <div class="chart-canvas-wrap">
+                <canvas id="chart-quick-chem"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ====================================================
+         TAB 2: PHÂN TÍCH & DỰ BÁO AI (BI-LSTM)
+         ==================================================== -->
+        <div id="tab-2-forecast" class="tab-pane">
+          <div class="section-banner">
+            <div class="section-title-wrap">
+              <h2><i class="fa-solid fa-brain" style="color: var(--purple);"></i> Phân Tích & Dự Báo Thổ Nhưỡng (Bi-LSTM
+                Model)</h2>
+              <p>Mô hình mạng nơ-ron hồi quy hai chiều Bi-LSTM dự báo biến thiên 30 phút tới kèm 2 đường ngưỡng an toàn
+                Min - Max</p>
+            </div>
+            <div class="meta-tags-row">
+              <div class="meta-tag-item">
+                <span class="meta-lbl">Độ Chính Xác R²</span>
+                <span class="meta-val" style="color: var(--primary);">96.4%</span>
+              </div>
+              <div class="meta-tag-item">
+                <span class="meta-lbl">Sai Số Tuyệt Đối MAE</span>
+                <span class="meta-val">0.18</span>
+              </div>
+              <div class="meta-tag-item">
+                <span class="meta-lbl">Cửa Sổ Dự Báo</span>
+                <span class="meta-val" style="color: var(--blue);">30 Phút Tới</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="charts-grid-2">
+            <div class="chart-card">
+              <div class="chart-header">
+                <h3><i class="fa-solid fa-chart-line" style="color: var(--blue);"></i> Dự Báo Độ Ẩm & Nhiệt Độ Đất</h3>
+                <span style="font-size: 0.75rem; color: var(--text-muted);"><i
+                    class="fa-solid fa-arrows-left-right"></i> Nét đứt: Dự báo 30m</span>
+              </div>
+              <div class="chart-canvas-wrap" style="height: 330px;">
+                <canvas id="chart-forecast-env"></canvas>
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <div class="chart-header">
+                <h3><i class="fa-solid fa-chart-area" style="color: var(--purple);"></i> Dự Báo Độ Chua pH & Độ Dẫn Điện
+                  EC</h3>
+                <span style="font-size: 0.75rem; color: var(--text-muted);"><i
+                    class="fa-solid fa-arrows-left-right"></i> Nét đứt: Dự báo 30m</span>
+              </div>
+              <div class="chart-canvas-wrap" style="height: 330px;">
+                <canvas id="chart-forecast-chem"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ====================================================
+         TAB 3: NHẬT KÝ DỮ LIỆU & MẪU ĐO ĐA MÔI TRƯỜNG
+         ==================================================== -->
+        <div id="tab-3-logs" class="tab-pane">
+          <div class="section-banner">
+            <div class="section-title-wrap">
+              <h2><i class="fa-solid fa-database" style="color: var(--blue);"></i> Nhật Ký Dữ Liệu & Mẫu Đo Đa Môi
+                Trường</h2>
+              <p>Lưu song song <strong>MySQL + SQL Server</strong> kèm hàng đợi SQLite Offline • Tự động phân loại Đất
+                vườn thật, Đất test &amp; Dung dịch test</p>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button class="btn" onclick="syncStorageNow()" id="btn-sync-storage">
+                <i class="fa-solid fa-arrows-rotate"></i> Đồng Bộ Dual-DB Ngay
+              </button>
+              <a href="/docs" target="_blank" class="btn btn-primary">
+                <i class="fa-solid fa-bolt"></i> Cổng API Swagger (/docs)
+              </a>
+              <a href="/api/v1/telemetry/export-csv" class="btn">
+                <i class="fa-solid fa-download"></i> CSV Telemetry
+              </a>
+            </div>
+          </div>
+
+          <!-- 4 KPI TỔNG HỢP MẪU ĐO ĐA MÔI TRƯỜNG -->
+          <div class="samples-kpi-grid">
+            <div class="sample-kpi-card">
+              <span class="sample-kpi-label"><i class="fa-solid fa-layer-group" style="color: var(--primary);"></i> Tổng
+                mẫu đã chốt</span>
+              <span class="sample-kpi-val" id="kpi-samples-total">0</span>
+              <span style="font-size: 0.72rem; color: var(--text-subtle);">Đồng bộ MySQL &amp; SQL Server</span>
+            </div>
+            <div class="sample-kpi-card">
+              <span class="sample-kpi-label"><i class="fa-solid fa-seedling" style="color: #16A34A;"></i> Đất vườn
+                thật</span>
+              <span class="sample-kpi-val" id="kpi-samples-field" style="color: #16A34A;">0</span>
+              <span style="font-size: 0.72rem; color: var(--text-subtle);">Đo trực tiếp tại vườn</span>
+            </div>
+            <div class="sample-kpi-card">
+              <span class="sample-kpi-label"><i class="fa-solid fa-vial" style="color: #D97706;"></i> Đất test / mô
+                phỏng</span>
+              <span class="sample-kpi-val" id="kpi-samples-soiltest" style="color: #D97706;">0</span>
+              <span style="font-size: 0.72rem; color: var(--text-subtle);">Đất mặn, chua, pha vôi...</span>
+            </div>
+            <div class="sample-kpi-card">
+              <span class="sample-kpi-label"><i class="fa-solid fa-flask" style="color: #2563EB;"></i> Dung dịch
+                test</span>
+              <span class="sample-kpi-val" id="kpi-samples-solution" style="color: #2563EB;">0</span>
+              <span style="font-size: 0.72rem; color: var(--text-subtle);">Nước khoáng, NaOH, axit...</span>
+            </div>
+          </div>
+
+          <!-- FORM CHỐT MẪU ĐO ĐA MÔI TRƯỜNG & GHI CHÚ -->
+          <div class="sample-form-card" id="sample-recorder-card">
+            <div class="chart-header" style="margin-bottom: 12px;">
+              <h3><i class="fa-solid fa-flask-vial" style="color: var(--primary);"></i> Chốt Mẫu Đo Đa Môi Trường &amp;
+                Ghi Chú Tình Trạng</h3>
+              <span class="pill-badge badge-info" id="sample-dual-db-badge">Dual-DB: Đang kiểm tra...</span>
+            </div>
+
+            <div class="sample-live-strip" id="sample-live-strip">
+              <span style="font-weight: 700; color: var(--primary);"><i class="fa-solid fa-satellite-dish"></i> Chỉ số
+                live sẽ lưu:</span>
+              <span>Ẩm: <strong id="snap-moist">--</strong>%</span>
+              <span>Nhiệt: <strong id="snap-temp">--</strong>°C</span>
+              <span>pH: <strong id="snap-ph">--</strong></span>
+              <span>EC: <strong id="snap-ec">--</strong> µS/cm</span>
+              <span>NPK: <strong id="snap-npk">--/--/--</strong></span>
+              <span style="margin-left: auto; font-size: 0.74rem; color: var(--text-muted);" id="snap-auto-preview">Tự
+                động gắn nhãn sau khi bấm lưu</span>
+            </div>
+
+            <form id="sample-record-form" onsubmit="submitLabeledSample(event)">
+              <div class="sample-form-grid">
+                <div class="sample-field">
+                  <label for="sample-farm-owner">Vườn của ai / Địa điểm đo *</label>
+                  <input id="sample-farm-owner" class="sample-input" type="text" required
+                    placeholder="VD: Vườn chú Bảy - Lô A2 hoặc Phòng Lab thực nghiệm" />
+                </div>
+                <div class="sample-field">
+                  <label for="sample-type">Loại môi trường đo *</label>
+                  <select id="sample-type" class="sample-input" onchange="renderSamplePresets()">
+                    <option value="field_soil">Đất vườn thật (field_soil)</option>
+                    <option value="test_soil">Đất test / mô phỏng (test_soil)</option>
+                    <option value="test_solution">Dung dịch test: Nước khoáng / NaOH / Axit (test_solution)</option>
+                  </select>
+                </div>
+                <div class="sample-field">
+                  <label for="sample-env-detail">Chi tiết môi trường / Dung dịch</label>
+                  <input id="sample-env-detail" class="sample-input" type="text"
+                    placeholder="VD: Nước khoáng Lavie, Dung dịch NaOH 0.01M, Đất pha muối..." />
+                </div>
+              </div>
+
+              <div class="sample-form-grid">
+                <div class="sample-field">
+                  <label for="sample-zone-name">Khu vực / Lô vườn (gom nhóm vẽ bản đồ)</label>
+                  <input id="sample-zone-name" class="sample-input" type="text"
+                    placeholder="VD: Lô A2 - Vườn Sầu Riêng Đồng Nai" />
+                </div>
+                <div class="sample-field">
+                  <label for="sample-point-label">Tên điểm cắm cảm biến</label>
+                  <input id="sample-point-label" class="sample-input" type="text"
+                    placeholder="VD: Điểm #1 - Góc Đông Bắc" />
+                </div>
+                <div class="sample-field">
+                  <label>Tọa độ GPS (Vĩ độ / Kinh độ)</label>
+                  <div style="display: flex; gap: 6px;">
+                    <input id="sample-lat" class="sample-input" type="number" step="any" placeholder="Lat (10.9465)" />
+                    <input id="sample-lng" class="sample-input" type="number" step="any" placeholder="Lng (107.0185)" />
+                    <button type="button" class="btn" onclick="fillBrowserGPS()" title="Lấy tọa độ GPS hiện tại"
+                      style="white-space: nowrap;">
+                      <i class="fa-solid fa-location-crosshairs"></i> GPS
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div style="font-size: 0.73rem; font-weight: 700; color: var(--text-muted);">Chọn nhanh mẫu môi trường:
+              </div>
+              <div class="preset-chip-row" id="sample-preset-chips"></div>
+
+              <div class="sample-form-grid" style="grid-template-columns: 2fr 1fr; align-items: end;">
+                <div class="sample-field">
+                  <label for="sample-note">Ghi chú bổ sung (tình trạng thực tế, người đo, mục đích...)</label>
+                  <input id="sample-note" class="sample-input" type="text"
+                    placeholder="VD: Test cảm biến pH sau khi hiệu chuẩn 2 điểm, đất có dấu hiệu hơi mặn..." />
+                </div>
+                <button type="submit" class="btn btn-primary" id="btn-submit-sample"
+                  style="height: 39px; justify-content: center;">
+                  <i class="fa-solid fa-floppy-disk"></i> Chốt &amp; Lưu Mẫu (MySQL + SQL Server)
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- BẢNG DANH SÁCH MẪU ĐO ĐÃ GẮN NHÃN -->
+          <div class="table-container" style="margin-bottom: 22px;">
+            <div class="table-toolbar">
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                <span style="font-weight: 700; color: var(--text-main); margin-right: 4px;"><i class="fa-solid fa-tags"
+                    style="color: var(--primary);"></i> Danh Sách Mẫu Đã Gắn Nhãn</span>
+                <button class="sample-filter-btn active" onclick="filterLabeledSamples('', this)">Tất cả</button>
+                <button class="sample-filter-btn" onclick="filterLabeledSamples('field_soil', this)">Đất vườn
+                  thật</button>
+                <button class="sample-filter-btn" onclick="filterLabeledSamples('test_soil', this)">Đất test</button>
+                <button class="sample-filter-btn" onclick="filterLabeledSamples('test_solution', this)">Dung dịch
+                  test</button>
+              </div>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <a id="btn-export-samples-csv" href="/api/v1/samples/export-csv" class="btn">
+                  <i class="fa-solid fa-file-csv"></i> Xuất CSV Mẫu Đã Gắn Nhãn
+                </a>
+                <button class="btn" onclick="loadLabeledSamples()">
+                  <i class="fa-solid fa-arrows-rotate"></i> Tải Lại
+                </button>
+              </div>
+            </div>
+            <div style="overflow-x: auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Thời Gian</th>
+                    <th>Vườn / Nguồn Đo</th>
+                    <th>Loại Mẫu</th>
+                    <th>Chi Tiết Môi Trường</th>
+                    <th>pH / EC / Ẩm / Nhiệt</th>
+                    <th>Nhãn Tình Trạng Tự Động</th>
+                    <th>Ghi Chú</th>
+                  </tr>
+                </thead>
+                <tbody id="samples-table-rows">
+                  <tr>
+                    <td colspan="8" style="text-align: center; padding: 20px;">Đang tải danh sách mẫu đo đa môi
+                      trường...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- BẢNG TELEMETRY THÔ 15 BẢN GHI GẦN NHẤT -->
+          <div class="table-container">
+            <div class="table-toolbar">
+              <div style="display: flex; gap: 10px; align-items: center;">
+                <span style="font-weight: 700; color: var(--text-main);">15 Bản Ghi Telemetry Gần Nhất (Liên Tục)</span>
+                <span class="pill-badge badge-info">Node: ESP32_SOIL_01</span>
+              </div>
+              <button class="btn" onclick="loadLogsTable()">
+                <i class="fa-solid fa-arrows-rotate"></i> Tải Lại Bảng
+              </button>
+            </div>
+            <div style="overflow-x: auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Thời Gian Thu Thập</th>
+                    <th>Độ Ẩm</th>
+                    <th>Nhiệt Độ</th>
+                    <th>Độ Chua pH</th>
+                    <th>Độ Dẫn Điện EC</th>
+                    <th>N - P - K (mg/kg)</th>
+                    <th>Trạng Thái</th>
+                  </tr>
+                </thead>
+                <tbody id="logs-table-rows">
+                  <tr>
+                    <td colspan="8" style="text-align: center; padding: 20px;">Đang tải dữ liệu telemetry...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- ====================================================
+         TAB 8: BẢN ĐỒ KHU VỰC ĐO ĐẠC (SPATIAL SOIL ZONE MAP)
+         ==================================================== -->
+    <div id="tab-8-map" class="tab-pane">
+      <div class="section-banner">
+        <div class="section-title-wrap">
+          <h2><i class="fa-solid fa-map-location-dot" style="color: var(--primary);"></i> Bản Đồ Khu Vực Đo Đạc Thổ Nhưỡng (GPS Mapping)</h2>
+          <p>Tự động gom các điểm cắm cảm biến cùng khu vực thành <strong>đa giác ranh giới lô vườn</strong>, tính diện tích (m²) &amp; vẽ bản đồ nhiệt phân vùng theo pH, EC, Độ ẩm</p>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button class="btn" onclick="toggleMapPickMode()" id="btn-map-pick-mode">
+            <i class="fa-solid fa-map-pin"></i> Chấm Điểm Mới Trên Bản Đồ
+          </button>
+          <button class="btn" onclick="seedDemoZoneMap()" id="btn-seed-demo-map">
+            <i class="fa-solid fa-wand-magic-sparkles"></i> Tạo 6 Điểm Demo Lô A2
+          </button>
+          <button class="btn btn-primary" onclick="loadZonesMapData()">
+            <i class="fa-solid fa-arrows-rotate"></i> Cập Nhật Bản Đồ
+          </button>
+        </div>
+      </div>
+
+      <!-- THANH ĐIỀU KHIỂN LỚP CHỈ SỐ & NỀN BẢN ĐỒ -->
+      <div class="map-toolbar">
+        <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+          <span style="font-size: 0.76rem; font-weight: 700; color: var(--text-muted); margin-right: 4px;">Lớp màu chỉ số:</span>
+          <button class="sample-filter-btn active" onclick="setMapMetricLayer('severity', this)">Tình trạng đất</button>
+          <button class="sample-filter-btn" onclick="setMapMetricLayer('ph', this)">Độ chua pH</button>
+          <button class="sample-filter-btn" onclick="setMapMetricLayer('ec', this)">Độ mặn EC</button>
+          <button class="sample-filter-btn" onclick="setMapMetricLayer('moisture', this)">Độ ẩm (%)</button>
+          <button class="sample-filter-btn" onclick="setMapMetricLayer('temperature', this)">Nhiệt độ (°C)</button>
+          <button class="sample-filter-btn" onclick="setMapMetricLayer('nitrogen', this)">Đạm (N)</button>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <select id="map-zone-select" class="sample-input" style="width: auto; min-width: 220px; padding: 6px 10px;" onchange="onZoneFilterChanged()">
+            <option value="">Tất cả khu vực đo</option>
+          </select>
+          <button class="sample-filter-btn active" id="btn-base-sat" onclick="switchMapBaseLayer('satellite')">
+            <i class="fa-solid fa-satellite"></i> Vệ tinh
+          </button>
+          <button class="sample-filter-btn" id="btn-base-osm" onclick="switchMapBaseLayer('street')">
+            <i class="fa-solid fa-road"></i> Đường phố
+          </button>
+        </div>
+      </div>
+
+      <div class="map-layout-grid">
+        <!-- BẢN ĐỒ LEAFLET -->
+        <div class="chart-card" style="padding: 14px;">
+          <div id="map-pick-banner" style="display: none; margin-bottom: 10px; padding: 9px 12px; border-radius: var(--radius-sm); background: var(--primary-subtle); border: 1px solid var(--primary-border); color: var(--primary-text); font-size: 0.8rem; font-weight: 600;">
+            <i class="fa-solid fa-hand-pointer"></i> Chế độ chấm điểm đang BẬT: Bấm trực tiếp vào bất kỳ vị trí nào trên bản đồ để ghim tọa độ đo cảm biến mới!
+          </div>
+          <div id="soil-zone-map"></div>
+          <div class="map-legend-bar" id="map-legend-bar">
+            <span><span class="legend-dot" style="background: #16A34A;"></span>Tối ưu / Đất tốt</span>
+            <span><span class="legend-dot" style="background: #F59E0B;"></span>Cần theo dõi (Hơi chua / Khô / EC khá cao)</span>
+            <span><span class="legend-dot" style="background: #DC2626;"></span>Cần xử lý cục bộ (Đất mặn / Chua nặng / Khô kiệt)</span>
+            <span style="margin-left: auto; font-weight: 600;" id="map-total-counter">0 khu vực • 0 điểm GPS</span>
+          </div>
+        </div>
+
+        <!-- CỘT PHÂN TÍCH KHU VỰC & CHẤM ĐIỂM NHANH -->
+        <div>
+          <div class="zone-side-card">
+            <div class="chart-header" style="margin-bottom: 10px;">
+              <h3><i class="fa-solid fa-draw-polygon" style="color: var(--primary);"></i> Khu Vực Đã Quét</h3>
+              <span class="pill-badge badge-info" id="zone-count-badge">0 vùng</span>
+            </div>
+            <div id="zones-side-list" style="max-height: 220px; overflow-y: auto;">
+              <div style="font-size: 0.8rem; color: var(--text-muted); text-align: center; padding: 14px;">
+                Chưa có điểm đo GPS nào. Bấm <strong>Tạo 6 Điểm Demo Lô A2</strong> hoặc chấm trực tiếp lên bản đồ!
+              </div>
+            </div>
+            <div id="zone-hotspot-panel"></div>
+          </div>
+
+          <!-- FORM GHIM ĐIỂM ĐO NHANH TRỰC TIẾP TỪ BẢN ĐỒ -->
+          <div class="zone-side-card">
+            <div class="chart-header" style="margin-bottom: 10px;">
+              <h3><i class="fa-solid fa-location-dot" style="color: #DC2626;"></i> Ghim Điểm Đo Tại Chỗ</h3>
+            </div>
+            <form id="map-quick-point-form" onsubmit="submitQuickMapPoint(event)" style="display: flex; flex-direction: column; gap: 9px;">
+              <div class="sample-field">
+                <label>Khu vực / Lô vườn *</label>
+                <input id="map-q-zone" class="sample-input" type="text" required value="Lô A2 - Vườn Sầu Riêng Đồng Nai" />
+              </div>
+              <div class="sample-field">
+                <label>Tên điểm cắm *</label>
+                <input id="map-q-point" class="sample-input" type="text" required placeholder="VD: Điểm #7 - Cạnh Tây" />
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                <div class="sample-field">
+                  <label>Vĩ độ (Lat) *</label>
+                  <input id="map-q-lat" class="sample-input" type="number" step="any" required placeholder="10.9465" />
+                </div>
+                <div class="sample-field">
+                  <label>Kinh độ (Lng) *</label>
+                  <input id="map-q-lng" class="sample-input" type="number" step="any" required placeholder="107.0185" />
+                </div>
+              </div>
+              <div class="sample-field">
+                <label>Ghi chú vị trí</label>
+                <input id="map-q-note" class="sample-input" type="text" placeholder="VD: Đo sau khi tưới 30 phút..." />
+              </div>
+              <button type="submit" class="btn btn-primary" style="justify-content: center;">
+                <i class="fa-solid fa-floppy-disk"></i> Lưu Điểm Vào Bản Đồ (Dual-DB)
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ====================================================
+         TAB 4: CHẨN ĐOÁN SINH LÝ ĐẤT (AI AGRONOMY)
+         ==================================================== -->
+        <div id="tab-4-agronomy" class="tab-pane">
+          <div class="section-banner">
+            <div class="section-title-wrap">
+              <h2><i class="fa-solid fa-dna" style="color: var(--primary);"></i> Cảm Biến Mềm & Chẩn Đoán Sinh Lý Đất
+                (XGBoost)</h2>
+              <p>Thuật toán Machine Learning dự đoán 4 chỉ số chuyên sâu và phân loại 6 bệnh lý vùng rễ non</p>
+            </div>
+            <button class="btn btn-primary" onclick="loadAgronomy()">
+              <i class="fa-solid fa-microchip"></i> Tái Chẩn Đoán
+            </button>
+          </div>
+
+          <!-- 4 SOFT-SENSING CARDS -->
+          <div class="grid-tier-1">
+            <div class="card-metric">
+              <div class="metric-header">
+                <div class="metric-icon-box icon-box-blue"><i class="fa-solid fa-wind"></i></div>
+                <div class="metric-meta">
+                  <span class="metric-name">Thâm Hụt Áp Suất Hơi (VPD)</span>
+                  <div class="metric-target-lbl">0.8 - 1.2 kPa</div>
+                </div>
+              </div>
+              <div class="metric-body">
+                <div class="metric-val-wrap">
+                  <span class="metric-num" id="soft-vpd">0.85</span>
+                  <span class="metric-unit">kPa</span>
+                </div>
+              </div>
+              <div class="metric-footer">
+                <span class="pill-badge badge-success">Thoát Hơi Tốt</span>
+                <span style="font-size: 0.72rem; color: var(--text-subtle);">Áp Suất Bốc Hơi</span>
+              </div>
+            </div>
+
+            <div class="card-metric">
+              <div class="metric-header">
+                <div class="metric-icon-box icon-box-red"><i class="fa-solid fa-lock"></i></div>
+                <div class="metric-meta">
+                  <span class="metric-name">Chỉ Số Khóa Dinh Dưỡng (OSI)</span>
+                  <div class="metric-target-lbl">&lt; 20%</div>
+                </div>
+              </div>
+              <div class="metric-body">
+                <div class="metric-val-wrap">
+                  <span class="metric-num" id="soft-osi">12</span>
+                  <span class="metric-unit">%</span>
+                </div>
+              </div>
+              <div class="metric-footer">
+                <span class="pill-badge badge-success">Không Khóa Khoáng</span>
+                <span style="font-size: 0.72rem; color: var(--text-subtle);">Độ Thông Thoáng</span>
+              </div>
+            </div>
+
+            <div class="card-metric">
+              <div class="metric-header">
+                <div class="metric-icon-box icon-box-emerald"><i class="fa-solid fa-water"></i></div>
+                <div class="metric-meta">
+                  <span class="metric-name">Tốc Độ Thấm Nước (I_inf)</span>
+                  <div class="metric-target-lbl">15 - 25 mm/h</div>
+                </div>
+              </div>
+              <div class="metric-body">
+                <div class="metric-val-wrap">
+                  <span class="metric-num" id="soft-inf">18.5</span>
+                  <span class="metric-unit">mm/h</span>
+                </div>
+              </div>
+              <div class="metric-footer">
+                <span class="pill-badge badge-success">Thấm Tự Nhiên</span>
+                <span style="font-size: 0.72rem; color: var(--text-subtle);">Thấm Tầng Rễ</span>
+              </div>
+            </div>
+
+            <div class="card-metric">
+              <div class="metric-header">
+                <div class="metric-icon-box icon-box-amber"><i class="fa-solid fa-chart-line-up"></i></div>
+                <div class="metric-meta">
+                  <span class="metric-name">Tốc Độ Ăn Phân (ΔNPK)</span>
+                  <div class="metric-target-lbl">Chuẩn Hấp Thu</div>
+                </div>
+              </div>
+              <div class="metric-body">
+                <div class="metric-val-wrap">
+                  <span class="metric-num" id="soft-dnpk">3.2</span>
+                  <span class="metric-unit">mg/kg/ngày</span>
+                </div>
+              </div>
+              <div class="metric-footer">
+                <span class="pill-badge badge-success">Hấp Thu Đều</span>
+                <span style="font-size: 0.72rem; color: var(--text-subtle);">Động Thái Trao Đổi</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- ROOT PATHOLOGY & FERTILIZER PLAN -->
+          <div class="charts-grid-2">
+            <div class="chart-card">
+              <div class="chart-header">
+                <h3><i class="fa-solid fa-virus" style="color: var(--red);"></i> Kết Quả Phân Loại 6 Bệnh Lý Vùng Rễ
+                  (XGBoost)</h3>
+              </div>
+              <div id="pathology-container" style="display: flex; flex-direction: column; gap: 14px;">
+                <!-- Rendered by JS -->
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <div class="chart-header">
+                <h3><i class="fa-solid fa-prescription-bottle-medical" style="color: var(--amber);"></i> Phác Đồ Nông
+                  Thịnh & Liều Lượng Đề Xuất</h3>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 12px; font-size: 0.84rem;">
+                <div
+                  style="background: var(--bg-card-subtle); padding: 12px 14px; border-radius: var(--radius-sm); border-left: 3px solid var(--amber);">
+                  <div style="font-weight: 700; color: var(--text-main);">1. Tinh vôi sữa Nano Nông Thịnh</div>
+                  <div style="color: var(--text-muted); margin-top: 2px;">Liều lượng: <strong>150 ml/gốc</strong> • Mục
+                    tiêu: Khử chua nhanh, nâng pH lên 6.5</div>
+                </div>
+                <div
+                  style="background: var(--bg-card-subtle); padding: 12px 14px; border-radius: var(--radius-sm); border-left: 3px solid var(--primary);">
+                  <div style="font-weight: 700; color: var(--text-main);">2. Humic Acid hoạt hóa sinh học</div>
+                  <div style="color: var(--text-muted); margin-top: 2px;">Liều lượng: <strong>50 ml/gốc</strong> • Mục
+                    tiêu: Kích thích nhú rễ tơ & giải độc nhôm sắt</div>
+                </div>
+                <div
+                  style="background: var(--bg-card-subtle); padding: 12px 14px; border-radius: var(--radius-sm); border-left: 3px solid var(--red);">
+                  <div style="font-weight: 700; color: var(--text-main);">3. Phân bón NPK 20-20-15 hòa tan</div>
+                  <div style="color: var(--text-muted); margin-top: 2px;">Khuyến cáo: <strong
+                      style="color: var(--red-text);">TẠM DỪNG BƠM CHO ĐẾN KHI pH &gt; 6.0</strong> để tránh xót rễ non.
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ====================================================
+         TAB 5: ĐIỀU KHIỂN PHẦN CỨNG (ACTUATOR & FUZZY)
+         ==================================================== -->
+        <div id="tab-5-actuators" class="tab-pane">
+          <div class="section-banner">
+            <div class="section-title-wrap">
+              <h2><i class="fa-solid fa-sliders" style="color: var(--primary);"></i> Bảng Điều Khiển Phần Cứng & Logic
+                Fuzzy AI</h2>
+              <p>Điều tiết chu kỳ Xung - Nghỉ rơ-le thiết bị theo độ ẩm thực tế và nhiệt độ vi khí hậu tầng rễ</p>
+            </div>
+            <div style="display: flex; align-items: center; gap: 12px;">
+              <span style="font-weight: 700; font-size: 0.85rem;">Chế Độ Điều Khiển:</span>
+              <label class="switch-ui">
+                <input type="checkbox" id="toggle-fuzzy" checked onchange="toggleFuzzy(this.checked)">
+                <span class="switch-slider"></span>
+              </label>
+              <span class="pill-badge badge-success" id="txt-fuzzy-mode">FUZZY AI TỰ ĐỘNG</span>
+            </div>
+          </div>
+
+          <!-- SENSOR DISLODGED ALERT BANNER -->
+          <div class="advisory-notice" style="border-left-color: var(--red); background: var(--red-subtle);">
+            <div class="advisory-icon-circle" style="background: var(--bg-card); color: var(--red);">
+              <i class="fa-solid fa-triangle-exclamation"></i>
+            </div>
+            <div class="advisory-body">
+              <h4 style="color: var(--red-text);">Khóa An Toàn Phần Cứng (Fail-Safe Interlock)</h4>
+              <p style="color: var(--red-text);">
+                Cơ chế tự động: Khi phát hiện độ ẩm tụt đột ngột về 0% hoặc mất tín hiệu RS485 (tuột đầu dò cảm biến),
+                hệ thống tự ngắt toàn bộ rơ-le máy bơm để chống úng rễ.
+              </p>
+              <button class="btn" style="margin-top: 8px; border-color: var(--red-border); color: var(--red-text);"
+                onclick="triggerSensorAnomaly()">
+                <i class="fa-solid fa-shield-halved"></i> Kiểm Thử Kích Hoạt Ngắt Khẩn Cấp
+              </button>
+            </div>
+          </div>
+
+          <!-- 5 DEVICES CARDS -->
+          <div class="actuators-grid" id="actuators-cards-grid">
+            <!-- Rendered by JS -->
+          </div>
+        </div>
+
+        <!-- ====================================================
+         TAB 6: TRẠM PHÊ DUYỆT TỰ ĐỘNG (HUMAN-IN-THE-LOOP)
+         ==================================================== -->
+        <div id="tab-6-approvals" class="tab-pane">
+          <div class="section-banner">
+            <div class="section-title-wrap">
+              <h2><i class="fa-solid fa-clipboard-check" style="color: var(--primary);"></i> Trạm Phê Duyệt Tự Động
+                (Human-in-the-Loop)</h2>
+              <p>Hệ thống AI Agent tự động quy đổi phác đồ kho nongthinh.vn, gom đơn ghép chuyến và dự thảo báo cáo kỹ
+                thuật khuyến nông</p>
+            </div>
+            <span class="pill-badge badge-info">3 Đề Xuất Đang Chờ Phê Duyệt</span>
+          </div>
+
+          <div id="approval-cards-list">
+            <!-- Rendered by JS -->
+          </div>
+        </div>
+
+        <!-- ====================================================
+         TAB 7: QUẢN LÝ TRẠM & VÙNG TRỒNG (DEVICE & CROPS)
+         ==================================================== -->
+        <div id="tab-7-config" class="tab-pane">
+          <div class="section-banner">
+            <div class="section-title-wrap">
+              <h2><i class="fa-solid fa-sliders-simple" style="color: var(--primary);"></i> Cấu Hình Thiết Bị & Ngưỡng
+                Chuẩn Cây Trồng</h2>
+              <p>Thiết lập danh sách các node cảm biến ESP32 và dải thông số sinh học lý tưởng cho từng giai đoạn sinh
+                trưởng</p>
+            </div>
+          </div>
+
+          <div class="charts-grid-2">
+            <!-- NODE ESP32 LIST -->
+            <div class="chart-card">
+              <div class="chart-header">
+                <h3><i class="fa-solid fa-tower-broadcast" style="color: var(--blue);"></i> Danh Sách Trạm Node Thu Thập
+                </h3>
+                <span class="pill-badge badge-success">3 Trạm Đã Cấu Hình</span>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 10px;" id="nodes-list-box">
+                <!-- Rendered by JS -->
+              </div>
+            </div>
+
+            <!-- CROP & THRESHOLD CONFIG -->
+            <div class="chart-card">
+              <div class="chart-header">
+                <h3><i class="fa-solid fa-sliders" style="color: var(--primary);"></i> Ngưỡng Chuẩn Nông Học Theo Giai
+                  Đoạn</h3>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 16px;">
+                <div>
+                  <label
+                    style="font-weight: 700; font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 6px;">Loại
+                    Cây Trồng & Giai Đoạn:</label>
+                  <select
+                    style="width: 100%; padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-card); color: var(--text-main); font-family: inherit;">
+                    <option>Sầu Riêng Monthong - Giai đoạn phục hồi sau thu hoạch</option>
+                    <option>Sầu Riêng Ri6 - Giai đoạn làm đọt & nhú mắt cua</option>
+                    <option>Sầu Riêng Monthong - Giai đoạn nuôi trái non</option>
+                  </select>
+                </div>
+
+                <div>
+                  <div style="display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 4px;">
+                    <span style="font-weight: 600;">Dải Ngưỡng Độ Chua pH An Toàn:</span>
+                    <span style="font-family: 'JetBrains Mono'; font-weight: 700; color: var(--primary);"
+                      id="lbl-ph-range">5.8 - 6.8 pH</span>
+                  </div>
+                  <input type="range" min="4.0" max="8.0" step="0.1" value="6.0"
+                    style="width: 100%; accent-color: var(--primary);" oninput="updateCfgLabels()">
+                </div>
+
+                <div>
+                  <div style="display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 4px;">
+                    <span style="font-weight: 600;">Dải Ngưỡng Độ Ẩm Đất Tối Ưu:</span>
+                    <span style="font-family: 'JetBrains Mono'; font-weight: 700; color: var(--blue);"
+                      id="lbl-moist-range">40% - 60%</span>
+                  </div>
+                  <input type="range" min="10" max="90" step="1" value="50"
+                    style="width: 100%; accent-color: var(--blue);" oninput="updateCfgLabels()">
+                </div>
+
+                <div>
+                  <div style="display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 4px;">
+                    <span style="font-weight: 600;">Dải Ngưỡng EC Khoáng Hòa Tan:</span>
+                    <span style="font-family: 'JetBrains Mono'; font-weight: 700; color: var(--purple);"
+                      id="lbl-ec-range">450 - 950 µS/cm</span>
+                  </div>
+                  <input type="range" min="100" max="2000" step="20" value="700"
+                    style="width: 100%; accent-color: var(--purple);" oninput="updateCfgLabels()">
+                </div>
+
+                <div style="display: flex; gap: 10px; margin-top: 10px;">
+                  <button class="btn btn-primary" style="flex: 1; justify-content: center;" onclick="saveConfig()">
+                    <i class="fa-solid fa-floppy-disk"></i> Lưu Cấu Hình Ngưỡng
+                  </button>
+                  <button class="btn" onclick="resetConfig()">
+                    <i class="fa-solid fa-arrow-rotate-left"></i> Đặt Lại Mặc Định
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </main>
+    </div>
+  </div>
+
+  <div id="global-toast">Thông báo hệ thống</div>
+
+  <!-- ========================================================
+       FRONTEND LOGIC & DATA SYNCHRONIZATION
+       ======================================================== -->
+  <script>
+    // THEME MANAGEMENT (LIGHT / DARK)
+    function toggleTheme() {
+      const html = document.documentElement;
+      const current = html.getAttribute('data-theme') || 'light';
+      const next = current === 'light' ? 'dark' : 'light';
+      html.setAttribute('data-theme', next);
+      localStorage.setItem('soil-theme', next);
+      document.getElementById('theme-icon').className = next === 'light' ? 'fa-solid fa-moon' : 'fa-solid fa-sun';
+
+      // Update charts for theme contrast if initialized
+      if (chartEnv && chartChem) {
+        initForecastCharts();
+      }
+      if (chartQuickEnv && chartQuickChem) {
+        initQuickCharts();
+      }
+    }
+
+    // Restore saved theme on load
+    const savedTheme = localStorage.getItem('soil-theme');
+    if (savedTheme) {
+      document.documentElement.setAttribute('data-theme', savedTheme);
+      document.addEventListener('DOMContentLoaded', () => {
+        const icon = document.getElementById('theme-icon');
+        if (icon) icon.className = savedTheme === 'light' ? 'fa-solid fa-moon' : 'fa-solid fa-sun';
+      });
+    }
+
+    // TAB NAVIGATION
+    function switchNav(tabId) {
+      document.querySelectorAll('.tab-pane').forEach(el => el.classList.remove('active'));
+      document.querySelectorAll('.nav-tab-btn').forEach(el => el.classList.remove('active'));
+
+      const target = document.getElementById(tabId);
+      if (target) target.classList.add('active');
+
+      const btn = Array.from(document.querySelectorAll('.nav-tab-btn')).find(b => b.getAttribute('onclick').includes(tabId));
+      if (btn) {
+        btn.classList.add('active');
+        const topTitle = document.getElementById('topbar-active-title');
+        if (topTitle) topTitle.innerText = btn.innerText.trim();
+      }
+
+      if (tabId === 'tab-2-forecast') {
+        setTimeout(initForecastCharts, 80);
+      }
+      if (tabId === 'tab-8-map') {
+        setTimeout(() => {
+          initSoilZoneMap();
+          if (soilZoneMap) soilZoneMap.invalidateSize();
+          loadZonesMapData();
+        }, 90);
+      }
+    }
+
+    function notify(msg) {
+      const t = document.getElementById('global-toast');
+      t.innerText = msg;
+      t.style.display = 'block';
+      setTimeout(() => { t.style.display = 'none'; }, 2800);
+    }
+
+    let chartEnv = null;
+    let chartChem = null;
+    let chartQuickEnv = null;
+    let chartQuickChem = null;
+    let latestTelemetryData = null;
+    let activeSampleTypeFilter = '';
+
+    // TAB 1: FETCH LATEST
+    async function loadLatestTelemetry() {
+      try {
+        const res = await fetch('/api/v1/telemetry/latest?device_id=ESP32_SOIL_01');
+        if (!res.ok) return;
+        const d = await res.json();
+        latestTelemetryData = d;
+        updateSampleLivePreview();
+
+        document.getElementById('meta-time').innerText = new Date(d.created_at).toLocaleTimeString('vi-VN');
+        document.getElementById('meta-id').innerText = '#' + d.id;
+
+        document.getElementById('val-moist').innerText = d.moisture.toFixed(1);
+        document.getElementById('val-temp').innerText = d.temperature.toFixed(1);
+        document.getElementById('val-ph').innerText = d.ph.toFixed(1);
+        document.getElementById('val-ec').innerText = Math.round(d.ec);
+        document.getElementById('val-n').innerText = Math.round(d.nitrogen || 53);
+        document.getElementById('val-p').innerText = Math.round(d.phosphorus || 32);
+        document.getElementById('val-k').innerText = Math.round(d.potassium || 92);
+
+        // Update progress range bar widths
+        const moistPct = Math.min(100, Math.max(10, d.moisture));
+        const tempPct = Math.min(100, Math.max(10, (d.temperature / 45) * 100));
+        const phPct = Math.min(100, Math.max(10, ((d.ph - 3) / 6) * 100));
+        const ecPct = Math.min(100, Math.max(10, (d.ec / 1500) * 100));
+        const nPct = Math.min(100, Math.max(10, ((d.nitrogen || 53) / 100) * 100));
+        const pPct = Math.min(100, Math.max(10, ((d.phosphorus || 32) / 70) * 100));
+        const kPct = Math.min(100, Math.max(10, ((d.potassium || 92) / 160) * 100));
+
+        const elMoist = document.getElementById('bar-moist');
+        if (elMoist) elMoist.style.width = moistPct + '%';
+        const elTemp = document.getElementById('bar-temp');
+        if (elTemp) elTemp.style.width = tempPct + '%';
+        const elPh = document.getElementById('bar-ph');
+        if (elPh) elPh.style.width = phPct + '%';
+        const elEc = document.getElementById('bar-ec');
+        if (elEc) elEc.style.width = ecPct + '%';
+        const elN = document.getElementById('bar-n');
+        if (elN) elN.style.width = nPct + '%';
+        const elP = document.getElementById('bar-p');
+        if (elP) elP.style.width = pPct + '%';
+        const elK = document.getElementById('bar-k');
+        if (elK) elK.style.width = kPct + '%';
+
+        // Update badge labels
+        setBadge('badge-moist', d.moisture >= 40 && d.moisture <= 60, 'Tối Ưu', 'Cần Tưới Ẩm');
+        setBadge('badge-temp', d.temperature >= 22 && d.temperature <= 32, 'Phù Hợp', 'Sốc Nhiệt');
+        setBadge('badge-ph', d.ph >= 6.0 && d.ph <= 7.0, 'Lý Tưởng', d.ph < 6 ? 'Chua Phèn' : 'Kiềm Hóa');
+        setBadge('badge-ec', d.ec >= 450 && d.ec <= 950, 'Dinh Dưỡng Tốt', d.ec < 450 ? 'Nghèo Khoáng' : 'Nhiễm Mặn');
+
+        // Advisory message
+        const adv = document.getElementById('adv-content');
+        if (d.ph < 5.8) {
+          adv.innerHTML = `<strong>Cảnh báo độ chua pH thấp (${d.ph}).</strong> Tầng rễ non có nguy cơ bị khóa lân và tổn thương; đề xuất kích hoạt bơm tưới tinh vôi sữa Nano Nông Thịnh để nâng pH lên dải an toàn 6.5.`;
+        } else if (d.moisture < 42) {
+          adv.innerHTML = `<strong>Độ ẩm tầng đất mặt thấp (${d.moisture}%).</strong> Đất đang thiếu nước; hệ thống Fuzzy AI sẽ điều tiết chu kỳ xung tưới ẩm 15s để làm dịu nhiệt rễ.`;
+        } else {
+          adv.innerHTML = `<strong>Thổ nhưỡng đạt trạng thái lý tưởng!</strong> Độ ẩm ${d.moisture}%, pH ${d.ph} và độ dẫn điện ${Math.round(d.ec)} µS/cm rất thuận lợi cho cây sinh trưởng đọt non và nuôi trái khỏe mạnh.`;
+        }
+      } catch (err) {
+        console.warn('Sync telemetry:', err);
+      }
+    }
+
+    function setBadge(id, isGood, goodTxt, warnTxt) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.className = isGood ? 'pill-badge badge-success' : 'pill-badge badge-warn';
+      el.innerText = isGood ? goodTxt : warnTxt;
+    }
+
+    // TAB 1: QUICK CHARTS
+    async function initQuickCharts() {
+      try {
+        const res = await fetch('/api/v1/telemetry/history?device_id=ESP32_SOIL_01&limit=15');
+        const list = (await res.json()).reverse();
+
+        const labels = list.map(d => new Date(d.created_at).toLocaleTimeString('vi-VN'));
+        const mData = list.map(d => d.moisture);
+        const tData = list.map(d => d.temperature);
+        const phData = list.map(d => d.ph);
+        const ecData = list.map(d => d.ec);
+
+        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        const gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)';
+        const textColor = isDark ? '#9ca3af' : '#64748b';
+
+        // Quick Env Chart
+        const ctxQEnv = document.getElementById('chart-quick-env').getContext('2d');
+        if (chartQuickEnv) chartQuickEnv.destroy();
+        chartQuickEnv = new Chart(ctxQEnv, {
+          type: 'line',
+          data: {
+            labels: labels,
+            datasets: [
+              { label: 'Độ ẩm (%)', data: mData, borderColor: '#0284c7', backgroundColor: 'rgba(2, 132, 199, 0.08)', fill: true, borderWidth: 2, tension: 0.3, pointRadius: 2.5 },
+              { label: 'Nhiệt độ (°C)', data: tData, borderColor: '#ea580c', backgroundColor: 'rgba(234, 88, 12, 0.05)', fill: true, borderWidth: 2, tension: 0.3, pointRadius: 2.5 }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { position: 'top', labels: { color: textColor, font: { size: 11 } } } },
+            scales: {
+              x: { grid: { color: gridColor }, ticks: { color: textColor, font: { size: 10 } } },
+              y: { grid: { color: gridColor }, ticks: { color: textColor, font: { size: 11 } } }
+            }
+          }
+        });
+
+        // Quick Chem Chart
+        const ctxQChem = document.getElementById('chart-quick-chem').getContext('2d');
+        if (chartQuickChem) chartQuickChem.destroy();
+        chartQuickChem = new Chart(ctxQChem, {
+          type: 'line',
+          data: {
+            labels: labels,
+            datasets: [
+              { label: 'Độ chua pH', data: phData, borderColor: '#059669', borderWidth: 2, tension: 0.3, yAxisID: 'y', pointRadius: 2.5 },
+              { label: 'EC (µS/cm)', data: ecData, borderColor: '#7c3aed', borderWidth: 2, tension: 0.3, yAxisID: 'y1', pointRadius: 2.5 }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { position: 'top', labels: { color: textColor, font: { size: 11 } } } },
+            scales: {
+              x: { grid: { color: gridColor }, ticks: { color: textColor, font: { size: 10 } } },
+              y: { position: 'left', grid: { color: gridColor }, ticks: { color: textColor } },
+              y1: { position: 'right', grid: { drawOnChartArea: false }, ticks: { color: textColor } }
+            }
+          }
+        });
+      } catch (err) {
+        console.warn('Quick charts:', err);
+      }
+    }
+
+    // TAB 2: FORECAST CHARTS (BI-LSTM)
+    async function initForecastCharts() {
+      try {
+        const [histRes, foreRes] = await Promise.all([
+          fetch('/api/v1/telemetry/history?device_id=ESP32_SOIL_01&limit=15'),
+          fetch('/api/v1/ai/forecast?device_id=ESP32_SOIL_01')
+        ]);
+
+        const hist = (await histRes.json()).reverse();
+        const fore = await foreRes.json();
+
+        const labels = hist.map(d => new Date(d.created_at).toLocaleTimeString('vi-VN'));
+        const mActual = hist.map(d => d.moisture);
+        const tActual = hist.map(d => d.temperature);
+        const phActual = hist.map(d => d.ph);
+        const ecActual = hist.map(d => d.ec);
+
+        fore.forecast.forEach(f => {
+          labels.push(f.timestamp + ' (Dự báo)');
+          mActual.push(null);
+          tActual.push(null);
+          phActual.push(null);
+          ecActual.push(null);
+        });
+
+        const mFore = Array(hist.length - 1).fill(null);
+        mFore.push(hist[hist.length - 1].moisture);
+        fore.forecast.forEach(f => mFore.push(f.moisture));
+
+        const tFore = Array(hist.length - 1).fill(null);
+        tFore.push(hist[hist.length - 1].temperature);
+        fore.forecast.forEach(f => tFore.push(f.temperature));
+
+        const phFore = Array(hist.length - 1).fill(null);
+        phFore.push(hist[hist.length - 1].ph);
+        fore.forecast.forEach(f => phFore.push(f.ph));
+
+        const ecFore = Array(hist.length - 1).fill(null);
+        ecFore.push(hist[hist.length - 1].ec);
+        fore.forecast.forEach(f => ecFore.push(f.ec));
+
+        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        const gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)';
+        const textColor = isDark ? '#9ca3af' : '#64748b';
+
+        // Env Forecast Chart
+        const ctxEnv = document.getElementById('chart-forecast-env').getContext('2d');
+        if (chartEnv) chartEnv.destroy();
+        chartEnv = new Chart(ctxEnv, {
+          type: 'line',
+          data: {
+            labels: labels,
+            datasets: [
+              { label: 'Độ ẩm thực tế (%)', data: mActual, borderColor: '#0284c7', borderWidth: 2.2, tension: 0.25, pointRadius: 3 },
+              { label: 'Dự báo Bi-LSTM 30m (%)', data: mFore, borderColor: '#0284c7', borderDash: [6, 4], borderWidth: 2.2, pointRadius: 4, pointBackgroundColor: '#0284c7' },
+              { label: 'Nhiệt độ (°C)', data: tActual, borderColor: '#ea580c', borderWidth: 2.2, tension: 0.25, pointRadius: 3 },
+              { label: 'Dự báo Nhiệt độ 30m (°C)', data: tFore, borderColor: '#ea580c', borderDash: [6, 4], borderWidth: 2.2, pointRadius: 4, pointBackgroundColor: '#ea580c' }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { labels: { color: textColor, font: { size: 11 } } } },
+            scales: {
+              x: { grid: { color: gridColor }, ticks: { color: textColor, font: { size: 10 } } },
+              y: { grid: { color: gridColor }, ticks: { color: textColor, font: { size: 11 } } }
+            }
+          }
+        });
+
+        // Chem Forecast Chart
+        const ctxChem = document.getElementById('chart-forecast-chem').getContext('2d');
+        if (chartChem) chartChem.destroy();
+        chartChem = new Chart(ctxChem, {
+          type: 'line',
+          data: {
+            labels: labels,
+            datasets: [
+              { label: 'Độ chua pH thực tế', data: phActual, borderColor: '#059669', borderWidth: 2.2, yAxisID: 'y', pointRadius: 3 },
+              { label: 'Dự báo pH 30m', data: phFore, borderColor: '#059669', borderDash: [6, 4], borderWidth: 2.2, yAxisID: 'y', pointRadius: 4, pointBackgroundColor: '#059669' },
+              { label: 'EC thực tế (µS/cm)', data: ecActual, borderColor: '#7c3aed', borderWidth: 2.2, yAxisID: 'y1', pointRadius: 3 },
+              { label: 'Dự báo EC 30m', data: ecFore, borderColor: '#7c3aed', borderDash: [6, 4], borderWidth: 2.2, yAxisID: 'y1', pointRadius: 4, pointBackgroundColor: '#7c3aed' }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { labels: { color: textColor, font: { size: 11 } } } },
+            scales: {
+              x: { grid: { color: gridColor }, ticks: { color: textColor, font: { size: 10 } } },
+              y: { position: 'left', grid: { color: gridColor }, ticks: { color: textColor } },
+              y1: { position: 'right', grid: { drawOnChartArea: false }, ticks: { color: textColor } }
+            }
+          }
+        });
+      } catch (err) {
+        console.warn('Forecast charts:', err);
+      }
+    }
+
+    // TAB 3: LOGS TABLE
+    async function loadLogsTable() {
+      try {
+        const res = await fetch('/api/v1/telemetry/history?device_id=ESP32_SOIL_01&limit=15');
+        const list = await res.json();
+        const tbody = document.getElementById('logs-table-rows');
+        tbody.innerHTML = '';
+
+        list.forEach(row => {
+          const tr = document.createElement('tr');
+          const t = new Date(row.created_at).toLocaleTimeString('vi-VN') + ' - ' + new Date(row.created_at).toLocaleDateString('vi-VN');
+          const isOptimal = row.ph >= 6.0 && row.ph <= 7.0 && row.moisture >= 40;
+
+          tr.innerHTML = `
+            <td><strong>#${row.id}</strong></td>
+            <td>${t}</td>
+            <td style="color: #0284c7; font-weight: 700;">${row.moisture.toFixed(1)}%</td>
+            <td style="color: #ea580c; font-weight: 700;">${row.temperature.toFixed(1)}°C</td>
+            <td style="color: #059669; font-weight: 700;">${row.ph.toFixed(1)}</td>
+            <td style="color: #7c3aed; font-weight: 700;">${Math.round(row.ec)}</td>
+            <td>${Math.round(row.nitrogen || 53)} - ${Math.round(row.phosphorus || 32)} - ${Math.round(row.potassium || 92)}</td>
+            <td><span class="pill-badge ${isOptimal ? 'badge-success' : 'badge-warn'}">${isOptimal ? 'Tối Ưu' : 'Cần Chú Ý'}</span></td>
+          `;
+          tbody.appendChild(tr);
+        });
+      } catch (err) {
+        console.warn('Logs table:', err);
+      }
+    }
+
+    // TAB 4: AGRONOMY (SOFT-SENSING & XGBOOST)
+    async function loadAgronomy() {
+      try {
+        const [softRes, diagRes] = await Promise.all([
+          fetch('/api/v1/ai/soft-sensing?device_id=ESP32_SOIL_01'),
+          fetch('/api/v1/ai/diagnostics?device_id=ESP32_SOIL_01')
+        ]);
+        const soft = await softRes.json();
+        const diag = await diagRes.json();
+
+        document.getElementById('soft-vpd').innerText = soft.vpd.value;
+        document.getElementById('soft-osi').innerText = soft.osi.value;
+        document.getElementById('soft-inf').innerText = soft.infiltration_rate.value;
+        document.getElementById('soft-dnpk').innerText = soft.delta_npk.value;
+
+        const pathBox = document.getElementById('pathology-container');
+        pathBox.innerHTML = '';
+
+        diag.pathology_probabilities.forEach(p => {
+          const pct = Math.round(p.prob * 100);
+          const isFlag = p.flagged || false;
+          pathBox.innerHTML += `
+            <div>
+              <div style="display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 5px;">
+                <span style="font-weight: ${isFlag ? '700' : '500'}; color: ${isFlag ? 'var(--red-text)' : 'var(--text-main)'};">
+                  ${isFlag ? '⚠️ ' : ''}${p.name}
+                </span>
+                <span style="font-family: 'JetBrains Mono'; font-weight: 700; color: ${isFlag ? 'var(--red-text)' : 'var(--text-muted)'};">${pct}%</span>
+              </div>
+              <div style="height: 6px; background: var(--bg-card-subtle); border-radius: 4px; overflow: hidden; border: 1px solid var(--border);">
+                <div style="width: ${pct}%; height: 100%; background: ${isFlag ? 'var(--red)' : 'var(--primary)'}; border-radius: 3px;"></div>
+              </div>
+            </div>
+          `;
+        });
+      } catch (err) {
+        console.warn('Agronomy sync:', err);
+      }
+    }
+
+    function mockScenario(type) {
+      if (type === 'ACID') {
+        notify('Kích hoạt kịch bản thử nghiệm: Đất bị chua phèn cấp tính (pH 4.8)');
+        document.getElementById('val-ph').innerText = '4.8';
+        document.getElementById('badge-ph').className = 'pill-badge badge-danger';
+        document.getElementById('badge-ph').innerText = 'Chua Phèn Nặng';
+      } else {
+        notify('Kích hoạt kịch bản thử nghiệm: Đất đạt trạng thái tối ưu (pH 6.5)');
+        document.getElementById('val-ph').innerText = '6.5';
+        document.getElementById('badge-ph').className = 'pill-badge badge-success';
+        document.getElementById('badge-ph').innerText = 'Lý Tưởng';
+      }
+    }
+
+    // TAB 5: ACTUATORS
+    async function loadActuators() {
+      try {
+        const res = await fetch('/api/v1/actuators/status');
+        const d = await res.json();
+        const grid = document.getElementById('actuators-cards-grid');
+        grid.innerHTML = '';
+
+        d.devices.forEach(dev => {
+          const isOn = dev.state === 'ON';
+          grid.innerHTML += `
+            <div class="actuator-item">
+              <div class="actuator-header">
+                <div>
+                  <div class="actuator-name">${dev.name}</div>
+                  <div class="actuator-sub">${dev.type}</div>
+                </div>
+                <label class="switch-ui">
+                  <input type="checkbox" ${isOn ? 'checked' : ''} onchange="toggleRelay('${dev.id}', this.checked)">
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+              <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 10px;">
+                <span>${dev.pulse_timing}</span>
+                <span class="pill-badge ${isOn ? 'badge-success' : 'badge-info'}">${dev.state}</span>
+              </div>
+            </div>
+          `;
+        });
+      } catch (err) {
+        console.warn('Actuators sync:', err);
+      }
+    }
+
+    function toggleRelay(id, state) {
+      notify(`Đã chuyển trạng thái thiết bị [${id}] sang ${state ? 'BẬT' : 'TẮT'}`);
+    }
+
+    function toggleFuzzy(val) {
+      document.getElementById('txt-fuzzy-mode').innerText = val ? 'FUZZY AI TỰ ĐỘNG' : 'THỦ CÔNG';
+      document.getElementById('txt-fuzzy-mode').className = val ? 'pill-badge badge-success' : 'pill-badge badge-warn';
+      notify(`Đã đổi chế độ điều khiển: ${val ? 'Fuzzy Logic Tự Động' : 'Thủ Công (Manual)'}`);
+    }
+
+    function triggerSensorAnomaly() {
+      notify('⚠️ CẢNH BÁO: Phát hiện tuột cảm biến! Đã ngắt khẩn cấp rơ-le máy bơm để bảo vệ rễ!');
+      document.querySelectorAll('#actuators-cards-grid input').forEach(i => i.checked = false);
+    }
+
+    // TAB 6: APPROVALS
+    async function loadApprovals() {
+      try {
+        const res = await fetch('/api/v1/approvals/cards');
+        const cards = await res.json();
+        const box = document.getElementById('approval-cards-list');
+        box.innerHTML = '';
+
+        cards.forEach(c => {
+          let detailsHtml = '';
+          if (c.type === 'WAREHOUSE_COMBO') {
+            detailsHtml = `
+              <div style="margin-top: 8px; font-size: 0.82rem; color: var(--text-muted);">
+                <div><strong>Nhà vườn tiếp nhận:</strong> ${c.details.target_farm}</div>
+                <div><strong>Bộ phân bón:</strong> ${c.details.combo_name} (${c.details.items ? c.details.items.join(', ') : ''})</div>
+                <div><strong>Tổng giá trị dự toán:</strong> <span style="color: var(--primary); font-weight: 700;">${c.details.total_value}</span> • Trạng thái: ${c.details.stock_status}</div>
+              </div>
+            `;
+          } else if (c.type === 'LOGISTICS_GROUPING') {
+            detailsHtml = `
+              <div style="margin-top: 8px; font-size: 0.82rem; color: var(--text-muted);">
+                <div><strong>Lộ trình ghép tuyến:</strong> ${c.details.route}</div>
+                <div><strong>Tổng tải trọng xe:</strong> ${c.details.total_cargo_weight} • Hiệu quả: <span style="color: var(--primary); font-weight: 700;">${c.details.cost_saving}</span></div>
+                <div><strong>Dự kiến giao hàng:</strong> ${c.details.estimated_delivery}</div>
+              </div>
+            `;
+          } else {
+            detailsHtml = `
+              <div style="margin-top: 8px; font-size: 0.82rem; color: var(--text-muted);">
+                <div><strong>Tiêu đề khuyến nông:</strong> "${c.details.headline}"</div>
+                <div><strong>Kênh phát hành:</strong> ${c.details.channels} • Điểm SEO: <span style="color: var(--purple); font-weight: 700;">${c.details.seo_score}</span></div>
+              </div>
+            `;
+          }
+
+          box.innerHTML += `
+            <div class="approval-card" id="card-${c.id}">
+              <div class="approval-top">
+                <span class="pill-badge badge-${c.badge_color || 'info'}">${c.badge}</span>
+                <span style="font-size: 0.75rem; color: var(--text-subtle); font-family: 'JetBrains Mono';">${c.id}</span>
+              </div>
+              <h4 style="font-size: 1rem; font-weight: 700; color: var(--text-main); margin-bottom: 4px;">${c.title}</h4>
+              <p style="font-size: 0.83rem; color: var(--text-muted);">${c.subtitle}</p>
+              ${detailsHtml}
+              <div class="approval-actions" id="acts-${c.id}">
+                <button class="btn btn-primary" onclick="actionApprove('${c.id}')"><i class="fa-solid fa-check"></i> Phê Duyệt 1-Chạm</button>
+                <button class="btn" onclick="actionEdit('${c.id}')"><i class="fa-solid fa-pen-to-square"></i> Chỉnh Sửa</button>
+                <button class="btn" style="color: var(--red-text);" onclick="actionReject('${c.id}')"><i class="fa-solid fa-xmark"></i> Từ Chối</button>
+              </div>
+            </div>
+          `;
+        });
+      } catch (err) {
+        console.warn('Approvals sync:', err);
+      }
+    }
+
+    function actionApprove(id) {
+      notify(`Đã phê duyệt thành công đề xuất [${id}]!`);
+      const b = document.getElementById(`acts-${id}`);
+      if (b) b.innerHTML = `<span class="pill-badge badge-success" style="width: 100%; justify-content: center; padding: 8px;">✓ ĐÃ PHÊ DUYỆT THÀNH CÔNG</span>`;
+    }
+
+    function actionEdit(id) {
+      notify(`Mở giao diện tinh chỉnh chi tiết cho đề xuất [${id}]...`);
+    }
+
+    function actionReject(id) {
+      notify(`Đã từ chối đề xuất [${id}]!`);
+      const b = document.getElementById(`acts-${id}`);
+      if (b) b.innerHTML = `<span class="pill-badge badge-danger" style="width: 100%; justify-content: center; padding: 8px;">✕ ĐÃ TỪ CHỐI</span>`;
+    }
+
+    // TAB 7: CONFIG NODES & SLIDERS
+    async function loadConfigNodes() {
+      try {
+        const res = await fetch('/api/v1/config/nodes');
+        const nodes = await res.json();
+        const box = document.getElementById('nodes-list-box');
+        box.innerHTML = '';
+
+        nodes.forEach(n => {
+          const isLive = n.status === 'ONLINE';
+          box.innerHTML += `
+            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px; display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <strong style="color: var(--text-main); font-size: 0.88rem;">${n.id} • ${n.name}</strong>
+                <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
+                  ${n.crop} • Pin: ${n.battery} • Wi-Fi RSSI: ${n.wifi_rssi}
+                </div>
+              </div>
+              <span class="pill-badge ${isLive ? 'badge-success' : 'badge-info'}">${n.status}</span>
+            </div>
+          `;
+        });
+      } catch (err) {
+        console.warn('Config nodes sync:', err);
+      }
+    }
+
+    function updateCfgLabels() {
+      // Feedback for user drag
+    }
+
+    function saveConfig() {
+      notify('Đã lưu cấu hình ngưỡng nông học cho trạm quan trắc thành công!');
+    }
+
+    function resetConfig() {
+      notify('Đã khôi phục cài đặt mặc định của hệ thống!');
+    }
+
+    // MULTI-ENVIRONMENT SAMPLES & NOTES (TAB 3)
+    const SAMPLE_PRESETS = {
+      field_soil: [
+        'Đất vườn sầu riêng (lô A2)',
+        'Đất vườn rau cải / màu',
+        'Đất vườn cây ăn trái tầng rễ mặt',
+        'Đất trồng chậu / nhà màng'
+      ],
+      test_soil: [
+        'Đất pha muối (test đất mặn)',
+        'Đất pha phèn / giấm (test đất chua)',
+        'Đất pha vôi bột (test đất kiềm)',
+        'Đất sấy khô (test thiếu ẩm)',
+        'Đất tưới ngập nước (test úng)'
+      ],
+      test_solution: [
+        'Nước khoáng Lavie (EC nền)',
+        'Dung dịch NaOH loãng (test kiềm)',
+        'Dung dịch giấm / axit nhẹ (test chua)',
+        'Nước muối loãng (test EC cao)',
+        'Nước cất chuẩn (baseline)'
+      ]
+    };
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function jumpToSampleRecorder() {
+      switchNav('tab-3-logs');
+      setTimeout(() => {
+        const card = document.getElementById('sample-recorder-card');
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const input = document.getElementById('sample-farm-owner');
+        if (input) input.focus();
+      }, 80);
+    }
+
+    function renderSamplePresets() {
+      const sel = document.getElementById('sample-type');
+      const wrap = document.getElementById('sample-preset-chips');
+      if (!sel || !wrap) return;
+      const list = SAMPLE_PRESETS[sel.value] || [];
+      wrap.innerHTML = list.map(item => `
+        <button type="button" class="preset-chip" onclick="applySamplePreset('${escapeHtml(item)}', this)">
+          ${escapeHtml(item)}
+        </button>
+      `).join('');
+      updateSampleLivePreview();
+    }
+
+    function applySamplePreset(text, btnEl) {
+      const input = document.getElementById('sample-env-detail');
+      if (input) input.value = text;
+      document.querySelectorAll('#sample-preset-chips .preset-chip').forEach(b => b.classList.remove('active'));
+      if (btnEl) btnEl.classList.add('active');
+    }
+
+    function previewAutoTags(sampleType, d) {
+      if (!d) return 'Chờ dữ liệu cảm biến...';
+      const tags = [];
+      const ph = Number(d.ph || 0);
+      const ec = Number(d.ec || 0);
+      const moist = Number(d.moisture || 0);
+      if (sampleType === 'test_solution') {
+        if (ph < 5.5) tags.push('Dung dịch chua (axit)');
+        else if (ph > 7.8) tags.push('Dung dịch kiềm (NaOH/bazơ)');
+        else tags.push('Dung dịch trung tính');
+        if (ec >= 1500) tags.push('Dung dịch muối/EC rất cao');
+        else if (ec >= 200 && ec <= 700) tags.push('EC khoáng nền (nước khoáng)');
+      } else {
+        if (ec >= 1500) tags.push('Đất mặn');
+        else if (ec >= 1000) tags.push('Đất hơi mặn / EC cao');
+        if (ph < 4.5) tags.push('Đất chua nặng (phèn)');
+        else if (ph < 5.5) tags.push('Đất chua');
+        else if (ph > 7.5) tags.push('Đất kiềm');
+        if (moist < 30) tags.push('Đất khô');
+        else if (moist > 75) tags.push('Đất úng / rất ướt');
+        if (tags.length === 0) tags.push('Đất tốt / Cân bằng');
+      }
+      return 'Dự kiến nhãn: ' + tags.join(' • ');
+    }
+
+    function updateSampleLivePreview() {
+      const d = latestTelemetryData;
+      if (!d) return;
+      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+      setTxt('snap-moist', Number(d.moisture).toFixed(1));
+      setTxt('snap-temp', Number(d.temperature).toFixed(1));
+      setTxt('snap-ph', Number(d.ph).toFixed(2));
+      setTxt('snap-ec', Math.round(Number(d.ec)));
+      setTxt('snap-npk', `${Math.round(d.nitrogen || 0)}/${Math.round(d.phosphorus || 0)}/${Math.round(d.potassium || 0)}`);
+      const sel = document.getElementById('sample-type');
+      setTxt('snap-auto-preview', previewAutoTags(sel ? sel.value : 'field_soil', d));
+    }
+
+    function getConditionBadgeClass(tag) {
+      const t = (tag || '').toLowerCase();
+      if (t.includes('mặn') || t.includes('chua nặng') || t.includes('axit') || t.includes('úng') || t.includes('rất cao')) return 'badge-danger';
+      if (t.includes('chua') || t.includes('kiềm') || t.includes('khô') || t.includes('nghèo') || t.includes('naoh')) return 'badge-warning';
+      if (t.includes('tốt') || t.includes('cân bằng') || t.includes('trung tính')) return 'badge-success';
+      return 'badge-info';
+    }
+
+    function getSampleTypeBadge(sampleType, label) {
+      if (sampleType === 'field_soil') return `<span class="pill-badge badge-success">${escapeHtml(label || 'Đất vườn thật')}</span>`;
+      if (sampleType === 'test_soil') return `<span class="pill-badge badge-warning">${escapeHtml(label || 'Đất test')}</span>`;
+      return `<span class="pill-badge badge-info">${escapeHtml(label || 'Dung dịch test')}</span>`;
+    }
+
+    async function submitLabeledSample(ev) {
+      ev.preventDefault();
+      const btn = document.getElementById('btn-submit-sample');
+      const farmOwner = (document.getElementById('sample-farm-owner')?.value || '').trim();
+      const zoneName = (document.getElementById('sample-zone-name')?.value || '').trim();
+      const pointLabel = (document.getElementById('sample-point-label')?.value || '').trim();
+      const latRaw = (document.getElementById('sample-lat')?.value || '').trim();
+      const lngRaw = (document.getElementById('sample-lng')?.value || '').trim();
+      const sampleType = document.getElementById('sample-type')?.value || 'field_soil';
+      const envDetail = (document.getElementById('sample-env-detail')?.value || '').trim();
+      const note = (document.getElementById('sample-note')?.value || '').trim();
+
+      if (!farmOwner) {
+        notify('Vui lòng nhập tên vườn hoặc địa điểm đo!');
+        return;
+      }
+
+      const payload = {
+        device_id: 'ESP32_SOIL_01',
+        farm_owner: farmOwner,
+        zone_name: zoneName || farmOwner,
+        point_label: pointLabel || null,
+        latitude: latRaw !== '' ? Number(latRaw) : null,
+        longitude: lngRaw !== '' ? Number(lngRaw) : null,
+        sample_type: sampleType,
+        environment_detail: envDetail || null,
+        note: note || null
+      };
+
+      if (latestTelemetryData) {
+        payload.moisture = Number(latestTelemetryData.moisture);
+        payload.temperature = Number(latestTelemetryData.temperature);
+        payload.ec = Number(latestTelemetryData.ec);
+        payload.ph = Number(latestTelemetryData.ph);
+        if (latestTelemetryData.nitrogen !== undefined) payload.nitrogen = Number(latestTelemetryData.nitrogen);
+        if (latestTelemetryData.phosphorus !== undefined) payload.phosphorus = Number(latestTelemetryData.phosphorus);
+        if (latestTelemetryData.potassium !== undefined) payload.potassium = Number(latestTelemetryData.potassium);
+      }
+
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/v1/samples/record', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          notify(`Lỗi lưu mẫu: ${data.detail || res.statusText}`);
+          return;
+        }
+        const tagsText = (data.auto_condition_tags || []).join(', ');
+        notify(`Đã lưu mẫu #${data.id} (${data.sample_type_label}) • Nhãn: ${tagsText}`);
+        const noteEl = document.getElementById('sample-note');
+        if (noteEl) noteEl.value = '';
+        await Promise.all([loadSamplesSummary(), loadLabeledSamples(), loadStorageStatus()]);
+      } catch (err) {
+        notify(`Không thể kết nối máy chủ: ${err.message}`);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function loadSamplesSummary() {
+      try {
+        const res = await fetch('/api/v1/samples/summary');
+        if (!res.ok) return;
+        const s = await res.json();
+        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+        setTxt('kpi-samples-total', s.total_samples ?? 0);
+        setTxt('kpi-samples-field', s.by_sample_type?.field_soil?.count ?? 0);
+        setTxt('kpi-samples-soiltest', s.by_sample_type?.test_soil?.count ?? 0);
+        setTxt('kpi-samples-solution', s.by_sample_type?.test_solution?.count ?? 0);
+      } catch (err) {
+        console.warn('Samples summary:', err);
+      }
+    }
+
+    function filterLabeledSamples(sampleType, btnEl) {
+      activeSampleTypeFilter = sampleType || '';
+      document.querySelectorAll('.sample-filter-btn').forEach(b => b.classList.remove('active'));
+      if (btnEl) btnEl.classList.add('active');
+      const expBtn = document.getElementById('btn-export-samples-csv');
+      if (expBtn) {
+        expBtn.href = activeSampleTypeFilter
+          ? `/api/v1/samples/export-csv?sample_type=${encodeURIComponent(activeSampleTypeFilter)}`
+          : '/api/v1/samples/export-csv';
+      }
+      loadLabeledSamples();
+    }
+
+    async function loadLabeledSamples() {
+      const tbody = document.getElementById('samples-table-rows');
+      if (!tbody) return;
+      try {
+        const qs = activeSampleTypeFilter ? `?sample_type=${encodeURIComponent(activeSampleTypeFilter)}&limit=50` : '?limit=50';
+        const res = await fetch(`/api/v1/samples/${qs}`);
+        if (!res.ok) return;
+        const rows = await res.json();
+        if (!rows || rows.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 20px; color: var(--text-muted);">Chưa có mẫu đo nào thuộc nhóm này. Hãy bấm <strong>Chốt &amp; Lưu Mẫu</strong> ở trên để lưu mẫu đầu tiên!</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map(r => {
+          const dt = r.created_at ? new Date(r.created_at).toLocaleString('vi-VN') : '--';
+          const tags = (r.confirmed_condition_tags && r.confirmed_condition_tags.length > 0)
+            ? r.confirmed_condition_tags
+            : (r.auto_condition_tags || []);
+          const tagsHtml = tags.map(t => `<span class="pill-badge ${getConditionBadgeClass(t)}">${escapeHtml(t)}</span>`).join('');
+          return `
+            <tr>
+              <td style="font-family: 'JetBrains Mono'; font-weight: 700;">#${r.id}</td>
+              <td style="white-space: nowrap; font-size: 0.78rem;">${dt}</td>
+              <td><strong>${escapeHtml(r.farm_owner)}</strong><div style="font-size: 0.72rem; color: var(--text-muted);">${escapeHtml(r.device_id)}</div></td>
+              <td>${getSampleTypeBadge(r.sample_type, r.sample_type_label)}</td>
+              <td>${escapeHtml(r.environment_detail || '—')}</td>
+              <td style="font-family: 'JetBrains Mono'; font-size: 0.78rem; white-space: nowrap;">
+                pH <strong>${Number(r.ph).toFixed(1)}</strong> • EC <strong>${Math.round(r.ec)}</strong><br/>
+                Ẩm ${Number(r.moisture).toFixed(1)}% • ${Number(r.temperature).toFixed(1)}°C
+              </td>
+              <td><div class="tag-stack">${tagsHtml}</div></td>
+              <td style="max-width: 220px; font-size: 0.78rem; color: var(--text-muted);">${escapeHtml(r.note || '—')}</td>
+            </tr>
+          `;
+        }).join('');
+      } catch (err) {
+        console.warn('Labeled samples load:', err);
+      }
+    }
+
+    async function syncStorageNow() {
+      const btn = document.getElementById('btn-sync-storage');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/v1/telemetry/storage-sync-now', { method: 'POST' });
+        const data = await res.json();
+        const synced = data?.sync_result?.synced_count ?? 0;
+        notify(`Đồng bộ Dual-DB xong: Đã đẩy ${synced} bản ghi từ SQLite Offline lên MySQL & SQL Server.`);
+        await loadStorageStatus();
+      } catch (err) {
+        notify(`Lỗi đồng bộ Dual-DB: ${err.message}`);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function loadStorageStatus() {
+      try {
+        const res = await fetch('/api/v1/telemetry/storage-status');
+        if (!res.ok) return;
+        const s = await res.json();
+        const elPrimary = document.getElementById('sidebar-primary-db');
+        const elQueue = document.getElementById('sidebar-offline-queue');
+        const elSampleBadge = document.getElementById('sample-dual-db-badge');
+
+        const primaries = s.dual_storage_details?.primary_storages || {};
+        const mysqlOn = primaries.mysql?.online;
+        const mssqlOn = primaries.mssql?.online;
+        let primaryLabel = s.configured_primary_engine || 'SQLite Fallback';
+        if (primaries.mysql?.configured || primaries.mssql?.configured) {
+          const m1 = primaries.mysql?.configured ? `MySQL ${mysqlOn ? '✓' : '✕'}` : '';
+          const m2 = primaries.mssql?.configured ? `MSSQL ${mssqlOn ? '✓' : '✕'}` : '';
+          primaryLabel = [m1, m2].filter(Boolean).join(' • ');
+        }
+
+        const q = s.offline_queue_stats || {};
+        const pendingTotal = (q.pending_mysql ?? 0) + (q.pending_mssql ?? 0);
+        const queueText = pendingTotal > 0
+          ? `${pendingTotal} lượt chờ đồng bộ`
+          : `Đồng bộ 100% (Offline Buffer sẵn sàng)`;
+
+        if (elPrimary) elPrimary.innerText = primaryLabel;
+        if (elQueue) elQueue.innerText = queueText;
+        if (elSampleBadge) {
+          elSampleBadge.innerText = `Dual-DB: ${primaryLabel}`;
+          elSampleBadge.className = `pill-badge ${(mysqlOn && mssqlOn) ? 'badge-success' : 'badge-warning'}`;
+        }
+      } catch (err) {
+        console.warn('Storage status:', err);
+      }
+    }
+
+    // =========================================================================
+    // TAB 8: BẢN ĐỒ KHU VỰC ĐO ĐẠC (SPATIAL SOIL ZONE MAP - LEAFLET)
+    // =========================================================================
+    let soilZoneMap = null;
+    let mapBaseLayers = {};
+    let mapActiveBase = 'satellite';
+    let mapOverlayGroup = null;
+    let mapPickMarker = null;
+    let mapPickMode = false;
+    let mapMetricLayer = 'severity';
+    let cachedZonesPayload = { total_zones: 0, total_geo_points: 0, zones: [] };
+    let activeSelectedZoneName = '';
+
+    function fillBrowserGPS() {
+      if (!navigator.geolocation) {
+        notify('Trình duyệt không hỗ trợ GPS. Bạn có thể bấm trực tiếp lên Bản Đồ GPS để chọn vị trí!');
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          const latEl = document.getElementById('sample-lat');
+          const lngEl = document.getElementById('sample-lng');
+          if (latEl) latEl.value = pos.coords.latitude.toFixed(6);
+          if (lngEl) lngEl.value = pos.coords.longitude.toFixed(6);
+          notify(`Đã lấy GPS thành công (±${Math.round(pos.coords.accuracy)}m)!`);
+        },
+        () => {
+          notify('Không lấy được GPS trình duyệt. Hãy sang tab Bản Đồ GPS để chấm vị trí thủ công!');
+        },
+        { enableHighAccuracy: true, timeout: 6000 }
+      );
+    }
+
+    function initSoilZoneMap() {
+      if (soilZoneMap || typeof L === 'undefined') return;
+      const mapEl = document.getElementById('soil-zone-map');
+      if (!mapEl) return;
+
+      soilZoneMap = L.map('soil-zone-map', {
+        center: [10.9465, 107.0185],
+        zoom: 18,
+        maxZoom: 20
+      });
+
+      mapBaseLayers.satellite = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        { attribution: 'Esri World Imagery', maxZoom: 19 }
+      );
+      mapBaseLayers.street = L.tileLayer(
+        'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+        { attribution: '&copy; OpenStreetMap', maxZoom: 19 }
+      );
+
+      mapBaseLayers.satellite.addTo(soilZoneMap);
+      mapOverlayGroup = L.layerGroup().addTo(soilZoneMap);
+
+      soilZoneMap.on('click', ev => {
+        const lat = Number(ev.latlng.lat.toFixed(7));
+        const lng = Number(ev.latlng.lng.toFixed(7));
+        const qLat = document.getElementById('map-q-lat');
+        const qLng = document.getElementById('map-q-lng');
+        if (qLat) qLat.value = lat;
+        if (qLng) qLng.value = lng;
+
+        if (mapPickMarker) {
+          mapPickMarker.setLatLng([lat, lng]);
+        } else {
+          mapPickMarker = L.circleMarker([lat, lng], {
+            radius: 9,
+            color: '#1D4ED8',
+            weight: 3,
+            fillColor: '#60A5FA',
+            fillOpacity: 0.75
+          }).addTo(soilZoneMap).bindPopup('Vị trí mới vừa chấm');
+        }
+        if (mapPickMode) {
+          notify(`Đã ghim tọa độ (${lat.toFixed(5)}, ${lng.toFixed(5)}). Nhập tên điểm bên phải và bấm Lưu!`);
+        }
+      });
+    }
+
+    function switchMapBaseLayer(mode) {
+      if (!soilZoneMap) initSoilZoneMap();
+      if (!soilZoneMap) return;
+      mapActiveBase = mode;
+      Object.values(mapBaseLayers).forEach(l => soilZoneMap.removeLayer(l));
+      if (mapBaseLayers[mode]) mapBaseLayers[mode].addTo(soilZoneMap);
+      document.getElementById('btn-base-sat')?.classList.toggle('active', mode === 'satellite');
+      document.getElementById('btn-base-osm')?.classList.toggle('active', mode === 'street');
+    }
+
+    function toggleMapPickMode() {
+      mapPickMode = !mapPickMode;
+      const btn = document.getElementById('btn-map-pick-mode');
+      const banner = document.getElementById('map-pick-banner');
+      if (btn) btn.classList.toggle('btn-primary', mapPickMode);
+      if (banner) banner.style.display = mapPickMode ? 'block' : 'none';
+      if (mapPickMode) {
+        notify('Hãy bấm vào vị trí cần cắm cảm biến trên bản đồ!');
+      }
+    }
+
+    function getPointColorByMetric(pt, metric) {
+      if (metric === 'ph') {
+        if (pt.ph < 5.0 || pt.ph > 8.0) return '#DC2626';
+        if (pt.ph < 5.8 || pt.ph > 7.2) return '#F59E0B';
+        return '#16A34A';
+      }
+      if (metric === 'ec') {
+        if (pt.ec >= 1500) return '#DC2626';
+        if (pt.ec >= 1000) return '#F59E0B';
+        return '#16A34A';
+      }
+      if (metric === 'moisture') {
+        if (pt.moisture < 28 || pt.moisture > 78) return '#DC2626';
+        if (pt.moisture < 38 || pt.moisture > 68) return '#F59E0B';
+        return '#2563EB';
+      }
+      if (metric === 'temperature') {
+        if (pt.temperature >= 33 || pt.temperature <= 18) return '#DC2626';
+        if (pt.temperature >= 30) return '#F59E0B';
+        return '#16A34A';
+      }
+      if (metric === 'nitrogen') {
+        const n = pt.nitrogen ?? 60;
+        if (n < 35) return '#DC2626';
+        if (n < 55) return '#F59E0B';
+        return '#16A34A';
+      }
+      if (pt.severity_level === 'critical') return '#DC2626';
+      if (pt.severity_level === 'warning') return '#F59E0B';
+      return '#16A34A';
+    }
+
+    function getMetricPointLabel(pt, metric) {
+      if (metric === 'ph') return `pH ${Number(pt.ph).toFixed(1)}`;
+      if (metric === 'ec') return `${Math.round(pt.ec)} µS`;
+      if (metric === 'moisture') return `${Number(pt.moisture).toFixed(0)}%`;
+      if (metric === 'temperature') return `${Number(pt.temperature).toFixed(1)}°C`;
+      if (metric === 'nitrogen') return `N ${Math.round(pt.nitrogen ?? 0)}`;
+      return `pH ${Number(pt.ph).toFixed(1)}`;
+    }
+
+    function setMapMetricLayer(metric, btnEl) {
+      mapMetricLayer = metric;
+      document.querySelectorAll('#tab-8-map .map-toolbar .sample-filter-btn').forEach(b => {
+        if (!b.id.startsWith('btn-base-')) b.classList.remove('active');
+      });
+      if (btnEl) btnEl.classList.add('active');
+      renderZonesOnMap(false);
+    }
+
+    function onZoneFilterChanged() {
+      const sel = document.getElementById('map-zone-select');
+      activeSelectedZoneName = sel ? sel.value : '';
+      renderZonesOnMap(true);
+    }
+
+    function selectZoneFromSide(zoneName) {
+      activeSelectedZoneName = (activeSelectedZoneName === zoneName) ? '' : zoneName;
+      const sel = document.getElementById('map-zone-select');
+      if (sel) sel.value = activeSelectedZoneName;
+      const qZone = document.getElementById('map-q-zone');
+      if (qZone && activeSelectedZoneName) qZone.value = activeSelectedZoneName;
+      renderZonesOnMap(true);
+    }
+
+    function focusZonePoint(lat, lng) {
+      if (!soilZoneMap) return;
+      soilZoneMap.flyTo([lat, lng], 19, { duration: 0.7 });
+    }
+
+    async function loadZonesMapData() {
+      try {
+        const res = await fetch('/api/v1/samples/zones/map');
+        if (!res.ok) return;
+        cachedZonesPayload = await res.json();
+
+        const sel = document.getElementById('map-zone-select');
+        if (sel) {
+          const prev = activeSelectedZoneName;
+          sel.innerHTML = '<option value="">Tất cả khu vực đo</option>' +
+            (cachedZonesPayload.zones || []).map(z =>
+              `<option value="${escapeHtml(z.zone_name)}">${escapeHtml(z.zone_name)} (${z.point_count} điểm)</option>`
+            ).join('');
+          sel.value = prev;
+        }
+        renderZonesOnMap(true);
+      } catch (err) {
+        console.warn('Load zones map:', err);
+      }
+    }
+
+    function renderZonesOnMap(fitBounds) {
+      const zonesAll = cachedZonesPayload.zones || [];
+      const counterEl = document.getElementById('map-total-counter');
+      if (counterEl) {
+        counterEl.innerText = `${cachedZonesPayload.total_zones || 0} khu vực • ${cachedZonesPayload.total_geo_points || 0} điểm GPS`;
+      }
+      const badgeEl = document.getElementById('zone-count-badge');
+      if (badgeEl) badgeEl.innerText = `${zonesAll.length} vùng`;
+
+      const filteredZones = activeSelectedZoneName
+        ? zonesAll.filter(z => z.zone_name === activeSelectedZoneName)
+        : zonesAll;
+
+      // Render side zone list & hotspot summary
+      const sideList = document.getElementById('zones-side-list');
+      const hotspotBox = document.getElementById('zone-hotspot-panel');
+      if (sideList) {
+        if (zonesAll.length === 0) {
+          sideList.innerHTML = `<div style="font-size: 0.8rem; color: var(--text-muted); text-align: center; padding: 14px;">Chưa có điểm đo GPS nào. Bấm <strong>Tạo 6 Điểm Demo Lô A2</strong> hoặc chấm trực tiếp lên bản đồ!</div>`;
+        } else {
+          sideList.innerHTML = zonesAll.map(z => {
+            const isAct = activeSelectedZoneName === z.zone_name;
+            const badgeCls = z.health_status.includes('cục bộ') ? 'badge-danger'
+              : (z.health_status.includes('theo dõi') ? 'badge-warning' : 'badge-success');
+            return `
+              <div class="zone-list-item ${isAct ? 'active' : ''}" onclick="selectZoneFromSide('${escapeHtml(z.zone_name)}')">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                  <strong style="font-size: 0.84rem; color: var(--text-main);">${escapeHtml(z.zone_name)}</strong>
+                  <span class="pill-badge ${badgeCls}" style="font-size: 0.67rem;">${escapeHtml(z.health_status)}</span>
+                </div>
+                <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 4px; font-family: 'JetBrains Mono';">
+                  ${z.point_count} điểm • ~${z.area_m2} m² • TB pH ${z.avg_metrics?.ph ?? '--'} • EC ${Math.round(z.avg_metrics?.ec ?? 0)}
+                </div>
+              </div>
+            `;
+          }).join('');
+        }
+      }
+
+      if (hotspotBox) {
+        const focusZone = filteredZones[0];
+        if (focusZone && focusZone.hotspot_point) {
+          const hp = focusZone.hotspot_point;
+          hotspotBox.innerHTML = `
+            <div class="hotspot-box">
+              <div style="font-size: 0.76rem; font-weight: 800; color: #DC2626; margin-bottom: 4px;">
+                <i class="fa-solid fa-triangle-exclamation"></i> ĐIỂM CẦN CHÚ Ý NHẤT (${escapeHtml(focusZone.zone_name)})
+              </div>
+              <div style="font-size: 0.82rem; font-weight: 700; color: var(--text-main);">${escapeHtml(hp.point_label)}</div>
+              <div style="font-size: 0.76rem; color: var(--text-muted); margin: 4px 0;">
+                pH <strong>${Number(hp.ph).toFixed(1)}</strong> • EC <strong>${Math.round(hp.ec)}</strong> µS/cm • Ẩm <strong>${Number(hp.moisture).toFixed(1)}%</strong>
+              </div>
+              <div style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 8px;">${escapeHtml(hp.condition_summary || '')}</div>
+              <button class="btn" style="padding: 5px 10px; font-size: 0.74rem;" onclick="focusZonePoint(${hp.latitude}, ${hp.longitude})">
+                <i class="fa-solid fa-magnifying-glass-location"></i> Phóng tới điểm này
+              </button>
+            </div>
+          `;
+        } else {
+          hotspotBox.innerHTML = '';
+        }
+      }
+
+      if (!soilZoneMap || !mapOverlayGroup) return;
+      mapOverlayGroup.clearLayers();
+      const allLatLngs = [];
+
+      filteredZones.forEach(z => {
+        // 1. Vẽ đa giác ranh giới vùng (Convex Hull) khi có >= 3 điểm
+        if (z.boundary_polygon && z.boundary_polygon.length >= 3) {
+          const polyColor = z.health_status.includes('cục bộ') ? '#EF4444'
+            : (z.health_status.includes('theo dõi') ? '#F59E0B' : '#10B981');
+          L.polygon(z.boundary_polygon, {
+            color: polyColor,
+            weight: 2.5,
+            dashArray: '6, 4',
+            fillColor: polyColor,
+            fillOpacity: 0.14
+          }).bindTooltip(
+            `<strong>${escapeHtml(z.zone_name)}</strong><br/>${z.point_count} điểm • ~${z.area_m2} m² • ${escapeHtml(z.health_status)}`,
+            { sticky: true }
+          ).addTo(mapOverlayGroup);
+        } else if (z.boundary_polygon && z.boundary_polygon.length === 2) {
+          L.polyline(z.boundary_polygon, {
+            color: '#10B981',
+            weight: 3,
+            dashArray: '5, 5'
+          }).addTo(mapOverlayGroup);
+        }
+
+        // 2. Vẽ lớp nhiệt cục bộ + chấm điểm đo từng vị trí
+        (z.points || []).forEach((pt, idx) => {
+          const color = getPointColorByMetric(pt, mapMetricLayer);
+          allLatLngs.push([pt.latitude, pt.longitude]);
+
+          // Vòng nhiệt bán kính ~12m xung quanh vị trí cắm cảm biến
+          L.circle([pt.latitude, pt.longitude], {
+            radius: 11,
+            color: color,
+            weight: 0,
+            fillColor: color,
+            fillOpacity: 0.28
+          }).addTo(mapOverlayGroup);
+
+          const tagsHtml = (pt.tags || []).map(t => `<span style="display:inline-block;padding:2px 6px;border-radius:99px;background:#F1F5F9;font-size:11px;font-weight:700;margin:2px 3px 0 0;">${escapeHtml(t)}</span>`).join('');
+          const popupHtml = `
+            <div style="min-width: 210px; font-family: 'Plus Jakarta Sans', sans-serif;">
+              <div style="font-weight: 800; font-size: 13px; color: #0F172A;">${escapeHtml(pt.point_label)}</div>
+              <div style="font-size: 11px; color: #64748B; margin-bottom: 6px;">${escapeHtml(pt.zone_name)} • #${pt.id}</div>
+              <div style="font-size: 12px; line-height: 1.5; font-family: 'JetBrains Mono', monospace;">
+                pH: <b>${Number(pt.ph).toFixed(1)}</b> | EC: <b>${Math.round(pt.ec)}</b> µS/cm<br/>
+                Ẩm: <b>${Number(pt.moisture).toFixed(1)}%</b> | Nhiệt: <b>${Number(pt.temperature).toFixed(1)}°C</b><br/>
+                NPK: <b>${Math.round(pt.nitrogen || 0)}-${Math.round(pt.phosphorus || 0)}-${Math.round(pt.potassium || 0)}</b>
+              </div>
+              <div style="margin-top: 6px;">${tagsHtml}</div>
+              ${pt.note ? `<div style="margin-top: 6px; font-size: 11px; color: #334155;"><i>Ghi chú: ${escapeHtml(pt.note)}</i></div>` : ''}
+            </div>
+          `;
+
+          L.circleMarker([pt.latitude, pt.longitude], {
+            radius: 9,
+            color: '#FFFFFF',
+            weight: 2.5,
+            fillColor: color,
+            fillOpacity: 0.95
+          })
+            .bindTooltip(`${idx + 1}. ${getMetricPointLabel(pt, mapMetricLayer)}`, {
+              permanent: true,
+              direction: 'top',
+              offset: [0, -8]
+            })
+            .bindPopup(popupHtml)
+            .addTo(mapOverlayGroup);
+        });
+      });
+
+      if (fitBounds && allLatLngs.length > 0) {
+        const bounds = L.latLngBounds(allLatLngs);
+        soilZoneMap.fitBounds(bounds.pad(0.28), { maxZoom: 19 });
+      }
+    }
+
+    async function submitQuickMapPoint(ev) {
+      ev.preventDefault();
+      const zoneName = (document.getElementById('map-q-zone')?.value || '').trim();
+      const pointLabel = (document.getElementById('map-q-point')?.value || '').trim();
+      const lat = Number(document.getElementById('map-q-lat')?.value);
+      const lng = Number(document.getElementById('map-q-lng')?.value);
+      const note = (document.getElementById('map-q-note')?.value || '').trim();
+
+      if (!zoneName || Number.isNaN(lat) || Number.isNaN(lng)) {
+        notify('Vui lòng chấm 1 vị trí trên bản đồ hoặc nhập đủ Vĩ độ & Kinh độ!');
+        return;
+      }
+
+      const payload = {
+        device_id: 'ESP32_SOIL_01',
+        farm_owner: zoneName,
+        zone_name: zoneName,
+        point_label: pointLabel || 'Điểm đo trên bản đồ',
+        latitude: lat,
+        longitude: lng,
+        sample_type: 'field_soil',
+        environment_detail: 'Đo định vị trực tiếp trên bản đồ khu vực',
+        note: note || null
+      };
+
+      if (latestTelemetryData) {
+        payload.moisture = Number(latestTelemetryData.moisture);
+        payload.temperature = Number(latestTelemetryData.temperature);
+        payload.ec = Number(latestTelemetryData.ec);
+        payload.ph = Number(latestTelemetryData.ph);
+        if (latestTelemetryData.nitrogen !== undefined) payload.nitrogen = Number(latestTelemetryData.nitrogen);
+        if (latestTelemetryData.phosphorus !== undefined) payload.phosphorus = Number(latestTelemetryData.phosphorus);
+        if (latestTelemetryData.potassium !== undefined) payload.potassium = Number(latestTelemetryData.potassium);
+      }
+
+      try {
+        const res = await fetch('/api/v1/samples/record', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          notify(`Lỗi lưu điểm bản đồ: ${data.detail || res.statusText}`);
+          return;
+        }
+        notify(`Đã ghim điểm #${data.id} vào '${zoneName}' • Bản đồ khu vực đã tự động cập nhật!`);
+        const ptEl = document.getElementById('map-q-point');
+        if (ptEl) ptEl.value = '';
+        await Promise.all([loadZonesMapData(), loadLabeledSamples(), loadSamplesSummary()]);
+      } catch (err) {
+        notify(`Lỗi kết nối: ${err.message}`);
+      }
+    }
+
+    async function seedDemoZoneMap() {
+      const btn = document.getElementById('btn-seed-demo-map');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/v1/samples/zones/seed-demo', { method: 'POST' });
+        const data = await res.json();
+        if (data.status === 'ALREADY_EXISTS') {
+          notify(data.message);
+        } else {
+          notify(`Đã tạo ${data.created_count} điểm GPS mẫu cho '${data.zone_name}' trên cả MySQL & SQL Server!`);
+        }
+        await Promise.all([loadZonesMapData(), loadLabeledSamples(), loadSamplesSummary()]);
+      } catch (err) {
+        notify(`Lỗi tạo bộ điểm demo: ${err.message}`);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function refreshAll() {
+      const icon = document.getElementById('refresh-spin');
+      icon.classList.add('fa-spin');
+      Promise.all([
+        loadLatestTelemetry(),
+        initQuickCharts(),
+        loadLogsTable(),
+        loadSamplesSummary(),
+        loadLabeledSamples(),
+        loadZonesMapData(),
+        loadAgronomy(),
+        loadActuators(),
+        loadApprovals(),
+        loadConfigNodes(),
+        loadStorageStatus()
+      ]).finally(() => {
+        setTimeout(() => icon.classList.remove('fa-spin'), 500);
+      });
+    }
+
+    // Auto polling every 4s
+    window.addEventListener('DOMContentLoaded', () => {
+      renderSamplePresets();
+      refreshAll();
+      setInterval(loadLatestTelemetry, 4000);
+    });
+  </script>
+</body>
+
+</html>
