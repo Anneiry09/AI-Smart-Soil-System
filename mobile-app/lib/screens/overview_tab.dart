@@ -1,0 +1,498 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import '../models/ai_recommendation.dart';
+import '../models/soil_data.dart';
+import '../theme/app_theme.dart';
+import '../widgets/ai_diagnosis_card.dart';
+
+class OverviewTab extends StatelessWidget {
+  final SoilData? latestData;
+  final AiRecommendation? aiRecommendation;
+  final bool isLoading;
+  final String? errorMessage;
+  final bool isAutoRefresh;
+  final Set<String> completedActionKeys;
+  final ValueChanged<String> onToggleActionStep;
+  final Future<void> Function() onRefresh;
+
+  const OverviewTab({
+    super.key,
+    required this.latestData,
+    required this.aiRecommendation,
+    required this.isLoading,
+    required this.errorMessage,
+    required this.isAutoRefresh,
+    required this.completedActionKeys,
+    required this.onToggleActionStep,
+    required this.onRefresh,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (isLoading && latestData == null) {
+      return const Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CircularProgressIndicator(color: AppColors.botanical),
+            SizedBox(height: 14),
+            Text(
+              'Đang kết nối tới máy chủ...',
+              style: TextStyle(color: AppColors.inkSecondary, fontSize: 14),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (errorMessage != null && latestData == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: SurfaceCard(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.cloud_off_rounded, size: 48, color: AppColors.dangerDot),
+                const SizedBox(height: 12),
+                Text(
+                  errorMessage!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: AppColors.dangerInk, fontSize: 14),
+                ),
+                const SizedBox(height: 16),
+                ElevatedButton.icon(
+                  onPressed: onRefresh,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Thử kết nối lại'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (latestData == null) {
+      return RefreshIndicator(
+        onRefresh: onRefresh,
+        color: AppColors.botanical,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          children: [
+            SurfaceCard(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Chờ dữ liệu từ thiết bị ESP32',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.inkPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Chưa có bản ghi cảm biến nào. Hãy chuyển sang tab Đo & ESP32 để bắt đầu lấy mẫu hoặc kéo xuống để làm mới.',
+                    style: TextStyle(fontSize: 13.5, color: AppColors.inkSecondary, height: 1.45),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final data = latestData!;
+    final ai = aiRecommendation;
+    final timeFormat = DateFormat('HH:mm:ss dd/MM');
+
+    return RefreshIndicator(
+      onRefresh: onRefresh,
+      color: AppColors.botanical,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        children: [
+          if (!data.isOnline) ...[
+            _AlertBanner(
+              tone: StatusTone.warning,
+              icon: Icons.info_outline_rounded,
+              text: 'ESP32 đang ngoại tuyến. Giao diện đang hiển thị bản ghi lưu trữ cuối cùng.',
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (data.isFault) ...[
+            _AlertBanner(
+              tone: StatusTone.danger,
+              icon: Icons.warning_amber_rounded,
+              text: 'Tín hiệu cảm biến bất thường (-40°C hoặc EC chạm trần). Kiểm tra dây RS485 và nguồn 12V.',
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // Dải trạng thái thiết bị gọn
+          SurfaceCard(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            radius: 12,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.sensors_rounded,
+                      size: 18,
+                      color: data.isOnline ? AppColors.botanical : AppColors.dangerDot,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${data.deviceId}  #${data.id ?? "---"}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.inkPrimary,
+                          fontFeatures: AppTheme.tabularFigures,
+                        ),
+                      ),
+                    ),
+                    if (isAutoRefresh) ...[
+                      const SizedBox(width: 8),
+                      const StatusPill(label: 'Live 5s', tone: StatusTone.optimal, showDot: true),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Cập nhật: ${timeFormat.format(data.createdAt)}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.inkSecondary,
+                    fontFeatures: AppTheme.tabularFigures,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Tầng 1: Điểm sức khỏe AI & Hồ sơ đất (hoặc cảnh báo lỗi RS485)
+          if (ai != null) ...[
+            if (ai.isHardwareError)
+              AiHardwareErrorBox(recommendation: ai)
+            else
+              AiHeroSummaryCard(recommendation: ai),
+            const SizedBox(height: 18),
+          ],
+
+          // Tầng 2: 7 Chỉ số thổ nhưỡng chia 2 cụm cân đối
+          const Padding(
+            padding: EdgeInsets.only(bottom: 10),
+            child: Text(
+              'Chỉ số thổ nhưỡng thực tế',
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w700,
+                color: AppColors.inkPrimary,
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  title: 'Độ ẩm đất',
+                  value: data.moisture.toStringAsFixed(1),
+                  unit: '%',
+                  status: data.moistureStatus,
+                  tone: data.moistureTone,
+                  icon: Icons.water_drop_outlined,
+                  iconColor: AppColors.water,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _MetricTile(
+                  title: 'Nhiệt độ đất',
+                  value: data.temperature.toStringAsFixed(1),
+                  unit: '°C',
+                  status: data.tempStatus,
+                  tone: data.tempTone,
+                  icon: Icons.thermostat_outlined,
+                  iconColor: AppColors.tempAccent,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  title: 'Độ chua pH',
+                  value: data.ph.toStringAsFixed(1),
+                  unit: 'pH',
+                  status: data.phStatus,
+                  tone: data.phTone,
+                  icon: Icons.science_outlined,
+                  iconColor: AppColors.botanical,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _MetricTile(
+                  title: 'Độ dẫn điện EC',
+                  value: data.ec.toStringAsFixed(0),
+                  unit: 'µS/cm',
+                  status: data.ecStatus,
+                  tone: data.ecTone,
+                  icon: Icons.bolt_outlined,
+                  iconColor: AppColors.ecAccent,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Dải NPK 3 cột trên nền phụ #EEF3F0
+          SurfaceCard(
+            backgroundColor: AppColors.subtle,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            radius: 14,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.grass_rounded, color: AppColors.botanical, size: 18),
+                    SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        'Dinh dưỡng đa lượng (NPK)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.inkPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                IntrinsicHeight(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _NpkColumn(label: 'Đạm (N)', value: data.nitrogen.toStringAsFixed(0)),
+                      ),
+                      const VerticalDivider(width: 16, thickness: 1, color: AppColors.borderStrong),
+                      Expanded(
+                        child: _NpkColumn(label: 'Lân (P)', value: data.phosphorus.toStringAsFixed(0)),
+                      ),
+                      const VerticalDivider(width: 16, thickness: 1, color: AppColors.borderStrong),
+                      Expanded(
+                        child: _NpkColumn(label: 'Kali (K)', value: data.potassium.toStringAsFixed(0)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Tầng 3 & 4: Phác đồ ưu tiên, Top 3 cây & 4 Trụ cột thu gọn (ẩn khi lỗi RS485)
+          if (ai != null && !ai.isHardwareError) ...[
+            const SizedBox(height: 18),
+            AiActionAndCropsSection(
+              recommendation: ai,
+              completedStepKeys: completedActionKeys,
+              onToggleStep: onToggleActionStep,
+            ),
+            if (ai.pillars.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              AiPillarsExpansionCard(pillars: ai.pillars),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _AlertBanner extends StatelessWidget {
+  final StatusTone tone;
+  final IconData icon;
+  final String text;
+
+  const _AlertBanner({
+    required this.tone,
+    required this.icon,
+    required this.text,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StatusPalette.of(tone);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: palette.bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.border),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: palette.dot),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(fontSize: 12.5, color: palette.ink, fontWeight: FontWeight.w500, height: 1.4),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MetricTile extends StatelessWidget {
+  final String title;
+  final String value;
+  final String unit;
+  final String status;
+  final StatusTone tone;
+  final IconData icon;
+  final Color iconColor;
+
+  const _MetricTile({
+    required this.title,
+    required this.value,
+    required this.unit,
+    required this.status,
+    required this.tone,
+    required this.icon,
+    required this.iconColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceCard(
+      padding: const EdgeInsets.all(14),
+      radius: 14,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.inkSecondary,
+                  ),
+                ),
+              ),
+              Icon(icon, color: iconColor, size: 19),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Flexible(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w700,
+                    height: 1.1,
+                    color: AppColors.inkPrimary,
+                    fontFeatures: AppTheme.tabularFigures,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                unit,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.inkMuted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          StatusPill(label: status, tone: tone),
+        ],
+      ),
+    );
+  }
+}
+
+class _NpkColumn extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _NpkColumn({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: AppColors.inkSecondary,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Text(
+              value,
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: AppColors.inkPrimary,
+                fontFeatures: AppTheme.tabularFigures,
+              ),
+            ),
+            const SizedBox(width: 3),
+            const Flexible(
+              child: Text(
+                'mg/kg',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: AppColors.inkMuted),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
