@@ -1,6 +1,19 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, false, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Unicode,
+    UnicodeText,
+    false,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JSONVariant
 
@@ -12,9 +25,11 @@ def _utcnow() -> datetime:
 
 
 class TelemetryRecord(Base):
+    """Bảng dữ liệu quan trắc thời gian thực 7-in-1 từ ESP32 (tương thích PostgreSQL, MySQL, SQL Server & SQLite)."""
     __tablename__ = "telemetry_records"
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, index=True, autoincrement=True)
+    record_uuid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, unique=True, index=True)
     device_id: Mapped[str] = mapped_column(
         String(50),
         ForeignKey("devices.device_id", onupdate="CASCADE"),
@@ -113,3 +128,73 @@ class RawTelemetryRecord(Base):
     __table_args__ = (
         Index("idx_raw_device_epoch_median", "device_id", "control_epoch", "median_record_id"),
     )
+
+
+class MeasurementSample(Base):
+    """
+    Bảng Phiếu Mẫu Đo Đa Môi Trường có ghi chú rõ ràng:
+    - Vườn của ai / địa điểm (farm_owner)
+    - Phân loại môi trường đo (sample_type: field_soil | test_soil | test_solution)
+    - Chi tiết môi trường (environment_detail: Nước khoáng, NaOH loãng, Lô sầu riêng A2...)
+    - 7 chỉ số cảm biến tại thời điểm chốt mẫu
+    - Tự động gắn nhãn tình trạng sau đo (Đất chua, Đất mặn, Đất kiềm, Đất khô, Đất tốt...)
+    """
+    __tablename__ = "measurement_samples"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    record_uuid: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    device_id: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    farm_owner: Mapped[str] = mapped_column(Unicode(150), nullable=False, index=True)
+    zone_name: Mapped[Optional[str]] = mapped_column(Unicode(150), nullable=True, index=True)
+    point_label: Mapped[Optional[str]] = mapped_column(Unicode(120), nullable=True)
+    latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    gps_accuracy_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sample_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    environment_detail: Mapped[Optional[str]] = mapped_column(Unicode(180), nullable=True)
+    moisture: Mapped[float] = mapped_column(Float, nullable=False)
+    temperature: Mapped[float] = mapped_column(Float, nullable=False)
+    ec: Mapped[float] = mapped_column(Float, nullable=False)
+    ph: Mapped[float] = mapped_column(Float, nullable=False)
+    nitrogen: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    phosphorus: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    potassium: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    auto_condition_tags: Mapped[str] = mapped_column(Unicode(255), nullable=False, default="")
+    confirmed_condition_tags: Mapped[Optional[str]] = mapped_column(Unicode(255), nullable=True)
+    condition_summary: Mapped[str] = mapped_column(Unicode(300), nullable=False, default="")
+    note: Mapped[Optional[str]] = mapped_column(UnicodeText, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+    __table_args__ = (
+        Index("idx_sample_type_created", "sample_type", "created_at"),
+    )
+
+
+class SyncAuditLog(Base):
+    """Nhật ký kiểm toán mỗi đợt đồng bộ dữ liệu từ SQLite phụ (Offline) lên MySQL & SQL Server."""
+    __tablename__ = "sync_audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    sync_batch_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    target_db: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    records_synced: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    records_skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    error_message: Mapped[Optional[str]] = mapped_column(Unicode(500), nullable=True)
+    synced_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+class CalibrationSample(Base):
+    """Lưu mẫu đo đối chứng trên từng môi trường chuẩn để hiệu chuẩn cảm biến."""
+    __tablename__ = "calibration_samples"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    device_id: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    environment_type: Mapped[str] = mapped_column(Unicode(40), nullable=False, index=True)
+    measured_ph: Mapped[float] = mapped_column(Float, nullable=False)
+    reference_ph: Mapped[float] = mapped_column(Float, nullable=False)
+    measured_ec: Mapped[float] = mapped_column(Float, nullable=False)
+    reference_ec: Mapped[float] = mapped_column(Float, nullable=False)
+    measured_moisture: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    note: Mapped[Optional[str]] = mapped_column(Unicode(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
