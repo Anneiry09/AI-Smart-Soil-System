@@ -44,7 +44,11 @@ def compute_ai_evaluation_for_device(db: Session, device_id: str) -> Optional[Di
     """Tính toán trung vị 3-5 mẫu hợp lệ gần nhất và chạy SoilAIEvaluator (chế độ chỉ đọc)."""
     recent_records = (
         db.query(TelemetryRecord)
-        .filter(TelemetryRecord.device_id == device_id)
+        .filter(
+            TelemetryRecord.device_id == device_id,
+            TelemetryRecord.is_field_soil.is_(True),
+            TelemetryRecord.data_quality == "VALID",
+        )
         .order_by(desc(TelemetryRecord.created_at))
         .limit(10)
         .all()
@@ -148,15 +152,15 @@ def run_and_persist_ai_evaluation(telemetry_id: int, device_id: str, db_bind: An
                 telemetry_id=telemetry_id,
                 device_id=device_id,
                 model_a_version=soil_health.get("model_version"),
-                model_b_version="rf-crop-v1.0",
+                model_b_version=ai_res.get("model_b_version", "rf-crop-v1.0"),
                 health_code=str(soil_health.get("code", "UNKNOWN")),
                 health_score=soil_health.get("health_score"),
                 soil_profile_code=soil_profile.get("profile_code"),
                 risk_level=ai_res.get("risk_level"),
                 is_anomaly=bool(anomaly.get("is_anomaly", False)),
                 weather_snapshot=computed["weather"],
-                shap_explanation=ai_res.get("explanations"),
-                recommended_crops=ai_res.get("top_crops"),
+                shap_explanation=ai_res.get("shap_top_factors") or soil_health.get("top_influencing_factors"),
+                recommended_crops=ai_res.get("crop_recommendations"),
                 action_plan=ai_res.get("action_plan"),
                 payload_snapshot=computed,
             )

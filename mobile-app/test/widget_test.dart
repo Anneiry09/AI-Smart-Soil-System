@@ -11,6 +11,7 @@ import 'package:smart_soil_app/screens/control_tab.dart';
 import 'package:smart_soil_app/screens/history_tab.dart';
 import 'package:smart_soil_app/screens/overview_tab.dart';
 import 'package:smart_soil_app/screens/soil_map_screen.dart';
+import 'package:smart_soil_app/services/api_service.dart';
 import 'package:smart_soil_app/theme/app_theme.dart';
 
 void main() {
@@ -160,6 +161,7 @@ void main() {
       'control_epoch': 3,
       'current_environment_type': 'water_acid',
       'current_environment_label': 'Nước chanh',
+      'is_field_soil': false,
       'is_online': true,
     });
     expect(batch.isMeasuring, true);
@@ -168,6 +170,7 @@ void main() {
     expect(batch.targetSampleCount, 10);
     expect(batch.currentEnvironmentType, 'water_acid');
     expect(batch.currentEnvironmentLabel, 'Nước chanh');
+    expect(batch.isFieldSoil, false);
     expect(batch.isOnline, true);
   });
 
@@ -184,6 +187,7 @@ void main() {
       'phosphorus': 25.0,
       'potassium': 61.0,
       'data_quality': 'VALID',
+      'is_field_soil': false,
       'environment_label': 'Đất chậu 1',
       'median_record_id': 12,
       'created_at': '2026-12-04T09:00:00Z',
@@ -191,6 +195,7 @@ void main() {
     expect(raw.id, 105);
     expect(raw.medianRecordId, 12);
     expect(raw.environmentLabel, 'Đất chậu 1');
+    expect(raw.isFieldSoil, false);
 
     final median = SoilData.fromJson({
       'id': 12,
@@ -207,12 +212,14 @@ void main() {
       'raw_end_id': 110,
       'environment_label': 'Đất chậu 1',
       'data_quality': 'VALID',
+      'is_field_soil': false,
       'created_at': '2026-12-04T09:00:10Z',
     });
     expect(median.rawStartId, 101);
     expect(median.rawEndId, 110);
     expect(median.sampleCount, 10);
     expect(median.environmentLabel, 'Đất chậu 1');
+    expect(median.isFieldSoil, false);
   });
 
   test('AiRecommendation.fromJson parses backend crop_recommendations and soil_profile', () {
@@ -452,8 +459,8 @@ void main() {
             isControlBusy: false,
             activeSession: activeSess,
             isSessionBusy: false,
-            onDeviceCommand: (_, _, _, _) async {},
-            onStartSession: (_, _) async => true,
+            onDeviceCommand: (String _, int? _, bool _, String _) async {},
+            onStartSession: (String _, bool _) async => true,
             onStopSession: (_) async {},
             onRefresh: () async {},
           ),
@@ -461,6 +468,7 @@ void main() {
       ),
     );
 
+    expect(find.text('Đất thực địa (chạy AI)'), findsOneWidget);
     expect(find.text('Đo 1 lô (10 mẫu)'), findsOneWidget);
     expect(find.text('Đo liên tục'), findsOneWidget);
     await tester.scrollUntilVisible(
@@ -503,6 +511,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Di động'), findsWidgets);
     expect(find.text('Cố định'), findsOneWidget);
+    expect(find.text('Nhãn môi trường đo (tùy chọn)'), findsOneWidget);
     expect(find.text('Dựng ranh giới vùng'), findsOneWidget);
   });
 
@@ -590,5 +599,147 @@ void main() {
       'located_at': '2026-12-04T09:00:00Z',
     });
     expect(naiveUtc.measuredAt, explicitUtc.measuredAt);
+  });
+
+  test('SoilData, RawSoilData, and MeasurementSession parse +00:00 UTC timestamps identically to Z', () {
+    final soilOffset = SoilData.fromJson({
+      'id': 1,
+      'device_id': 'ESP32_SOIL_01',
+      'moisture': 55.0,
+      'temperature': 27.0,
+      'ec': 800.0,
+      'ph': 6.5,
+      'nitrogen': 40.0,
+      'phosphorus': 20.0,
+      'potassium': 60.0,
+      'created_at': '2026-12-04T09:00:00+00:00',
+    });
+    final soilZ = SoilData.fromJson({
+      'id': 2,
+      'device_id': 'ESP32_SOIL_01',
+      'moisture': 55.0,
+      'temperature': 27.0,
+      'ec': 800.0,
+      'ph': 6.5,
+      'nitrogen': 40.0,
+      'phosphorus': 20.0,
+      'potassium': 60.0,
+      'created_at': '2026-12-04T09:00:00Z',
+    });
+    final expectedLocal = DateTime.utc(2026, 12, 4, 9, 0, 0).toLocal();
+    expect(soilOffset.createdAt, expectedLocal);
+    expect(soilOffset.createdAt, soilZ.createdAt);
+    expect(soilOffset.isOnline, isFalse);
+
+    final rawOffset = RawSoilData.fromJson({
+      'id': 10,
+      'device_id': 'ESP32_SOIL_01',
+      'moisture': 55.0,
+      'temperature': 27.0,
+      'ec': 800.0,
+      'ph': 6.5,
+      'nitrogen': 40.0,
+      'phosphorus': 20.0,
+      'potassium': 60.0,
+      'created_at': '2026-12-04T09:00:00+00:00',
+    });
+    final rawZ = RawSoilData.fromJson({
+      'id': 11,
+      'device_id': 'ESP32_SOIL_01',
+      'moisture': 55.0,
+      'temperature': 27.0,
+      'ec': 800.0,
+      'ph': 6.5,
+      'nitrogen': 40.0,
+      'phosphorus': 20.0,
+      'potassium': 60.0,
+      'created_at': '2026-12-04T09:00:00Z',
+    });
+    expect(rawOffset.createdAt, expectedLocal);
+    expect(rawOffset.createdAt, rawZ.createdAt);
+
+    final sessionOffset = MeasurementSession.fromJson({
+      'id': 20,
+      'device_id': 'ESP32_SOIL_01',
+      'session_name': 'Offset test',
+      'environment_type': 'field_production',
+      'is_active': false,
+      'started_at': '2026-12-04T09:00:00+00:00',
+      'ended_at': '2026-12-04T10:00:00+00:00',
+    });
+    final sessionZ = MeasurementSession.fromJson({
+      'id': 21,
+      'device_id': 'ESP32_SOIL_01',
+      'session_name': 'Z test',
+      'environment_type': 'field_production',
+      'is_active': false,
+      'started_at': '2026-12-04T09:00:00Z',
+      'ended_at': '2026-12-04T10:00:00Z',
+    });
+    expect(sessionOffset.startedAt, expectedLocal);
+    expect(sessionOffset.startedAt, sessionZ.startedAt);
+    expect(sessionOffset.endedAt, sessionZ.endedAt);
+  });
+
+  test('ApiService.parseLatestTelemetryJson returns null on NO_DATA and parses valid telemetry', () {
+    expect(
+      ApiService.parseLatestTelemetryJson({
+        'status': 'NO_DATA',
+        'data': null,
+        'message': 'Chưa có dữ liệu từ thiết bị',
+      }),
+      isNull,
+    );
+    expect(
+      ApiService.parseLatestTelemetryJson({'data': null}),
+      isNull,
+    );
+    expect(
+      ApiService.parseLatestTelemetryJson(<String, dynamic>{}),
+      isNull,
+    );
+    expect(
+      ApiService.parseLatestTelemetryJson({'moisture': 58.0}),
+      isNull,
+    );
+    expect(
+      ApiService.parseLatestTelemetryJson({
+        'data': {'moisture': 58.0},
+      }),
+      isNull,
+    );
+    final wrapped = ApiService.parseLatestTelemetryJson({
+      'status': 'OK',
+      'data': {
+        'id': 12,
+        'device_id': 'ESP32_SOIL_01',
+        'moisture': 58.0,
+        'temperature': 27.0,
+        'ec': 800.0,
+        'ph': 6.5,
+        'nitrogen': 40.0,
+        'phosphorus': 24.0,
+        'potassium': 60.0,
+        'created_at': '2026-12-04T09:00:00+00:00',
+      },
+    });
+    expect(wrapped, isNotNull);
+    expect(wrapped!.id, 12);
+    expect(wrapped.moisture, 58.0);
+    final parsed = ApiService.parseLatestTelemetryJson({
+      'id': 12,
+      'device_id': 'ESP32_SOIL_01',
+      'moisture': 58.0,
+      'temperature': 27.0,
+      'ec': 800.0,
+      'ph': 6.5,
+      'nitrogen': 40.0,
+      'phosphorus': 24.0,
+      'potassium': 60.0,
+      'created_at': '2026-12-04T09:00:00+00:00',
+    });
+    expect(parsed, isNotNull);
+    expect(parsed!.id, 12);
+    expect(parsed.moisture, 58.0);
   });
 }

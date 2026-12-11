@@ -280,21 +280,13 @@
     if (!sel) return;
     const prevVal = sel.value;
     try {
-      const fRes = await fetch('/api/v1/farms/');
-      if (!fRes.ok) return;
-      const farms = await fRes.json();
-      const zones = [];
-      for (const farm of farms) {
-        const zRes = await fetch(`/api/v1/farms/${farm.id}/zones`);
-        if (zRes.ok) {
-          const zList = await zRes.json();
-          zList.forEach((z) => zones.push({ ...z, farm_name: farm.name }));
-        }
-      }
-      cachedZones = zones;
+      const zRes = await fetch('/api/v1/farms/zones');
+      if (!zRes.ok) return;
+      const zones = await zRes.json();
+      cachedZones = Array.isArray(zones) ? zones : [];
       sel.innerHTML =
         '<option value="">Tất cả điểm (Tổng quan)</option>' +
-        zones
+        cachedZones
           .map(
             (z) =>
               `<option value="${z.id}">${SD.escapeHtml(z.farm_name)} — ${SD.escapeHtml(
@@ -302,7 +294,7 @@
               )} (#${z.id})</option>`
           )
           .join('');
-      if (prevVal && zones.some((z) => String(z.id) === String(prevVal))) {
+      if (prevVal && cachedZones.some((z) => String(z.id) === String(prevVal))) {
         sel.value = prevVal;
       }
     } catch (err) {
@@ -319,7 +311,7 @@
       if (fRes.ok) farms = await fRes.json();
       let farmId = farms.length > 0 ? farms[0].id : null;
       if (!farmId) {
-        const createFarmRes = await fetch('/api/v1/farms/', {
+        const createFarmRes = await SD.adminFetch('/api/v1/farms/', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: 'Trang trại chính', location: 'Việt Nam' }),
@@ -328,7 +320,7 @@
         const createdFarm = await createFarmRes.json();
         farmId = createdFarm.id;
       }
-      const zRes = await fetch(`/api/v1/farms/${farmId}/zones`, {
+      const zRes = await SD.adminFetch(`/api/v1/farms/${farmId}/zones`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: zoneName.trim() }),
@@ -398,6 +390,8 @@
     const lon = parseFloat(document.getElementById('geo-lon-input')?.value);
     const labelInput = document.getElementById('geo-label-input');
     const label = labelInput && labelInput.value.trim() ? labelInput.value.trim() : null;
+    const envLabelInput = document.getElementById('geo-env-label-input');
+    const envLabel = envLabelInput && envLabelInput.value.trim() ? envLabelInput.value.trim() : null;
     const recSel = document.getElementById('geo-record-select');
     const selectedRecordId = recSel && recSel.value ? parseInt(recSel.value, 10) : null;
     const btn = document.getElementById('btn-confirm-pin');
@@ -423,7 +417,7 @@
     setStatusMessage('Đang gửi yêu cầu lưu tọa độ...', '');
     try {
       if (mode === 'FIXED') {
-        const res = await fetch('/api/v1/farms/devices/ESP32_SOIL_01/location', {
+        const res = await SD.adminFetch('/api/v1/farms/devices/ESP32_SOIL_01/location', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -442,18 +436,22 @@
           'ok'
         );
       } else {
-        const res = await fetch('/api/v1/telemetry/pin-point', {
+        const pinPayload = {
+          device_id: 'ESP32_SOIL_01',
+          telemetry_record_id: selectedRecordId,
+          zone_id: zoneId,
+          latitude: lat,
+          longitude: lon,
+          gps_accuracy_m: null,
+          point_label: label,
+        };
+        if (envLabel) {
+          pinPayload.environment_label = envLabel;
+        }
+        const res = await SD.adminFetch('/api/v1/telemetry/pin-point', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            device_id: 'ESP32_SOIL_01',
-            telemetry_record_id: selectedRecordId,
-            zone_id: zoneId,
-            latitude: lat,
-            longitude: lon,
-            gps_accuracy_m: null,
-            point_label: label,
-          }),
+          body: JSON.stringify(pinPayload),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
@@ -464,6 +462,7 @@
           'ok'
         );
         if (labelInput) labelInput.value = '';
+        if (envLabelInput) envLabelInput.value = '';
       }
       const tasks = [refreshSoilMap(), loadUnpinnedMedians()];
       if (SD.telemetry) {
@@ -489,7 +488,7 @@
     }
     const mode = document.getElementById('geo-boundary-mode')?.value || 'convex_hull';
     try {
-      const res = await fetch(`/api/v1/farms/zones/${zoneIdRaw}/boundary/rebuild`, {
+      const res = await SD.adminFetch(`/api/v1/farms/zones/${zoneIdRaw}/boundary/rebuild`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode }),
@@ -513,7 +512,7 @@
 
   async function removeSingleMapPoint(recordId) {
     try {
-      const res = await fetch(`/api/v1/map/points/${recordId}`, { method: 'DELETE' });
+      const res = await SD.adminFetch(`/api/v1/map/points/${recordId}`, { method: 'DELETE' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setStatusMessage(
@@ -535,19 +534,19 @@
   async function clearManualPins() {
     if (
       !confirm(
-        'Gỡ toàn bộ các điểm đã chấm tay (manual_pin) khỏi bản đồ? (Số đo cảm biến vẫn được giữ nguyên)'
+        'Gỡ toàn bộ các điểm đã chốt ghim (pin_point) khỏi bản đồ? (Số đo cảm biến vẫn được giữ nguyên)'
       )
     ) {
       return;
     }
     try {
-      const res = await fetch('/api/v1/map/points?device_id=ESP32_SOIL_01&source=manual_pin', {
+      const res = await SD.adminFetch('/api/v1/map/points?device_id=ESP32_SOIL_01&source=pin_point', {
         method: 'DELETE',
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setStatusMessage(
-        `Đã gỡ toàn bộ điểm chấm tay (${data.cleared_count} bản ghi).`,
+        `Đã gỡ toàn bộ điểm đã chốt ghim (${data.cleared_count} bản ghi).`,
         'ok'
       );
       mapInitializedBounds = false;
@@ -558,7 +557,7 @@
       }
       await Promise.all(tasks);
     } catch (err) {
-      setStatusMessage(`Lỗi gỡ điểm chấm tay: ${SD.escapeHtml(err.message)}`, 'err');
+      setStatusMessage(`Lỗi gỡ điểm đã chốt ghim: ${SD.escapeHtml(err.message)}`, 'err');
     }
   }
 

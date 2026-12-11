@@ -10,6 +10,7 @@ class DeviceControlState {
   final int controlEpoch;
   final String currentEnvironmentType;
   final String? currentEnvironmentLabel;
+  final bool isFieldSoil;
   final bool isOnline;
 
   const DeviceControlState({
@@ -24,6 +25,7 @@ class DeviceControlState {
     required this.controlEpoch,
     this.currentEnvironmentType = 'field_production',
     this.currentEnvironmentLabel,
+    this.isFieldSoil = true,
     required this.isOnline,
   });
 
@@ -40,6 +42,7 @@ class DeviceControlState {
       controlEpoch: (json['control_epoch'] as num?)?.toInt() ?? 1,
       currentEnvironmentType: (json['current_environment_type'] ?? 'field_production').toString(),
       currentEnvironmentLabel: json['current_environment_label']?.toString(),
+      isFieldSoil: json['is_field_soil'] != false,
       isOnline: json['is_online'] == true,
     );
   }
@@ -57,6 +60,7 @@ class RawSoilData {
   final double phosphorus;
   final double potassium;
   final String dataQuality;
+  final bool isFieldSoil;
   final String? environmentLabel;
   final int? medianRecordId;
   final DateTime createdAt;
@@ -73,6 +77,7 @@ class RawSoilData {
     required this.phosphorus,
     required this.potassium,
     required this.dataQuality,
+    this.isFieldSoil = true,
     this.environmentLabel,
     this.medianRecordId,
     required this.createdAt,
@@ -81,9 +86,12 @@ class RawSoilData {
   factory RawSoilData.fromJson(Map<String, dynamic> json) {
     DateTime parsedDate = DateTime.now();
     if (json['created_at'] != null) {
-      final rawStr = json['created_at'].toString();
-      final cleanStr = rawStr.endsWith('Z') ? rawStr : '${rawStr}Z';
-      parsedDate = DateTime.tryParse(cleanStr)?.toLocal() ?? DateTime.now();
+      final rawStr = json['created_at'].toString().trim();
+      if (rawStr.isNotEmpty) {
+        final hasTz = RegExp(r'(Z|[+-]\d{2}:?\d{2})$', caseSensitive: false).hasMatch(rawStr);
+        final cleanStr = hasTz ? rawStr : '${rawStr}Z';
+        parsedDate = DateTime.tryParse(cleanStr)?.toLocal() ?? DateTime.now();
+      }
     }
     return RawSoilData(
       id: (json['id'] as num).toInt(),
@@ -97,6 +105,7 @@ class RawSoilData {
       phosphorus: (json['phosphorus'] as num?)?.toDouble() ?? 0.0,
       potassium: (json['potassium'] as num?)?.toDouble() ?? 0.0,
       dataQuality: (json['data_quality'] ?? 'VALID').toString(),
+      isFieldSoil: json['is_field_soil'] != false,
       environmentLabel: json['environment_label']?.toString(),
       medianRecordId: (json['median_record_id'] as num?)?.toInt(),
       createdAt: parsedDate,

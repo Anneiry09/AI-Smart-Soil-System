@@ -6,6 +6,7 @@ from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import require_admin_auth
 from app.modules.farms.models import Zone
 from app.modules.recommendations.schemas import (
     AIEvaluationHistoryItem,
@@ -30,6 +31,7 @@ router = APIRouter(prefix="/recommendations", tags=["Recommendations"])
     response_model=CareActionResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Ghi nhận nhật ký chăm sóc thực tế (tưới nước, bón vôi, rửa mặn...)",
+    dependencies=[Depends(require_admin_auth)],
 )
 def create_care_action(payload: CareActionCreate, db: Session = Depends(get_db)):
     zone = db.query(Zone).filter(Zone.id == payload.zone_id).first()
@@ -114,9 +116,6 @@ def get_recommendations_for_device(device_id: str, db: Session = Depends(get_db)
     is_online = bool(age_seconds <= 60.0)
     device_status = "ONLINE" if is_online else "OFFLINE"
 
-    lat, lon = resolve_farm_coords(db, device_id)
-    weather = get_weather_by_coords(lat, lon)
-
     latest_err = SoilAIEvaluator.check_hardware_error(
         moisture=float(latest_record.moisture),
         temperature=float(latest_record.temperature),
@@ -127,6 +126,8 @@ def get_recommendations_for_device(device_id: str, db: Session = Depends(get_db)
         k=float(latest_record.potassium or 0.0),
     )
     if latest_err is not None:
+        lat, lon = resolve_farm_coords(db, device_id)
+        weather = get_weather_by_coords(lat, lon)
         return {
             "device_id": device_id,
             "measured_at": str(latest_record.created_at),
@@ -156,6 +157,10 @@ def get_recommendations_for_device(device_id: str, db: Session = Depends(get_db)
     )
     if latest_eval and latest_eval.payload_snapshot:
         snap = latest_eval.payload_snapshot
+        snap_weather = snap.get("weather")
+        if not snap_weather:
+            lat, lon = resolve_farm_coords(db, device_id)
+            snap_weather = get_weather_by_coords(lat, lon)
         return {
             "evaluation_id": latest_eval.id,
             "device_id": device_id,
@@ -164,7 +169,7 @@ def get_recommendations_for_device(device_id: str, db: Session = Depends(get_db)
             "device_status": device_status,
             "last_seen_seconds": round(age_seconds, 1),
             "sample_count": snap.get("sample_count", 1),
-            "weather": snap.get("weather", weather),
+            "weather": snap_weather,
             "telemetry": snap.get("telemetry"),
             "ai_evaluation": snap.get("ai_evaluation"),
         }
@@ -172,6 +177,8 @@ def get_recommendations_for_device(device_id: str, db: Session = Depends(get_db)
     # Read-only fallback nếu chưa có snapshot nào trong DB
     computed = compute_ai_evaluation_for_device(db, device_id)
     if not computed:
+        lat, lon = resolve_farm_coords(db, device_id)
+        weather = get_weather_by_coords(lat, lon)
         return {
             "device_id": device_id,
             "measured_at": str(latest_record.created_at),

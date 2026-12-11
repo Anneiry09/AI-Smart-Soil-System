@@ -13,10 +13,10 @@ class ControlTab extends StatelessWidget {
   final Future<void> Function(
     String action,
     int? targetCount,
-    String envType,
+    bool isFieldSoil,
     String envLabel,
   ) onDeviceCommand;
-  final Future<bool> Function(String name, String envType) onStartSession;
+  final Future<bool> Function(String name, bool isFieldSoil) onStartSession;
   final Future<void> Function(int sessionId) onStopSession;
   final Future<void> Function() onRefresh;
 

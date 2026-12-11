@@ -41,6 +41,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
   final MapController _mapController = MapController();
   final TextEditingController _labelController = TextEditingController();
+  final TextEditingController _envLabelController = TextEditingController();
 
   bool _isSatellite = true;
   String _deployMode = 'PORTABLE'; // PORTABLE | FIXED
@@ -90,6 +91,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     _batchPollTimer = null;
     _stopGpsStream(updateUi: false);
     _labelController.dispose();
+    _envLabelController.dispose();
     super.dispose();
   }
 
@@ -369,6 +371,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         _showSnack('Đã lưu vị trí cố định cho ${widget.deviceId}');
       } else {
         final label = _labelController.text.trim();
+        final envLabel = _envLabelController.text.trim();
         final res = await ApiService.pinMeasurementPoint(
           deviceId: widget.deviceId,
           telemetryRecordId: _selectedMedianId,
@@ -377,8 +380,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           longitude: _pinCenter.longitude,
           gpsAccuracyM: _lockedAccuracyM ?? _latestAccuracyM,
           pointLabel: label.isEmpty ? null : label,
+          environmentLabel: envLabel.isEmpty ? null : envLabel,
         );
         _labelController.clear();
+        _envLabelController.clear();
         _showSnack('Đã chốt 1-1 cho TV #${res['id']} (${res['sample_count']} mẫu)');
       }
       await _refreshZoneSummary();
@@ -519,6 +524,16 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                       decoration: const InputDecoration(
                         labelText: 'Nhãn điểm đo',
                         hintText: 'Ví dụ: Góc Tây Bắc',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _envLabelController,
+                      maxLength: 120,
+                      decoration: const InputDecoration(
+                        labelText: 'Nhãn môi trường đo (tùy chọn)',
+                        hintText: 'Để trống giữ nguyên nhãn của lô',
+                        counterText: '',
                       ),
                     ),
                     const SizedBox(height: 16),

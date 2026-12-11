@@ -16,6 +16,7 @@ class SoilData {
   final int? rawEndId;
   final String? environmentLabel;
   final String? dataQuality;
+  final bool isFieldSoil;
   final DateTime createdAt;
 
   SoilData({
@@ -33,15 +34,19 @@ class SoilData {
     this.rawEndId,
     this.environmentLabel,
     this.dataQuality,
+    this.isFieldSoil = true,
     required this.createdAt,
   });
 
   factory SoilData.fromJson(Map<String, dynamic> json) {
     DateTime parsedDate = DateTime.now();
     if (json['created_at'] != null) {
-      final rawStr = json['created_at'].toString();
-      final cleanStr = rawStr.endsWith('Z') ? rawStr : '${rawStr}Z';
-      parsedDate = DateTime.tryParse(cleanStr)?.toLocal() ?? DateTime.now();
+      final rawStr = json['created_at'].toString().trim();
+      if (rawStr.isNotEmpty) {
+        final hasTz = RegExp(r'(Z|[+-]\d{2}:?\d{2})$', caseSensitive: false).hasMatch(rawStr);
+        final cleanStr = hasTz ? rawStr : '${rawStr}Z';
+        parsedDate = DateTime.tryParse(cleanStr)?.toLocal() ?? DateTime.now();
+      }
     }
 
     return SoilData(
@@ -59,6 +64,7 @@ class SoilData {
       rawEndId: (json['raw_end_id'] as num?)?.toInt(),
       environmentLabel: json['environment_label']?.toString(),
       dataQuality: json['data_quality']?.toString(),
+      isFieldSoil: json['is_field_soil'] != false,
       createdAt: parsedDate,
     );
   }

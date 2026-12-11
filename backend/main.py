@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
 
+from app.core.config import settings
 from app.core.database import engine, Base
 from app.modules.telemetry.router import router as telemetry_router
 from app.modules.telemetry.sessions_router import router as sessions_router
@@ -22,8 +23,9 @@ STATIC_DIR = os.path.join(os.path.dirname(__file__), "app", "static")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Tự động tạo các bảng CSDL khi khởi động (nếu chưa có)
-    Base.metadata.create_all(bind=engine)
+    # Chỉ tự động tạo bảng khi bật AUTO_CREATE_TABLES=true (production dùng Alembic)
+    if settings.AUTO_CREATE_TABLES:
+        Base.metadata.create_all(bind=engine)
     print("\n" + "=" * 54)
     print("  AI Smart Soil System da san sang!")
     print("  -> Dashboard Local : http://127.0.0.1:8000")
@@ -38,11 +40,11 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Cấu hình CORS để Web Dashboard và Mobile App truy cập được
+# Cấu hình CORS theo whitelist để Web Dashboard và Mobile App truy cập an toàn
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=settings.CORS_ALLOW_ORIGINS,
+    allow_credentials=("*" not in settings.CORS_ALLOW_ORIGINS),
     allow_methods=["*"],
     allow_headers=["*"],
 )

@@ -40,6 +40,48 @@
       .replace(/'/g, '&#39;');
   }
 
+  function _readStoredAdminKey() {
+    try {
+      return (window.localStorage.getItem('smartsoil_admin_key') || '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function _saveStoredAdminKey(key) {
+    try {
+      if (key) {
+        window.localStorage.setItem('smartsoil_admin_key', key);
+      } else {
+        window.localStorage.removeItem('smartsoil_admin_key');
+      }
+    } catch (_) {
+      // Bỏ qua nếu trình duyệt chặn localStorage
+    }
+  }
+
+  async function adminFetch(url, options = {}) {
+    const buildInit = (adminKey) => {
+      const headers = new Headers(options.headers || {});
+      if (adminKey) {
+        headers.set('X-Admin-Key', adminKey);
+      }
+      return { ...options, headers };
+    };
+
+    const storedKey = _readStoredAdminKey();
+    let res = await fetch(url, buildInit(storedKey));
+    if (res.status === 401 || res.status === 403) {
+      const entered = window.prompt('Nhập mã quản trị (ADMIN_API_KEY) để thực hiện thao tác này:');
+      if (entered && entered.trim()) {
+        const cleanKey = entered.trim();
+        _saveStoredAdminKey(cleanKey);
+        res = await fetch(url, buildInit(cleanKey));
+      }
+    }
+    return res;
+  }
+
   function getActiveTab() {
     return activeTab;
   }
@@ -187,6 +229,7 @@
     formatTime,
     getRelativeTimeString,
     escapeHtml,
+    adminFetch,
     registerModule,
     manualRefresh,
   };

@@ -64,6 +64,8 @@ def test_index_html_has_four_tabs_and_clean_structure(client):
         assert f'id="panel-{tab}"' in html
     assert 'id="ai-deep-analysis"' in html
     assert "Smart Soil" in html
+    assert "SQLite WAL" not in html
+    assert "PostgreSQL 16" in html
     assert "<style>" not in html
     for dark_hex in DARK_HEX_FORBIDDEN:
         assert dark_hex not in html.lower()
@@ -81,6 +83,8 @@ def test_core_js_exposes_tab_navigation_and_polling_contract(client):
         "formatTime",
         "escapeHtml",
         "manualRefresh",
+        "adminFetch",
+        "X-Admin-Key",
     ):
         assert symbol in js
 
@@ -97,6 +101,7 @@ def test_telemetry_js_uses_light_chart_palette_and_handles_empty_states(client):
         "badge-optimal",
         "badge-warning",
         "badge-danger",
+        "SD.adminFetch",
     ):
         assert symbol in js
     assert "rgba(15, 25, 43" not in js
@@ -123,6 +128,7 @@ def test_ai_js_handles_hardware_fault_and_preserves_checklist_state(client):
     assert "#34d399" not in js.lower()
     assert "#fca5a5" not in js.lower()
     assert "#fde68a" not in js.lower()
+    assert "TP.HCM " not in js
 
 
 def test_map_js_handles_tab_activation_and_light_popups(client):
@@ -141,9 +147,13 @@ def test_map_js_handles_tab_activation_and_light_popups(client):
         "vertex_count",
         "soil_profile_code",
         "syncInputs",
+        "SD.adminFetch",
     ):
         assert symbol in js
     assert "p.record_id" not in js or "p.id ?? p.record_id" in js
+    assert "source=pin_point" in js
+    assert "source=manual_pin" not in js
+    assert "/api/v1/farms/zones" in js
     assert "#0f172a" not in js.lower()
     assert "#34d399" not in js.lower()
 

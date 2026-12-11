@@ -1,14 +1,4 @@
-from typing import Any, Dict, Optional, Tuple
-
-TEST_ENVIRONMENT_TYPES = {
-    "water_distilled",
-    "water_mineral",
-    "water_tap",
-    "water_acid",
-    "water_alkaline",
-    "water_saline",
-    "other_test",
-}
+from typing import Any, Dict, Optional
 
 ENVIRONMENT_DEFAULT_LABELS = {
     "field_production": "Đất trồng thực tế",
@@ -19,8 +9,23 @@ ENVIRONMENT_DEFAULT_LABELS = {
     "water_alkaline": "Nước kiềm / Baking soda",
     "water_saline": "Nước muối",
     "air_idle": "Ngoài không khí",
-    "other_test": "Môi trường thử nghiệm",
+    "other_test": "Mẫu thử nghiệm",
 }
+
+
+def resolve_is_field_soil(
+    is_field_soil: Optional[bool] = None,
+    environment_type: Optional[str] = None,
+) -> bool:
+    """
+    Xác định mẫu có phải đất thực địa (được phép chạy AI) hay không.
+    Whitelist nghiêm ngặt: chỉ 'field_production' trả True khi is_field_soil không được chỉ định rõ.
+    """
+    if is_field_soil is not None:
+        return bool(is_field_soil)
+    if environment_type is not None and environment_type.strip():
+        return environment_type.strip().lower() == "field_production"
+    return True
 
 
 def classify_telemetry_quality(
@@ -32,10 +37,10 @@ def classify_telemetry_quality(
     p: Optional[float],
     k: Optional[float],
     environment_type: Optional[str] = None,
-) -> Tuple[str, bool]:
+) -> str:
     """
-    Phân loại chất lượng bản ghi cảm biến và quyết định có sạch để huấn luyện AI không.
-    Trả về (data_quality, is_clean_for_training).
+    Phân loại thuần chất lượng tín hiệu cảm biến:
+    'HARDWARE_ERROR' | 'AIR_IDLE' | 'OUTLIER' | 'VALID'.
     """
     n_val = float(n or 0.0)
     p_val = float(p or 0.0)
@@ -52,20 +57,16 @@ def classify_telemetry_quality(
         or ph < 0.0
         or ph >= 13.5
     ):
-        return "HARDWARE_ERROR", False
+        return "HARDWARE_ERROR"
 
     # 2. Cảm biến để ngoài không khí khô hoặc mất tải RS485
     if environment_type == "air_idle" or (moisture < 5.0 and ec == 0.0 and n_val == 0.0 and p_val == 0.0 and k_val == 0.0):
-        return "AIR_IDLE", False
-
-    # 3. Phiên test môi trường nước (nước máy, chanh, baking soda, muối)
-    if environment_type in TEST_ENVIRONMENT_TYPES:
-        return "TEST_ENV", False
+        return "AIR_IDLE"
 
     if moisture < 5.0:
-        return "OUTLIER", False
+        return "OUTLIER"
 
-    return "VALID", True
+    return "VALID"
 
 
 def apply_calibration(raw: Dict[str, Optional[float]], calibration_config: Optional[Dict[str, Any]]) -> Dict[str, Any]:

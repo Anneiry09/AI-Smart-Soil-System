@@ -8,7 +8,7 @@ class Esp32ControlCard extends StatefulWidget {
   final Future<void> Function(
     String action,
     int? targetCount,
-    String envType,
+    bool isFieldSoil,
     String envLabel,
   ) onCommand;
 
@@ -24,29 +24,25 @@ class Esp32ControlCard extends StatefulWidget {
 }
 
 class _Esp32ControlCardState extends State<Esp32ControlCard> {
-  static const Map<String, String> _envOptions = {
-    'field_production': 'Đất trồng thực tế',
-    'water_distilled': 'Nước cất',
-    'water_mineral': 'Nước khoáng',
-    'water_tap': 'Nước máy',
-    'water_acid': 'Nước chanh / Axit',
-    'water_alkaline': 'Nước kiềm / Baking soda',
-    'water_saline': 'Nước muối',
-    'air_idle': 'Ngoài không khí',
-    'other_test': 'Môi trường thử nghiệm',
-  };
+  static const List<(String, bool)> _quickSuggestions = [
+    ('Đất vườn thực tế', true),
+    ('Gốc cây bệnh', true),
+    ('Vùng trũng', true),
+    ('Nước máy test', false),
+    ('Nước cất', false),
+    ('Ngoài không khí', false),
+  ];
 
-  late String _envType;
+  late bool _isFieldSoil;
   late TextEditingController _envLabelCtrl;
   bool _userDirty = false;
-  bool _userEditedLabel = false;
 
   @override
   void initState() {
     super.initState();
-    _envType = widget.state?.currentEnvironmentType ?? 'field_production';
+    _isFieldSoil = widget.state?.isFieldSoil ?? true;
     _envLabelCtrl = TextEditingController(
-      text: widget.state?.currentEnvironmentLabel ?? _envOptions[_envType] ?? '',
+      text: widget.state?.currentEnvironmentLabel ?? 'Đất trồng thực tế',
     );
   }
 
@@ -55,9 +51,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
     super.didUpdateWidget(oldWidget);
     final nextState = widget.state;
     if (nextState != null && !_userDirty) {
-      if (_envOptions.containsKey(nextState.currentEnvironmentType)) {
-        _envType = nextState.currentEnvironmentType;
-      }
+      _isFieldSoil = nextState.isFieldSoil;
       if (nextState.currentEnvironmentLabel != null &&
           nextState.currentEnvironmentLabel!.isNotEmpty) {
         _envLabelCtrl.text = nextState.currentEnvironmentLabel!;
@@ -75,12 +69,11 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
     await widget.onCommand(
       action,
       targetCount,
-      _envType,
+      _isFieldSoil,
       _envLabelCtrl.text.trim(),
     );
     if (mounted) {
       _userDirty = false;
-      _userEditedLabel = false;
     }
   }
 
@@ -191,38 +184,55 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
             ),
           ),
           const SizedBox(height: 14),
-          DropdownButtonFormField<String>(
-            key: ValueKey<String>(_envType),
-            initialValue: _envType,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Loại môi trường đo'),
-            items: _envOptions.entries
-                .map((e) => DropdownMenuItem<String>(value: e.key, child: Text(e.value)))
-                .toList(),
-            onChanged: (val) {
-              if (val == null) return;
-              setState(() {
-                _userDirty = true;
-                _envType = val;
-                if (!_userEditedLabel || _envOptions.values.contains(_envLabelCtrl.text.trim())) {
-                  _envLabelCtrl.text = _envOptions[val] ?? '';
-                }
-              });
-            },
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            activeTrackColor: AppColors.botanical,
+            title: const Text(
+              'Đất thực địa (chạy AI)',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: AppColors.inkPrimary,
+              ),
+            ),
+            subtitle: Text(
+              _isFieldSoil
+                  ? 'Dữ liệu dùng để chạy AI chẩn đoán & khuyến nghị'
+                  : 'Mẫu thử nghiệm — lưu dữ liệu nhưng không chạy AI',
+              style: const TextStyle(fontSize: 11.5, color: AppColors.inkSecondary),
+            ),
+            value: _isFieldSoil,
+            onChanged: widget.isBusy
+                ? null
+                : (val) {
+                    setState(() {
+                      _userDirty = true;
+                      _isFieldSoil = val;
+                      final cur = _envLabelCtrl.text.trim();
+                      if (cur.isEmpty ||
+                          cur == 'Đất trồng thực tế' ||
+                          cur == 'Mẫu thử nghiệm') {
+                        _envLabelCtrl.text =
+                            val ? 'Đất trồng thực tế' : 'Mẫu thử nghiệm';
+                      }
+                    });
+                  },
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Row(
             children: [
               Expanded(
                 child: TextField(
                   controller: _envLabelCtrl,
+                  maxLength: 120,
                   onChanged: (_) {
                     _userDirty = true;
-                    _userEditedLabel = true;
                   },
                   decoration: const InputDecoration(
-                    labelText: 'Tên môi trường gắn nhãn',
-                    hintText: 'Ví dụ: Đất chậu 1 - Sầu riêng',
+                    labelText: 'Nhãn môi trường đo (tự do)',
+                    hintText: 'Ví dụ: Gốc sầu riêng bệnh vàng lá',
+                    counterText: '',
                   ),
                 ),
               ),
@@ -232,6 +242,28 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
                 child: const Text('Gắn nhãn'),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: _quickSuggestions
+                .map(
+                  (item) => ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(item.$1, style: const TextStyle(fontSize: 11.5)),
+                    onPressed: widget.isBusy
+                        ? null
+                        : () {
+                            setState(() {
+                              _userDirty = true;
+                              _envLabelCtrl.text = item.$1;
+                              _isFieldSoil = item.$2;
+                            });
+                          },
+                  ),
+                )
+                .toList(),
           ),
           const SizedBox(height: 14),
           SizedBox(

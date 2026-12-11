@@ -4,6 +4,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 from fastapi import BackgroundTasks, HTTPException, status
 from sqlalchemy import asc
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -15,6 +16,7 @@ from app.modules.telemetry.quality import (
     ENVIRONMENT_DEFAULT_LABELS,
     apply_calibration,
     classify_telemetry_quality,
+    resolve_is_field_soil,
 )
 from app.modules.telemetry.schemas import (
     DeviceControlCommand,
@@ -29,21 +31,47 @@ DEFAULT_BATCH_SIZE = 10
 DEFAULT_POLL_INTERVAL_MS = 2000
 ONLINE_THRESHOLD_SECONDS = 15.0
 
+_BUILTIN_DEFAULT_LABELS = set(ENVIRONMENT_DEFAULT_LABELS.values()) | {
+    "Đất trồng thực tế",
+    "Mẫu thử nghiệm",
+    "Môi trường thử nghiệm",
+}
+
+
+def _default_env_label(is_field_soil: bool, env_type: Optional[str]) -> str:
+    if not is_field_soil and (not env_type or env_type == "field_production"):
+        return "Mẫu thử nghiệm"
+    if env_type and env_type in ENVIRONMENT_DEFAULT_LABELS:
+        return ENVIRONMENT_DEFAULT_LABELS[env_type]
+    return "Đất trồng thực tế" if is_field_soil else "Mẫu thử nghiệm"
+
+
+def _median_optional(values: List[Optional[float]]) -> Optional[float]:
+    non_null = [v for v in values if v is not None]
+    if not non_null:
+        return None
+    return round(float(np.median(non_null)), 2)
+
 
 def _ensure_device(
     db: Session,
     device_id: str,
     x_device_key: Optional[str] = None,
     enforce_key: bool = False,
+    lock_for_update: bool = False,
 ) -> Device:
-    device = db.query(Device).filter(Device.device_id == device_id).first()
+    q = db.query(Device).filter(Device.device_id == device_id)
+    if lock_for_update:
+        q = q.with_for_update()
+    device = q.first()
+
     if enforce_key and settings.ENFORCE_DEVICE_KEY:
         if not x_device_key:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Thiếu header X-Device-Key")
         if not device or not device.is_active or not verify_device_api_key(device.api_key_hash, x_device_key):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="X-Device-Key không hợp lệ")
     elif not device:
-        device = Device(
+        new_device = Device(
             device_id=device_id,
             name=device_id,
             calibration_config={},
@@ -52,9 +80,21 @@ def _ensure_device(
             collected_in_batch=0,
             control_epoch=1,
             sample_interval_ms=1000,
+            is_field_soil=True,
         )
-        db.add(device)
-        db.flush()
+        try:
+            with db.begin_nested():
+                db.add(new_device)
+                db.flush()
+            device = new_device
+        except IntegrityError:
+            # Một request đồng thời vừa tạo cùng device_id -> truy vấn lại với khóa hàng
+            retry_q = db.query(Device).filter(Device.device_id == device_id)
+            if lock_for_update:
+                retry_q = retry_q.with_for_update()
+            device = retry_q.first()
+            if device is None:
+                raise
     return device
 
 
@@ -78,6 +118,8 @@ def _serialize_control_state(device: Device, now: datetime) -> DeviceControlStat
         if device.target_sample_count is not None
         else DEFAULT_BATCH_SIZE
     )
+    is_field = bool(device.is_field_soil)
+    env_type = device.current_environment_type or "field_production"
     return DeviceControlState(
         device_id=device.device_id,
         is_measuring=bool(device.is_measuring),
@@ -88,11 +130,11 @@ def _serialize_control_state(device: Device, now: datetime) -> DeviceControlStat
         sample_interval_ms=int(device.sample_interval_ms or 1000),
         poll_interval_ms=DEFAULT_POLL_INTERVAL_MS,
         control_epoch=int(device.control_epoch or 1),
-        current_environment_type=device.current_environment_type or "field_production",
+        current_environment_type=env_type,
         current_environment_label=(
-            device.current_environment_label
-            or ENVIRONMENT_DEFAULT_LABELS.get(device.current_environment_type or "field_production", "Đất trồng thực tế")
+            device.current_environment_label or _default_env_label(is_field, env_type)
         ),
+        is_field_soil=is_field,
         last_seen_at=device.last_seen_at,
         is_online=is_online,
     )
@@ -102,13 +144,39 @@ def get_device_control_state(
     db: Session,
     device_id: str,
     touch_last_seen: bool = True,
+    x_device_key: Optional[str] = None,
 ) -> DeviceControlState:
     now = datetime.now(timezone.utc)
-    device = _ensure_device(db, device_id)
     if touch_last_seen:
+        device = _ensure_device(
+            db,
+            device_id,
+            x_device_key=x_device_key,
+            enforce_key=True,
+        )
         device.last_seen_at = now
-    db.commit()
-    db.refresh(device)
+        db.commit()
+        db.refresh(device)
+        return _serialize_control_state(device, now)
+
+    device = db.query(Device).filter(Device.device_id == device_id).first()
+    if not device:
+        return DeviceControlState(
+            device_id=device_id,
+            is_measuring=False,
+            mode="OFF",
+            target_sample_count=None,
+            collected_in_batch=0,
+            batch_size=DEFAULT_BATCH_SIZE,
+            sample_interval_ms=1000,
+            poll_interval_ms=DEFAULT_POLL_INTERVAL_MS,
+            control_epoch=1,
+            current_environment_type="field_production",
+            current_environment_label=_default_env_label(True, "field_production"),
+            is_field_soil=True,
+            last_seen_at=None,
+            is_online=False,
+        )
     return _serialize_control_state(device, now)
 
 
@@ -118,22 +186,34 @@ def apply_device_control_command(
     cmd: DeviceControlCommand,
 ) -> DeviceControlState:
     now = datetime.now(timezone.utc)
-    device = _ensure_device(db, device_id)
+    device = _ensure_device(db, device_id, lock_for_update=True)
 
     if cmd.sample_interval_ms is not None:
         device.sample_interval_ms = cmd.sample_interval_ms
 
+    env_changed = False
     if cmd.environment_type is not None:
         device.current_environment_type = cmd.environment_type
+        env_changed = True
+
+    if cmd.is_field_soil is not None or cmd.environment_type is not None:
+        resolved_field = resolve_is_field_soil(cmd.is_field_soil, cmd.environment_type)
+        device.is_field_soil = resolved_field
+        if cmd.environment_type is None and cmd.is_field_soil is not None:
+            device.current_environment_type = "field_production" if resolved_field else "other_test"
+        env_changed = True
+
     if cmd.environment_label is not None:
         cleaned = cmd.environment_label.strip()
-        device.current_environment_label = cleaned or ENVIRONMENT_DEFAULT_LABELS.get(
-            device.current_environment_type or "field_production", "Đất trồng thực tế"
+        device.current_environment_label = cleaned or _default_env_label(
+            bool(device.is_field_soil), device.current_environment_type
         )
-    elif cmd.environment_type is not None and not device.current_environment_label:
-        device.current_environment_label = ENVIRONMENT_DEFAULT_LABELS.get(
-            cmd.environment_type, cmd.environment_type
-        )
+    elif env_changed:
+        cur_label = (device.current_environment_label or "").strip()
+        if not cur_label or cur_label in _BUILTIN_DEFAULT_LABELS:
+            device.current_environment_label = _default_env_label(
+                bool(device.is_field_soil), device.current_environment_type
+            )
 
     if cmd.action == "set_environment":
         db.commit()
@@ -159,15 +239,13 @@ def apply_device_control_command(
     return _serialize_control_state(device, now)
 
 
-def _resolve_batch_quality(rows: List[RawTelemetryRecord]) -> Tuple[str, bool]:
+def _resolve_batch_quality(rows: List[RawTelemetryRecord]) -> str:
     qualities = [r.data_quality for r in rows]
     if all(q == "VALID" for q in qualities):
-        return "VALID", True
-    if "TEST_ENV" in qualities:
-        return "TEST_ENV", False
+        return "VALID"
     if "AIR_IDLE" in qualities:
-        return "AIR_IDLE", False
-    return "OUTLIER", False
+        return "AIR_IDLE"
+    return "OUTLIER"
 
 
 def ingest_raw_sample(
@@ -178,17 +256,23 @@ def ingest_raw_sample(
 ) -> Tuple[int, RawIngestionResponse]:
     """Lưu 1 mẫu thô từ ESP32, tự gom trung vị mỗi 10 mẫu và trả lệnh Piggyback."""
     now = datetime.now(timezone.utc)
-    device = _ensure_device(db, payload.device_id, x_device_key=x_device_key, enforce_key=True)
-    device.last_seen_at = now
-
-    batch_size = (
-        min(DEFAULT_BATCH_SIZE, device.target_sample_count)
-        if device.target_sample_count is not None
-        else DEFAULT_BATCH_SIZE
+    device = _ensure_device(
+        db,
+        payload.device_id,
+        x_device_key=x_device_key,
+        enforce_key=True,
+        lock_for_update=True,
     )
+    device.last_seen_at = now
+    current_epoch = int(device.control_epoch or 1)
 
     # Cổng chặn phía server: nếu đang TẮT, bỏ qua gói tin trễ, 0 dòng ghi vào DB
     if not device.is_measuring:
+        paused_batch_size = (
+            min(DEFAULT_BATCH_SIZE, device.target_sample_count)
+            if device.target_sample_count is not None
+            else DEFAULT_BATCH_SIZE
+        )
         db.commit()
         return (
             status.HTTP_200_OK,
@@ -196,22 +280,78 @@ def ingest_raw_sample(
                 status="ignored_paused",
                 raw_record_id=None,
                 data_quality=None,
+                is_field_soil=None,
                 median_record_id=None,
                 raw_start_id=None,
                 raw_end_id=None,
                 batch_progress=0,
-                batch_size=batch_size,
+                batch_size=paused_batch_size,
                 should_measure=False,
                 sample_interval_ms=int(device.sample_interval_ms or 1000),
-                control_epoch=int(device.control_epoch or 1),
+                control_epoch=current_epoch,
             ),
         )
+
+    if device.target_sample_count is not None:
+        already_consumed = (
+            db.query(RawTelemetryRecord)
+            .filter(
+                RawTelemetryRecord.device_id == payload.device_id,
+                RawTelemetryRecord.control_epoch == current_epoch,
+                RawTelemetryRecord.median_record_id.is_not(None),
+                RawTelemetryRecord.data_quality != "HARDWARE_ERROR",
+            )
+            .count()
+        )
+        remaining_target = max(1, int(device.target_sample_count) - already_consumed)
+        effective_batch_size = min(DEFAULT_BATCH_SIZE, remaining_target)
+    else:
+        effective_batch_size = DEFAULT_BATCH_SIZE
+
+    # Chống ghi trùng gói tin khi ESP32 retry cùng (device_id, control_epoch, sample_seq)
+    if payload.sample_seq is not None:
+        existing = (
+            db.query(RawTelemetryRecord)
+            .filter(
+                RawTelemetryRecord.device_id == payload.device_id,
+                RawTelemetryRecord.control_epoch == current_epoch,
+                RawTelemetryRecord.sample_seq == payload.sample_seq,
+            )
+            .first()
+        )
+        if existing is not None:
+            db.commit()
+            return (
+                status.HTTP_200_OK,
+                RawIngestionResponse(
+                    status="duplicate",
+                    raw_record_id=existing.id,
+                    data_quality=existing.data_quality,
+                    is_field_soil=bool(existing.is_field_soil),
+                    environment_label=existing.environment_label,
+                    median_record_id=existing.median_record_id,
+                    raw_start_id=None,
+                    raw_end_id=None,
+                    batch_progress=int(device.collected_in_batch or 0),
+                    batch_size=effective_batch_size,
+                    should_measure=bool(device.is_measuring),
+                    sample_interval_ms=int(device.sample_interval_ms or 1000),
+                    control_epoch=current_epoch,
+                ),
+            )
 
     active_session = (
         db.query(MeasurementSession)
         .filter(MeasurementSession.device_id == payload.device_id, MeasurementSession.is_active.is_(True))
         .first()
     )
+    if payload.is_field_soil is not None:
+        effective_is_field_soil = bool(payload.is_field_soil)
+    elif active_session is not None:
+        effective_is_field_soil = bool(active_session.is_field_soil)
+    else:
+        effective_is_field_soil = bool(device.is_field_soil)
+
     env_type = (
         active_session.environment_type
         if active_session
@@ -219,9 +359,9 @@ def ingest_raw_sample(
     )
     env_label = (
         (payload.environment_label or "").strip()
+        or (active_session.session_name.strip() if active_session and active_session.session_name else "")
         or (device.current_environment_label or "").strip()
-        or (active_session.session_name if active_session else "")
-        or ENVIRONMENT_DEFAULT_LABELS.get(env_type, "Đất trồng thực tế")
+        or ("Đất trồng thực tế" if effective_is_field_soil else "Mẫu thử nghiệm")
     )
 
     raw_dict = {
@@ -233,7 +373,7 @@ def ingest_raw_sample(
         "phosphorus": round(payload.phosphorus, 2) if payload.phosphorus is not None else None,
         "potassium": round(payload.potassium, 2) if payload.potassium is not None else None,
     }
-    data_quality, _ = classify_telemetry_quality(
+    data_quality = classify_telemetry_quality(
         moisture=raw_dict["moisture"],
         temperature=raw_dict["temperature"],
         ec=raw_dict["ec"],
@@ -244,7 +384,6 @@ def ingest_raw_sample(
         environment_type=env_type,
     )
 
-    current_epoch = int(device.control_epoch or 1)
     raw_row = RawTelemetryRecord(
         device_id=payload.device_id,
         session_id=active_session.id if active_session else None,
@@ -257,6 +396,8 @@ def ingest_raw_sample(
         phosphorus=raw_dict["phosphorus"],
         potassium=raw_dict["potassium"],
         data_quality=data_quality,
+        is_field_soil=effective_is_field_soil,
+        sample_seq=payload.sample_seq,
         environment_label=env_label,
         median_record_id=None,
     )
@@ -273,11 +414,11 @@ def ingest_raw_sample(
     raw_start_id: Optional[int] = None
     raw_end_id: Optional[int] = None
     ai_trigger_record_id: Optional[int] = None
+    batch_just_completed = False
+    progress_out = int(device.collected_in_batch or 0)
 
     # Chỉ bỏ qua HARDWARE_ERROR khỏi bộ đếm & phép tính trung vị (nhưng vẫn giữ dòng thô để debug)
     if data_quality != "HARDWARE_ERROR":
-        device.collected_in_batch = int(device.collected_in_batch or 0) + 1
-
         unconsumed = (
             db.query(RawTelemetryRecord)
             .filter(
@@ -290,18 +431,20 @@ def ingest_raw_sample(
             .all()
         )
 
-        if len(unconsumed) >= batch_size:
-            batch_rows = unconsumed[:batch_size]
+        remaining_unconsumed = len(unconsumed)
+        if len(unconsumed) >= effective_batch_size:
+            batch_rows = unconsumed[:effective_batch_size]
             med_raw = {
                 "moisture": round(float(np.median([r.moisture for r in batch_rows])), 2),
                 "temperature": round(float(np.median([r.temperature for r in batch_rows])), 2),
                 "ec": round(float(np.median([r.ec for r in batch_rows])), 2),
                 "ph": round(float(np.median([r.ph for r in batch_rows])), 2),
-                "nitrogen": round(float(np.median([r.nitrogen or 0.0 for r in batch_rows])), 2),
-                "phosphorus": round(float(np.median([r.phosphorus or 0.0 for r in batch_rows])), 2),
-                "potassium": round(float(np.median([r.potassium or 0.0 for r in batch_rows])), 2),
+                "nitrogen": _median_optional([r.nitrogen for r in batch_rows]),
+                "phosphorus": _median_optional([r.phosphorus for r in batch_rows]),
+                "potassium": _median_optional([r.potassium for r in batch_rows]),
             }
-            batch_quality, batch_clean = _resolve_batch_quality(batch_rows)
+            batch_quality = _resolve_batch_quality(batch_rows)
+            batch_is_field_soil = all(bool(r.is_field_soil) for r in batch_rows)
             calibrated = apply_calibration(med_raw, device.calibration_config)
 
             lat = None
@@ -332,7 +475,7 @@ def ingest_raw_sample(
                 potassium=med_raw["potassium"],
                 calibrated_data=calibrated,
                 data_quality=batch_quality,
-                is_clean_for_training=batch_clean,
+                is_field_soil=batch_is_field_soil,
                 latitude=lat,
                 longitude=lon,
                 location_source=loc_source,
@@ -351,19 +494,31 @@ def ingest_raw_sample(
                 row.median_record_id = median_rec.id
 
             median_record_id = median_rec.id
-            if batch_quality == "VALID":
+            batch_just_completed = True
+            remaining_unconsumed = len(unconsumed) - len(batch_rows)
+
+            if batch_quality == "VALID" and batch_is_field_soil:
                 ai_trigger_record_id = median_rec.id
 
-        # Tự tắt nếu hoàn thành lô SINGLE_BATCH
-        if device.target_sample_count is not None and device.collected_in_batch >= device.target_sample_count:
-            device.is_measuring = False
-            device.target_sample_count = None
-            device.collected_in_batch = 0
-            device.control_epoch = current_epoch + 1
+        device.collected_in_batch = remaining_unconsumed
+        progress_out = effective_batch_size if batch_just_completed else remaining_unconsumed
 
-    progress_out = int(device.collected_in_batch or 0) % batch_size if device.is_measuring else (batch_size if median_record_id else 0)
-    if device.is_measuring and device.collected_in_batch > 0 and progress_out == 0:
-        progress_out = batch_size
+        # Tự tắt nếu hoàn thành lô SINGLE_BATCH
+        if device.target_sample_count is not None:
+            total_valid_in_epoch = (
+                db.query(RawTelemetryRecord)
+                .filter(
+                    RawTelemetryRecord.device_id == payload.device_id,
+                    RawTelemetryRecord.control_epoch == current_epoch,
+                    RawTelemetryRecord.data_quality != "HARDWARE_ERROR",
+                )
+                .count()
+            )
+            if total_valid_in_epoch >= device.target_sample_count:
+                device.is_measuring = False
+                device.target_sample_count = None
+                device.collected_in_batch = 0
+                device.control_epoch = current_epoch + 1
 
     db.commit()
 
@@ -376,12 +531,13 @@ def ingest_raw_sample(
             status="recorded",
             raw_record_id=raw_row.id,
             data_quality=data_quality,
+            is_field_soil=effective_is_field_soil,
             environment_label=env_label,
             median_record_id=median_record_id,
             raw_start_id=raw_start_id,
             raw_end_id=raw_end_id,
             batch_progress=progress_out,
-            batch_size=batch_size,
+            batch_size=effective_batch_size,
             should_measure=bool(device.is_measuring),
             sample_interval_ms=int(device.sample_interval_ms or 1000),
             control_epoch=int(device.control_epoch or 1),
@@ -395,19 +551,29 @@ def delete_single_raw_record(db: Session, raw_id: int) -> RawDeleteResponse:
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Không tìm thấy bản ghi thô #{raw_id}")
 
-    device = db.query(Device).filter(Device.device_id == row.device_id).first()
-    remaining = int(device.collected_in_batch or 0) if device else 0
+    device = (
+        db.query(Device)
+        .filter(Device.device_id == row.device_id)
+        .with_for_update()
+        .first()
+    )
+    db.delete(row)
+    db.flush()
 
-    if (
-        device is not None
-        and row.median_record_id is None
-        and row.data_quality != "HARDWARE_ERROR"
-        and int(row.control_epoch or 0) == int(device.control_epoch or 0)
-    ):
-        remaining = max(0, remaining - 1)
+    remaining = 0
+    if device is not None:
+        remaining = (
+            db.query(RawTelemetryRecord)
+            .filter(
+                RawTelemetryRecord.device_id == device.device_id,
+                RawTelemetryRecord.control_epoch == int(device.control_epoch or 1),
+                RawTelemetryRecord.median_record_id.is_(None),
+                RawTelemetryRecord.data_quality != "HARDWARE_ERROR",
+            )
+            .count()
+        )
         device.collected_in_batch = remaining
 
-    db.delete(row)
     db.commit()
     return RawDeleteResponse(deleted_count=1, remaining_in_batch=remaining, scope="single")
 
@@ -421,6 +587,11 @@ def delete_raw_records_bulk(
     if scope not in {"unconsumed", "all"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="scope phải là 'unconsumed' hoặc 'all'")
 
+    dev_q = db.query(Device)
+    if device_id:
+        dev_q = dev_q.filter(Device.device_id == device_id)
+    locked_devices = dev_q.order_by(asc(Device.id)).with_for_update().all()
+
     query = db.query(RawTelemetryRecord)
     if device_id:
         query = query.filter(RawTelemetryRecord.device_id == device_id)
@@ -429,10 +600,7 @@ def delete_raw_records_bulk(
 
     deleted_count = query.delete(synchronize_session=False)
 
-    dev_q = db.query(Device)
-    if device_id:
-        dev_q = dev_q.filter(Device.device_id == device_id)
-    for dev in dev_q.all():
+    for dev in locked_devices:
         dev.collected_in_batch = 0
 
     db.commit()

@@ -150,6 +150,17 @@ SoilData readFilteredSoilData() {
 }
 
 // ================================================================
+// GẮN HEADER XÁC THỰC THIẾT BỊ (X-Device-Key) NẾU ĐƯỢC KHAI BÁO
+// ================================================================
+void attachDeviceKeyHeader(HTTPClient& http) {
+#ifdef DEVICE_API_KEY
+    if (strlen(DEVICE_API_KEY) > 0) {
+        http.addHeader("X-Device-Key", DEVICE_API_KEY);
+    }
+#endif
+}
+
+// ================================================================
 // HÀM ĐÓNG GÓI JSON & GỬI HTTP POST LÊN MÁY CHỦ VPS
 // ================================================================
 bool sendTelemetryToServer(const SoilData& data) {
@@ -175,6 +186,7 @@ bool sendTelemetryToServer(const SoilData& data) {
 
     HTTPClient http;
     http.begin(API_SERVER_URL);
+    attachDeviceKeyHeader(http);
     http.addHeader("Content-Type", "application/json");
     http.setTimeout(5000); // Timeout 5s
 
@@ -209,6 +221,7 @@ bool pollDeviceControl() {
 
     HTTPClient http;
     http.begin(API_CONTROL_URL);
+    attachDeviceKeyHeader(http);
     http.setTimeout(4000);
 
     int httpCode = http.GET();
@@ -264,6 +277,7 @@ bool sendRawSampleToServer(const SoilData& sample) {
 
     HTTPClient http;
     http.begin(API_RAW_TELEMETRY_URL);
+    attachDeviceKeyHeader(http);
     http.addHeader("Content-Type", "application/json");
     http.setTimeout(5000);
 

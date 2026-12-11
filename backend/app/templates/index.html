@@ -100,18 +100,19 @@
           </div>
           <div class="esp32-env-row">
             <label for="esp32-env-type" class="esp32-env-label-title">Môi trường đo:</label>
-            <select id="esp32-env-type" class="ctrl-select" onchange="onEsp32EnvTypeChange()" aria-label="Chọn loại môi trường đo">
-              <option value="field_production">Đất trồng thực tế (VALID)</option>
-              <option value="water_distilled">Nước cất (TEST_ENV)</option>
-              <option value="water_mineral">Nước khoáng (TEST_ENV)</option>
-              <option value="water_tap">Nước máy (TEST_ENV)</option>
-              <option value="water_acid">Nước chanh / Axit (TEST_ENV)</option>
-              <option value="water_alkaline">Nước kiềm / Baking soda (TEST_ENV)</option>
-              <option value="water_saline">Nước muối (TEST_ENV)</option>
-              <option value="air_idle">Ngoài không khí (AIR_IDLE)</option>
-              <option value="other_test">Môi trường thử khác (TEST_ENV)</option>
+            <select id="esp32-env-type" class="ctrl-select" onchange="onEsp32EnvTypeChange()" aria-label="Chọn chế độ dữ liệu AI">
+              <option value="field_production">Đất thực địa (Chạy AI)</option>
+              <option value="other_test">Mẫu thử nghiệm (Không chạy AI)</option>
             </select>
-            <input type="text" id="esp32-env-label" class="ctrl-input" maxlength="120" placeholder="Nhập tên môi trường (vd: Đất chậu 1 - Sầu riêng)" aria-label="Tên môi trường đo" />
+            <input type="text" id="esp32-env-label" class="ctrl-input" maxlength="120" list="env-label-suggestions" placeholder="Nhập tự do nhãn môi trường (vd: Gốc sầu riêng bệnh vàng lá)" aria-label="Tên môi trường đo" />
+            <datalist id="env-label-suggestions">
+              <option value="Đất vườn thực tế"></option>
+              <option value="Gốc cây bệnh"></option>
+              <option value="Vùng trũng"></option>
+              <option value="Nước máy test"></option>
+              <option value="Nước cất"></option>
+              <option value="Ngoài không khí"></option>
+            </datalist>
             <button type="button" class="btn btn-secondary btn-sm" onclick="sendEsp32Control('set_environment')" title="Lưu nhãn môi trường hiện tại">
               <i class="fa-solid fa-tag" aria-hidden="true"></i>
               <span>Gắn nhãn</span>
@@ -627,6 +628,10 @@
                 <label class="field-label" for="geo-label-input">Nhãn điểm đo</label>
                 <input type="text" id="geo-label-input" class="geo-input" placeholder="Ví dụ: Góc Tây Bắc" />
               </div>
+              <div>
+                <label class="field-label" for="geo-env-label-input">Nhãn môi trường đo (tùy chọn)</label>
+                <input type="text" id="geo-env-label-input" class="geo-input" maxlength="120" list="env-label-suggestions" placeholder="Để trống giữ nguyên nhãn của lô" />
+              </div>
               <div class="coords-pair">
                 <div>
                   <label class="field-label" for="geo-lat-input">Vĩ độ (Lat)</label>
@@ -709,8 +714,8 @@
                 <i class="fa-solid fa-server step-icon" aria-hidden="true"></i>
                 <div class="step-title">Cloud Backend</div>
               </div>
-              <p class="step-details">FastAPI tiếp nhận qua REST API, kiểm định dữ liệu Pydantic và lưu trữ SQLite chế độ WAL hoặc PostgreSQL.</p>
-              <span class="step-tag">FastAPI và SQLite WAL</span>
+              <p class="step-details">FastAPI tiếp nhận qua REST API, kiểm định dữ liệu Pydantic và lưu trữ trên PostgreSQL 16.</p>
+              <span class="step-tag">FastAPI và PostgreSQL 16</span>
             </div>
 
             <div class="flow-step-card color-dashboard">
@@ -752,7 +757,7 @@
 
   <footer class="app-footer">
     <span>Hệ thống IOT phân tích tình hình của đất và gợi ý hướng chăm sóc cho cây trồng</span>
-    <span>FastAPI, SQLite WAL Mode và cảm biến Modbus RTU</span>
+    <span>FastAPI, PostgreSQL 16 và cảm biến Modbus RTU</span>
   </footer>
 
   <script src="/static/js/core.js"></script>

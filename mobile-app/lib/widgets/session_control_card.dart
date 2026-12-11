@@ -5,7 +5,7 @@ import '../theme/app_theme.dart';
 class SessionControlCard extends StatefulWidget {
   final MeasurementSession? activeSession;
   final bool isBusy;
-  final Future<bool> Function(String name, String envType) onStart;
+  final Future<bool> Function(String name, bool isFieldSoil) onStart;
   final Future<void> Function(int sessionId) onStop;
 
   const SessionControlCard({
@@ -21,19 +21,7 @@ class SessionControlCard extends StatefulWidget {
 }
 
 class _SessionControlCardState extends State<SessionControlCard> {
-  static const Map<String, String> _envOptions = {
-    'field_production': 'Đất vườn thực tế (Sạch cho AI)',
-    'soil_dry': 'Test đất khô',
-    'soil_moist': 'Test đất ẩm',
-    'soil_fertilized': 'Test đất bón phân',
-    'water_tap': 'Test nước máy',
-    'water_acid': 'Test nước chanh / giấm (Chua)',
-    'water_alkaline': 'Test baking soda (Kiềm)',
-    'water_saline': 'Test nước muối (EC cao)',
-    'air_idle': 'Ngoài không khí',
-  };
-
-  String _selectedEnv = 'field_production';
+  bool _isFieldSoil = true;
   final TextEditingController _nameController = TextEditingController();
 
   @override
@@ -75,7 +63,9 @@ class _SessionControlCardState extends State<SessionControlCard> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        _envOptions[active.environmentType] ?? active.environmentType,
+                        active.isFieldSoil
+                            ? 'Đất thực địa (chạy AI)'
+                            : 'Mẫu thử nghiệm (Không chạy AI)',
                         style: const TextStyle(fontSize: 12, color: AppColors.inkSecondary),
                       ),
                     ],
@@ -114,32 +104,44 @@ class _SessionControlCardState extends State<SessionControlCard> {
                 ),
               ),
               subtitle: const Text(
-                'Mở để gắn phiên phân loại mẫu thử nghiệm',
+                'Mở để gắn phiên phân loại mẫu đo theo tên tự do',
                 style: TextStyle(fontSize: 12, color: AppColors.inkSecondary),
               ),
               children: [
-                DropdownButtonFormField<String>(
-                  initialValue: _selectedEnv,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Loại môi trường phiên'),
-                  items: _envOptions.entries
-                      .map((e) => DropdownMenuItem(
-                            value: e.key,
-                            child: Text(e.value, style: const TextStyle(fontSize: 13)),
-                          ))
-                      .toList(),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  activeTrackColor: AppColors.botanical,
+                  title: const Text(
+                    'Đất thực địa (chạy AI)',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.inkPrimary,
+                    ),
+                  ),
+                  subtitle: Text(
+                    _isFieldSoil
+                        ? 'Cho phép chạy AI & đưa vào thống kê đất thực địa'
+                        : 'Chỉ lưu dữ liệu thử nghiệm, không chạy AI',
+                    style: const TextStyle(fontSize: 11.5, color: AppColors.inkSecondary),
+                  ),
+                  value: _isFieldSoil,
                   onChanged: widget.isBusy
                       ? null
-                      : (v) => setState(() => _selectedEnv = v ?? 'field_production'),
+                      : (v) => setState(() => _isFieldSoil = v),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
                       child: TextField(
                         controller: _nameController,
+                        maxLength: 120,
                         decoration: const InputDecoration(
-                          hintText: 'Tên phiên (ví dụ: Test chậu 1)',
+                          labelText: 'Tên phiên / môi trường đo',
+                          hintText: 'Ví dụ: Gốc sầu riêng bệnh vàng lá',
+                          counterText: '',
                         ),
                       ),
                     ),
@@ -149,9 +151,9 @@ class _SessionControlCardState extends State<SessionControlCard> {
                           ? null
                           : () async {
                               final name = _nameController.text.trim().isEmpty
-                                  ? (_envOptions[_selectedEnv] ?? 'Phiên đo mới')
+                                  ? (_isFieldSoil ? 'Đất trồng thực tế' : 'Mẫu thử nghiệm')
                                   : _nameController.text.trim();
-                              final ok = await widget.onStart(name, _selectedEnv);
+                              final ok = await widget.onStart(name, _isFieldSoil);
                               if (ok && mounted) {
                                 _nameController.clear();
                               }

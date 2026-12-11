@@ -1,5 +1,5 @@
 """
-Script làm sạch toàn bộ dữ liệu trong Database (PostgreSQL hoặc SQLite) để bắt đầu đợt đo hiệu chuẩn mới
+Script làm sạch toàn bộ dữ liệu trong Database PostgreSQL để bắt đầu đợt đo hiệu chuẩn mới
 (nước cất, nước khoáng, mẫu đất sạch).
 
 Cách dùng:
@@ -48,6 +48,8 @@ def reset_all_data(db_engine: Engine, keep_devices: bool = False) -> Dict[str, i
 
     deleted_counts: Dict[str, int] = {}
     dialect = db_engine.dialect.name
+    if dialect != "postgresql":
+        raise RuntimeError(f"reset_all_data chỉ hỗ trợ PostgreSQL (nhận được dialect '{dialect}').")
 
     with db_engine.begin() as conn:
         for tbl in tables_to_clear:
@@ -57,15 +59,8 @@ def reset_all_data(db_engine: Engine, keep_devices: bool = False) -> Dict[str, i
         if not tables_to_clear:
             return deleted_counts
 
-        if dialect == "postgresql":
-            joined = ", ".join(tables_to_clear)
-            conn.execute(text(f"TRUNCATE TABLE {joined} RESTART IDENTITY CASCADE"))
-        else:
-            for tbl in tables_to_clear:
-                conn.execute(text(f"DELETE FROM {tbl}"))
-            if "sqlite_sequence" in existing_tables:
-                for tbl in tables_to_clear:
-                    conn.execute(text("DELETE FROM sqlite_sequence WHERE name = :t"), {"t": tbl})
+        joined = ", ".join(tables_to_clear)
+        conn.execute(text(f"TRUNCATE TABLE {joined} RESTART IDENTITY CASCADE"))
 
         if keep_devices and "devices" in existing_tables:
             device_cols = {c["name"] for c in inspect(conn).get_columns("devices")}

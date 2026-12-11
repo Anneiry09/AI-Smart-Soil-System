@@ -5,6 +5,7 @@ from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import require_admin_auth
 from app.modules.farms.models import Device
 from app.modules.geo_map.geometry import (
     build_idw_grid,
@@ -24,6 +25,7 @@ SUPPORTED_METRICS = {"moisture", "temperature", "ec", "ph", "nitrogen", "phospho
     "/checkin",
     response_model=MapCheckinResponse,
     summary="Chốt tọa độ GPS (Kinh độ, Vĩ độ) tại điểm đo cho thiết bị",
+    dependencies=[Depends(require_admin_auth)],
 )
 def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(get_db)):
     now = datetime.now(timezone.utc)
@@ -81,7 +83,11 @@ def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(ge
     )
 
 
-@router.delete("/checkin/{device_id}", summary="Xóa trạng thái vị trí đang chốt của thiết bị")
+@router.delete(
+    "/checkin/{device_id}",
+    summary="Xóa trạng thái vị trí đang chốt của thiết bị",
+    dependencies=[Depends(require_admin_auth)],
+)
 def clear_device_location(device_id: str, db: Session = Depends(get_db)):
     device = db.query(Device).filter(Device.device_id == device_id).first()
     if device:
@@ -93,6 +99,7 @@ def clear_device_location(device_id: str, db: Session = Depends(get_db)):
 @router.delete(
     "/points/{record_id}",
     summary="Gỡ bỏ vị trí của 1 điểm cụ thể khỏi bản đồ (giữ nguyên số đo cảm biến)",
+    dependencies=[Depends(require_admin_auth)],
 )
 def remove_single_map_point(record_id: int, db: Session = Depends(get_db)):
     rec = db.query(TelemetryRecord).filter(TelemetryRecord.id == record_id).first()
@@ -140,6 +147,7 @@ def remove_single_map_point(record_id: int, db: Session = Depends(get_db)):
 @router.delete(
     "/points",
     summary="Gỡ bỏ hàng loạt điểm tọa độ khỏi bản đồ (mặc định có thể lọc theo source=manual_pin)",
+    dependencies=[Depends(require_admin_auth)],
 )
 def remove_map_points(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),

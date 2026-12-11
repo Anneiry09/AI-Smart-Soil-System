@@ -44,6 +44,10 @@ class ZoneResponse(BaseModel):
     created_at: datetime
 
 
+class ZoneWithFarmResponse(ZoneResponse):
+    farm_name: str
+
+
 class DeviceRegisterRequest(BaseModel):
     device_id: str = Field(..., min_length=1, max_length=50)
     name: str = Field(..., min_length=1, max_length=100)

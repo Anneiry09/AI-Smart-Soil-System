@@ -306,7 +306,11 @@
       if (data.weather) {
         wBadge.style.display = 'inline-flex';
         const wSrc = data.weather.source === 'open-meteo-live' ? 'Live' : 'Dự báo';
-        wText.textContent = `TP.HCM ${data.weather.temperature}°C, ẩm ${data.weather.humidity}%, mưa ${data.weather.rainfall}mm (${wSrc})`;
+        const rawLoc = String(data.weather.location || '')
+          .replace(/\s*-\s*Dữ liệu mùa vụ\s*$/i, '')
+          .trim();
+        const wLoc = rawLoc || 'Khu vực đo';
+        wText.textContent = `${wLoc}: ${data.weather.temperature}°C, ẩm ${data.weather.humidity}%, mưa ${data.weather.rainfall}mm (${wSrc})`;
       } else {
         wBadge.style.display = 'none';
       }

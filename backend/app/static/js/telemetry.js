@@ -252,35 +252,36 @@
     });
   }
 
-  function formatQualityBadge(quality) {
-    if (quality === 'VALID') return '<span class="metric-badge badge-optimal">VALID</span>';
-    if (quality === 'HARDWARE_ERROR') return '<span class="metric-badge badge-danger">LỖI RS485</span>';
-    if (quality === 'TEST_ENV') return '<span class="metric-badge badge-warning">TEST_ENV</span>';
-    if (quality === 'AIR_IDLE') return '<span class="metric-badge badge-neutral">KHÔNG KHÍ</span>';
-    return `<span class="metric-badge badge-neutral">${SD.escapeHtml(quality || 'RAW')}</span>`;
+  function formatQualityBadge(quality, isFieldSoil) {
+    let html;
+    if (quality === 'VALID') html = '<span class="metric-badge badge-optimal">VALID</span>';
+    else if (quality === 'HARDWARE_ERROR') html = '<span class="metric-badge badge-danger">LỖI RS485</span>';
+    else if (quality === 'AIR_IDLE') html = '<span class="metric-badge badge-neutral">KHÔNG KHÍ</span>';
+    else if (quality === 'OUTLIER') html = '<span class="metric-badge badge-warning">OUTLIER</span>';
+    else html = `<span class="metric-badge badge-neutral">${SD.escapeHtml(quality || 'RAW')}</span>`;
+
+    if (isFieldSoil === false) {
+      html += ' <span class="metric-badge badge-warning">MẪU THỬ</span>';
+    }
+    return html;
   }
 
   const ENV_DEFAULT_LABELS = {
     field_production: 'Đất trồng thực tế',
-    water_distilled: 'Nước cất',
-    water_mineral: 'Nước khoáng',
-    water_tap: 'Nước máy',
-    water_acid: 'Nước chanh / Axit',
-    water_alkaline: 'Nước kiềm / Baking soda',
-    water_saline: 'Nước muối',
-    air_idle: 'Ngoài không khí',
-    other_test: 'Môi trường thử nghiệm',
+    other_test: 'Mẫu thử nghiệm',
   };
 
   function onEsp32EnvTypeChange() {
     const sel = document.getElementById('esp32-env-type');
     const inp = document.getElementById('esp32-env-label');
     if (!sel || !inp) return;
+    sel.dataset.userEdited = '1';
     const defLabel = ENV_DEFAULT_LABELS[sel.value] || '';
     const current = inp.value.trim();
     const isOldDefault = !current || Object.values(ENV_DEFAULT_LABELS).includes(current);
     if (isOldDefault) {
       inp.value = defLabel;
+      inp.dataset.userEdited = '1';
     }
   }
 
@@ -313,7 +314,7 @@
             <td class="num-col"><span class="log-moisture">${Number(row.moisture).toFixed(1)}%</span> / ${Number(row.temperature).toFixed(1)}°C</td>
             <td class="num-col"><span class="log-ph">${Number(row.ph).toFixed(1)}</span> / ${Math.round(row.ec)}</td>
             <td class="num-col">${Math.round(row.nitrogen || 0)}-${Math.round(row.phosphorus || 0)}-${Math.round(row.potassium || 0)}</td>
-            <td>${formatQualityBadge(row.data_quality)} ${linkHtml}</td>
+            <td>${formatQualityBadge(row.data_quality, row.is_field_soil)} ${linkHtml}</td>
             <td>
               <button type="button" class="btn-row-delete" onclick="deleteRawRecord(${SD.escapeHtml(row.id)})" title="Xóa mẫu thô #${SD.escapeHtml(row.id)}">
                 <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
@@ -370,8 +371,8 @@
     }
     const envSel = document.getElementById('esp32-env-type');
     const envInp = document.getElementById('esp32-env-label');
-    if (envSel && document.activeElement !== envSel && ctrl.current_environment_type) {
-      envSel.value = ctrl.current_environment_type;
+    if (envSel && document.activeElement !== envSel && !envSel.dataset.userEdited) {
+      envSel.value = ctrl.is_field_soil === false ? 'other_test' : 'field_production';
     }
     if (envInp && document.activeElement !== envInp && ctrl.current_environment_label && !envInp.dataset.userEdited) {
       envInp.value = ctrl.current_environment_label;
@@ -410,18 +411,22 @@
     try {
       const body = { action };
       if (targetSampleCount != null) body.target_sample_count = targetSampleCount;
-      if (envSel && envSel.value) body.environment_type = envSel.value;
+      if (envSel && envSel.value) {
+        body.environment_type = envSel.value;
+        body.is_field_soil = envSel.value === 'field_production';
+      }
       if (envInp) {
         body.environment_label = envInp.value.trim();
-        delete envInp.dataset.userEdited;
       }
-      const res = await fetch('/api/v1/farms/devices/ESP32_SOIL_01/control', {
+      const res = await SD.adminFetch('/api/v1/farms/devices/ESP32_SOIL_01/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const ctrl = await res.json();
+      if (envSel) delete envSel.dataset.userEdited;
+      if (envInp) delete envInp.dataset.userEdited;
       renderDeviceControlState(ctrl);
       if (action === 'set_environment' && noteEl) {
         noteEl.textContent = `Đã gắn nhãn môi trường đo: "${ctrl.current_environment_label || ''}".`;
@@ -437,7 +442,7 @@
       return;
     }
     try {
-      const res = await fetch(`/api/v1/telemetry/raw/${encodeURIComponent(rawId)}`, {
+      const res = await SD.adminFetch(`/api/v1/telemetry/raw/${encodeURIComponent(rawId)}`, {
         method: 'DELETE',
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -454,7 +459,7 @@
         : 'Xóa tất cả mẫu thô đang gom dở (chưa chốt trung vị)?';
     if (!window.confirm(msg)) return;
     try {
-      const res = await fetch(
+      const res = await SD.adminFetch(
         `/api/v1/telemetry/raw?device_id=ESP32_SOIL_01&scope=${encodeURIComponent(scope)}`,
         { method: 'DELETE' }
       );
@@ -498,7 +503,7 @@
               onmouseleave="highlightRawRange(null, null)"
               onclick="highlightRawRange(${row.raw_start_id ?? 'null'}, ${row.raw_end_id ?? 'null'})">
             <td class="log-id mono-code">#${SD.escapeHtml(row.id)}</td>
-            <td>${envHtml}<div>${rangePill} ${formatQualityBadge(row.data_quality)}</div></td>
+            <td>${envHtml}<div>${rangePill} ${formatQualityBadge(row.data_quality, row.is_field_soil)}</div></td>
             <td><div>${SD.escapeHtml(SD.formatTime(rowDate))}</div>${locHtml}</td>
             <td class="num-col"><span class="log-moisture">${Number(row.moisture).toFixed(1)}%</span> / ${Number(row.temperature).toFixed(1)}°C</td>
             <td class="num-col"><span class="log-ph">${Number(row.ph).toFixed(1)}</span> / ${Math.round(row.ec)}</td>

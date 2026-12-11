@@ -1,11 +1,11 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import asc, desc
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import generate_device_api_key, hash_api_key
+from app.core.security import generate_device_api_key, hash_api_key, require_admin_auth
 from app.modules.farms.models import Device, Farm, Zone
 from app.modules.farms.schemas import (
     BoundaryRebuildRequest,
@@ -17,6 +17,7 @@ from app.modules.farms.schemas import (
     FarmResponse,
     ZoneCreate,
     ZoneResponse,
+    ZoneWithFarmResponse,
 )
 from app.modules.geo_map.geometry import compute_convex_hull, compute_spherical_area_m2
 from app.modules.soil_ai.models import AIEvaluation
@@ -32,7 +33,13 @@ def list_farms(db: Session = Depends(get_db)):
     return db.query(Farm).order_by(Farm.id.asc()).all()
 
 
-@router.post("/", response_model=FarmResponse, status_code=status.HTTP_201_CREATED, summary="Tạo vườn mới")
+@router.post(
+    "/",
+    response_model=FarmResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Tạo vườn mới",
+    dependencies=[Depends(require_admin_auth)],
+)
 def create_farm(payload: FarmCreate, db: Session = Depends(get_db)):
     farm = Farm(**payload.model_dump())
     db.add(farm)
@@ -41,7 +48,38 @@ def create_farm(payload: FarmCreate, db: Session = Depends(get_db)):
     return farm
 
 
-@router.post("/{farm_id}/zones", response_model=ZoneResponse, status_code=status.HTTP_201_CREATED, summary="Tạo lô/khu vực trồng trong vườn")
+@router.get("/zones", response_model=List[ZoneWithFarmResponse], summary="Danh sách toàn bộ lô/khu vực kèm tên trang trại")
+def list_all_zones(db: Session = Depends(get_db)):
+    rows = (
+        db.query(Zone, Farm.name.label("farm_name"))
+        .join(Farm, Zone.farm_id == Farm.id)
+        .order_by(Farm.id.asc(), Zone.id.asc())
+        .all()
+    )
+    return [
+        ZoneWithFarmResponse(
+            id=zone.id,
+            farm_id=zone.farm_id,
+            farm_name=farm_name,
+            name=zone.name,
+            crop_type=zone.crop_type,
+            soil_type=zone.soil_type,
+            notes=zone.notes,
+            boundary_geojson=zone.boundary_geojson,
+            area_m2=zone.area_m2,
+            created_at=zone.created_at,
+        )
+        for zone, farm_name in rows
+    ]
+
+
+@router.post(
+    "/{farm_id}/zones",
+    response_model=ZoneResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Tạo lô/khu vực trồng trong vườn",
+    dependencies=[Depends(require_admin_auth)],
+)
 def create_zone(farm_id: int, payload: ZoneCreate, db: Session = Depends(get_db)):
     farm = db.query(Farm).filter(Farm.id == farm_id).first()
     if not farm:
@@ -58,7 +96,13 @@ def list_zones(farm_id: int, db: Session = Depends(get_db)):
     return db.query(Zone).filter(Zone.farm_id == farm_id).order_by(Zone.id.asc()).all()
 
 
-@router.post("/devices", response_model=DeviceResponse, status_code=status.HTTP_201_CREATED, summary="Đăng ký hoặc cập nhật thiết bị ESP32")
+@router.post(
+    "/devices",
+    response_model=DeviceResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Đăng ký hoặc cập nhật thiết bị ESP32",
+    dependencies=[Depends(require_admin_auth)],
+)
 def register_device(payload: DeviceRegisterRequest, db: Session = Depends(get_db)):
     if payload.zone_id is not None:
         zone = db.query(Zone).filter(Zone.id == payload.zone_id).first()
@@ -102,7 +146,12 @@ def list_devices(db: Session = Depends(get_db)):
     return db.query(Device).order_by(Device.id.asc()).all()
 
 
-@router.patch("/devices/{device_id}/calibration", response_model=DeviceResponse, summary="Cập nhật hệ số hiệu chuẩn cảm biến")
+@router.patch(
+    "/devices/{device_id}/calibration",
+    response_model=DeviceResponse,
+    summary="Cập nhật hệ số hiệu chuẩn cảm biến",
+    dependencies=[Depends(require_admin_auth)],
+)
 def update_device_calibration(
     device_id: str,
     payload: DeviceCalibrationUpdate,
@@ -125,6 +174,7 @@ def update_device_calibration(
     "/devices/{device_id}/location",
     response_model=DeviceResponse,
     summary="Cập nhật chế độ triển khai (PORTABLE/FIXED) và tọa độ cố định cho thiết bị",
+    dependencies=[Depends(require_admin_auth)],
 )
 def update_device_location(
     device_id: str,
@@ -205,6 +255,7 @@ def _collect_zone_points_for_boundary(db: Session, zone_id: int) -> List[Tuple[f
 @router.post(
     "/zones/{zone_id}/boundary/rebuild",
     summary="Dựng lại đa giác ranh giới khu đất (ordered hoặc convex_hull) & tính diện tích trắc địa m²",
+    dependencies=[Depends(require_admin_auth)],
 )
 def rebuild_zone_boundary(
     zone_id: int,
@@ -274,9 +325,10 @@ def get_zone_map_summary(zone_id: int, db: Session = Depends(get_db)):
         .all()
     )
 
-    # 2. Bản ghi mới nhất của từng thiết bị FIXED thuộc zone
-    fixed_devices = (
-        db.query(Device)
+    # 2. Bản ghi mới nhất của từng thiết bị FIXED thuộc zone (1 query DISTINCT ON thay cho vòng lặp N+1)
+    fixed_device_ids = [
+        row[0]
+        for row in db.query(Device.device_id)
         .filter(
             Device.zone_id == zone_id,
             Device.deployment_mode == "FIXED",
@@ -284,17 +336,20 @@ def get_zone_map_summary(zone_id: int, db: Session = Depends(get_db)):
             Device.longitude.is_not(None),
         )
         .all()
-    )
+    ]
     fixed_latest_rows: List[TelemetryRecord] = []
-    for dev in fixed_devices:
-        latest = (
+    if fixed_device_ids:
+        fixed_latest_rows = (
             db.query(TelemetryRecord)
-            .filter(TelemetryRecord.device_id == dev.device_id)
-            .order_by(desc(TelemetryRecord.created_at))
-            .first()
+            .filter(
+                TelemetryRecord.device_id.in_(fixed_device_ids),
+                TelemetryRecord.latitude.is_not(None),
+                TelemetryRecord.longitude.is_not(None),
+            )
+            .distinct(TelemetryRecord.device_id)
+            .order_by(TelemetryRecord.device_id, desc(TelemetryRecord.created_at), desc(TelemetryRecord.id))
+            .all()
         )
-        if latest:
-            fixed_latest_rows.append(latest)
 
     combined_records: List[TelemetryRecord] = list(pinned_rows)
     seen_ids = {r.id for r in combined_records}
@@ -302,21 +357,34 @@ def get_zone_map_summary(zone_id: int, db: Session = Depends(get_db)):
         if r.id not in seen_ids:
             combined_records.append(r)
 
+    # 3. Nạp đánh giá AI theo lô (tối đa 2 câu DISTINCT ON thay cho 2N query trong vòng lặp)
+    record_ids = [r.id for r in combined_records]
+    eval_by_telemetry: Dict[int, AIEvaluation] = {}
+    if record_ids:
+        tel_evals = (
+            db.query(AIEvaluation)
+            .filter(AIEvaluation.telemetry_id.in_(record_ids))
+            .distinct(AIEvaluation.telemetry_id)
+            .order_by(AIEvaluation.telemetry_id, desc(AIEvaluation.created_at), desc(AIEvaluation.id))
+            .all()
+        )
+        eval_by_telemetry = {e.telemetry_id: e for e in tel_evals if e.telemetry_id is not None}
+
+    missing_device_ids = list({r.device_id for r in combined_records if r.id not in eval_by_telemetry})
+    eval_by_device: Dict[str, AIEvaluation] = {}
+    if missing_device_ids:
+        dev_evals = (
+            db.query(AIEvaluation)
+            .filter(AIEvaluation.device_id.in_(missing_device_ids))
+            .distinct(AIEvaluation.device_id)
+            .order_by(AIEvaluation.device_id, desc(AIEvaluation.created_at), desc(AIEvaluation.id))
+            .all()
+        )
+        eval_by_device = {e.device_id: e for e in dev_evals}
+
     points_out: List[Dict[str, Any]] = []
     for r in combined_records:
-        eval_row: Optional[AIEvaluation] = (
-            db.query(AIEvaluation)
-            .filter(AIEvaluation.telemetry_id == r.id)
-            .order_by(desc(AIEvaluation.created_at))
-            .first()
-        )
-        if not eval_row:
-            eval_row = (
-                db.query(AIEvaluation)
-                .filter(AIEvaluation.device_id == r.device_id)
-                .order_by(desc(AIEvaluation.created_at))
-                .first()
-            )
+        eval_row: Optional[AIEvaluation] = eval_by_telemetry.get(r.id) or eval_by_device.get(r.device_id)
 
         ai_summary = None
         if eval_row:
@@ -378,15 +446,22 @@ def read_device_control(
         True,
         description="ESP32 giữ true để cập nhật last_seen_at; Web/App truyền false để chỉ đọc trạng thái",
     ),
+    x_device_key: Optional[str] = Header(None, alias="X-Device-Key"),
     db: Session = Depends(get_db),
 ):
-    return get_device_control_state(db=db, device_id=device_id, touch_last_seen=heartbeat)
+    return get_device_control_state(
+        db=db,
+        device_id=device_id,
+        touch_last_seen=heartbeat,
+        x_device_key=x_device_key,
+    )
 
 
 @router.post(
     "/devices/{device_id}/control",
     response_model=DeviceControlState,
     summary="Bật đo liên tục, đo 1 lô 10 mẫu tự tắt, hoặc tắt/tạm dừng ESP32",
+    dependencies=[Depends(require_admin_auth)],
 )
 def update_device_control(
     device_id: str,

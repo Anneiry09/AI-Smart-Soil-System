@@ -4,8 +4,6 @@ from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, 
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JSONVariant
 
-BigIntPK = BigInteger().with_variant(Integer, "sqlite")
-
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -14,9 +12,9 @@ def _utcnow() -> datetime:
 class AIEvaluation(Base):
     __tablename__ = "ai_evaluations"
 
-    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     telemetry_id: Mapped[Optional[int]] = mapped_column(
-        BigIntPK, ForeignKey("telemetry_records.id", ondelete="SET NULL"), nullable=True, index=True
+        BigInteger, ForeignKey("telemetry_records.id", ondelete="SET NULL"), nullable=True, index=True
     )
     device_id: Mapped[str] = mapped_column(
         String(50), ForeignKey("devices.device_id", onupdate="CASCADE"), nullable=False, index=True
@@ -39,6 +37,7 @@ class AIEvaluation(Base):
 
     __table_args__ = (
         Index("idx_ai_eval_device_created", "device_id", "created_at"),
+        Index("idx_ai_eval_telemetry_created", "telemetry_id", "created_at"),
     )
 
 
@@ -48,7 +47,7 @@ class CareAction(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     zone_id: Mapped[int] = mapped_column(Integer, ForeignKey("zones.id", ondelete="CASCADE"), nullable=False, index=True)
     evaluation_id: Mapped[Optional[int]] = mapped_column(
-        BigIntPK, ForeignKey("ai_evaluations.id", ondelete="SET NULL"), nullable=True
+        BigInteger, ForeignKey("ai_evaluations.id", ondelete="SET NULL"), nullable=True
     )
     action_type: Mapped[str] = mapped_column(String(40), nullable=False)
     dosage_note: Mapped[str] = mapped_column(Text, nullable=False)

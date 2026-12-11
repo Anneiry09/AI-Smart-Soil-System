@@ -111,7 +111,7 @@ class _AppShellScreenState extends State<AppShellScreen> {
     }
 
     try {
-      final latest = await ApiService.fetchLatestTelemetry();
+      final SoilData? latest = await ApiService.fetchLatestTelemetry();
       final history = await ApiService.fetchTelemetryHistory(limit: 12);
       final aiRec = await ApiService.fetchAiRecommendation();
       MeasurementSession? activeSess = _activeSession;
@@ -157,7 +157,7 @@ class _AppShellScreenState extends State<AppShellScreen> {
   Future<void> _handleDeviceCommand(
     String action,
     int? targetCount,
-    String envType,
+    bool isFieldSoil,
     String envLabel,
   ) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -167,8 +167,9 @@ class _AppShellScreenState extends State<AppShellScreen> {
         deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
         action: action,
         targetSampleCount: targetCount,
-        environmentType: envType,
+        environmentType: isFieldSoil ? 'field_production' : 'other_test',
         environmentLabel: envLabel,
+        isFieldSoil: isFieldSoil,
       );
       if (mounted) {
         setState(() => _controlState = next);
@@ -188,14 +189,14 @@ class _AppShellScreenState extends State<AppShellScreen> {
     }
   }
 
-  Future<bool> _handleStartSession(String name, String envType) async {
+  Future<bool> _handleStartSession(String name, bool isFieldSoil) async {
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _isSessionBusy = true);
     try {
       final s = await ApiService.startSession(
         deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
         sessionName: name,
-        environmentType: envType,
+        isFieldSoil: isFieldSoil,
       );
       if (mounted) setState(() => _activeSession = s);
       return true;

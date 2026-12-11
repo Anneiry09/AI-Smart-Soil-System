@@ -12,7 +12,7 @@
    - [Giao thức Modbus RTU](#giao-thức-modbus-rtu)
    - [Bộ lọc trung vị (Median Filter)](#bộ-lọc-trung-vị-median-filter)
    - [REST API & Định dạng JSON](#rest-api--định-dạng-json)
-   - [CSDL SQLite với chế độ WAL](#csdl-sqlite-với-chế-độ-wal)
+   - [CSDL PostgreSQL 16 (Production & Test)](#csdl-postgresql-16-production--test)
    - [Dịch vụ chạy nền Linux (systemd daemon)](#dịch-vụ-chạy-nền-linux-systemd-daemon)
 3. [Luồng Hoạt Động Chi Tiết (End-to-End Workflow)](#3-luồng-hoạt-động-chi-tiết-end-to-end-workflow)
 4. [Giải Thích Chi Tiết Các File & Khối Mã Nguồn](#4-giải-thích-chi-tiết-các-file--khối-mã-nguồn)
@@ -27,7 +27,7 @@
 
 Hệ thống được thiết kế theo mô hình **Edge-to-Cloud**:
 * **Edge Node (Phần cứng tại vườn):** Vi điều khiển **ESP32 DOIT DevKit V1** kết nối với **Cảm biến đất 7 trong 1** thông qua module chuyển đổi tín hiệu **TTL-to-RS485 (HW-0519)**.
-* **Cloud Server (Máy chủ đám mây):** VPS Ubuntu 22.04 (`221.121.4.208:80`) chạy ứng dụng **FastAPI (Python)** và cơ sở dữ liệu **SQLite**.
+* **Cloud Server (Máy chủ đám mây):** VPS Ubuntu 22.04 chạy ứng dụng **FastAPI (Python)** và cơ sở dữ liệu **PostgreSQL 16** (`psycopg` v3 + Alembic).
 * **Client (Giao diện người dùng):** Ứng dụng đa nền tảng **Flutter** và Web truy vấn dữ liệu đo đạc thời gian thực từ Backend.
 
 ```mermaid
@@ -37,9 +37,9 @@ flowchart LR
         M -->|"UART2 (GPIO 16/17)"| ESP["ESP32 DevKit V1<br/>(Đọc Modbus + Lọc trung vị)"]
     end
 
-    subgraph CLOUD ["2. Máy Chủ VPS (221.121.4.208:80)"]
+    subgraph CLOUD ["2. Máy Chủ VPS (FastAPI + PostgreSQL 16)"]
         ESP -->|"Wi-Fi / 4G -> HTTP POST (JSON)"| API["FastAPI Ingestion Server"]
-        API -->|"Validate Pydantic"| DB[("SQLite Database<br/>(Chế độ WAL)")]
+        API -->|"Validate Pydantic"| DB[("PostgreSQL 16<br/>(psycopg v3 + JSONB)")]
     end
 
     subgraph CLIENT ["3. Người Dùng / Nông Dân"]
@@ -97,12 +97,14 @@ flowchart LR
 
 ---
 
-### CSDL SQLite với chế độ WAL
-* **Vì sao dùng SQLite thay vì MySQL/PostgreSQL cho giai đoạn này?**
-  * Tiêu thụ **gần như 0 MB RAM** chạy nền, không cần cài đặt thêm daemon service nặng nề. Toàn bộ dữ liệu nằm gọn trong 1 tệp duy nhất (`soil_system.db`).
-* **Chế độ WAL (Write-Ahead Logging):**
-  * Mặc định, SQLite dùng cơ chế khóa (locking) khi có lệnh ghi, khiến việc đọc dữ liệu có thể bị chờ.
-  * Khi kích hoạt `PRAGMA journal_mode=WAL;`, việc ghi dữ liệu mới được đẩy vào file log tạm trước, cho phép **nhiều tiến trình đọc dữ liệu đồng thời với tiến trình ESP32 đang ghi** mà không bao giờ bị nghẽn hay khóa bảng.
+### CSDL PostgreSQL 16 (Production & Test)
+* **Kiến trúc 100% PostgreSQL (`postgresql+psycopg`, psycopg v3):**
+  * Lưu trữ 8 bảng chuẩn hóa (`farms`, `zones`, `devices`, `measurement_sessions`, `telemetry_records`, `raw_telemetry_records`, `ai_evaluations`, `care_actions`) với `JSONB`, `TIMESTAMPTZ` (UTC) và BRIN index.
+  * Cấu hình kết nối qua biến môi trường `DATABASE_URL` trong `backend/.env` (tham khảo `backend/.env.example`); backend sẽ báo lỗi ngay (`ValueError`) nếu thiếu hoặc dùng URL không phải PostgreSQL.
+  * Trên VPS 4 GB RAM, PostgreSQL chạy qua Docker (`backend/docker-compose.postgres.yml`, giới hạn 384 MB RAM) kết hợp SQLAlchemy bounded pool (`pool_size=5`, `max_overflow=5`).
+* **Cài đặt & chạy kiểm thử với `smart_soil_test`:**
+  * Tạo database riêng `smart_soil_test` trên PostgreSQL cục bộ và khai báo `TEST_DATABASE_URL=postgresql+psycopg://<user>:<pass>@127.0.0.1:5432/smart_soil_test` (trong môi trường hoặc `backend/.env`).
+  * Chạy `alembic upgrade head` (từ `backend/`) để cập nhật schema cho `smart_soil`, và chạy `pytest backend/tests` hoặc `python backend/test_local.py` (có chốt an toàn bắt buộc DB test kết thúc bằng `_test`).
 
 ---
 
@@ -134,7 +136,7 @@ Trình tự hoạt động diễn ra theo chu kỳ lặp lại tuần tự:
    http://221.121.4.208/api/v1/telemetry/
 3. Máy chủ FastAPI trên VPS tiếp nhận payload:
    - Pydantic kiểm tra hợp lệ (độ ẩm 0-100%, pH 0-14, ...).
-   - SQLAlchemy ghi bản ghi vào bảng telemetry_records trong CSDL SQLite.
+   - SQLAlchemy ghi bản ghi vào PostgreSQL (`raw_telemetry_records` / `telemetry_records`).
 4. Server phản hồi về ESP32: HTTP 201 {"status": "success", "record_id": X}.
 
 [BƯỚC 4: HIỂN THỊ & XUẤT DỮ LIỆU]
@@ -190,12 +192,10 @@ Chương trình chính gồm 4 khối chức năng:
 
 ### Backend API (`backend/`)
 
-#### 1. `backend/app/core/database.py`
-Khởi tạo và quản lý kết nối CSDL:
-* Khởi tạo `engine` kết nối file `soil_system.db`.
-* Lắng nghe sự kiện kết nối `@event.listens_for(engine, "connect")` để tự động thực thi 2 lệnh PRAGMA tối ưu:
-  * `PRAGMA journal_mode=WAL;`: Bật chế độ ghi nhật ký trước.
-  * `PRAGMA synchronous=NORMAL;`: Tối ưu hóa tốc độ ghi đĩa an toàn.
+#### 1. `backend/app/core/config.py` & `backend/app/core/database.py`
+Khởi tạo và quản lý kết nối PostgreSQL:
+* Nạp biến môi trường từ `backend/.env` (ưu tiên env hệ thống) và xác thực bắt buộc `DATABASE_URL` dùng driver `postgresql+psycopg` (fail-fast `ValueError` nếu thiếu hoặc sai dialect).
+* Khởi tạo `engine` PostgreSQL với bounded pool (`pool_pre_ping=True`, `pool_size=5`, `max_overflow=5`, `pool_recycle=1800`) và kiểu `JSONB`.
 * Cung cấp hàm phụ thuộc `get_db()` tự động đóng phiên (session) sau khi API trả kết quả.
 
 #### 2. `backend/app/modules/telemetry/models.py`
@@ -214,7 +214,7 @@ Xác thực dữ liệu đầu vào bằng Pydantic:
 
 #### 4. `backend/app/modules/telemetry/router.py`
 Định nghĩa 4 endpoint API cốt lõi:
-* `POST /api/v1/telemetry/`: Nhận dữ liệu JSON từ ESP32, ghi vào SQLite và trả về `HTTP 201 Created`.
+* `POST /api/v1/telemetry/`: Nhận dữ liệu JSON từ ESP32, ghi vào PostgreSQL và trả về `HTTP 201 Created`.
 * `GET /api/v1/telemetry/latest`: Truy vấn bản ghi mới nhất của thiết bị để hiển thị lên màn hình điện thoại.
 * `GET /api/v1/telemetry/history`: Lấy danh sách 50 hoặc 100 bản ghi gần nhất để vẽ biểu đồ diễn biến dinh dưỡng đất.
 * `GET /api/v1/telemetry/export-csv`: Truy vấn toàn bộ cơ sở dữ liệu và truyền trực tiếp (StreamingResponse) về máy tính dưới dạng file `.csv` phục vụ cho việc nghiên cứu và huấn luyện mô hình AI.

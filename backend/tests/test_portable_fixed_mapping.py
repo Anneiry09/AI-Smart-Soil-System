@@ -221,7 +221,152 @@ def test_pin_point_1_to_1_no_30s_limit_blocks_duplicates_and_hardware_error_and_
         "latitude": 10.9530,
         "longitude": 106.8430,
         "point_label": "Gốc sầu riêng 1 (đã sửa)",
+        "environment_label": "Gốc sầu riêng bệnh vàng lá",
+        "is_field_soil": False,
     })
     assert re_pin.status_code == 201
     assert re_pin.json()["id"] == old_rec_id
     assert re_pin.json()["latitude"] == 10.9530
+    assert re_pin.json()["environment_label"] == "Gốc sầu riêng bệnh vàng lá"
+    assert re_pin.json()["is_field_soil"] is False
+
+
+def test_flat_zones_endpoint_returns_farm_name(client):
+    farm1 = client.post("/api/v1/farms/", json={"name": "Vườn Bến Tre"}).json()
+    farm2 = client.post("/api/v1/farms/", json={"name": "Vườn Đồng Nai"}).json()
+    z1 = client.post(
+        f"/api/v1/farms/{farm1['id']}/zones",
+        json={"name": "Lô A", "crop_type": "coconut", "soil_type": "alluvial", "notes": "Gần kênh"},
+    ).json()
+    z2 = client.post(
+        f"/api/v1/farms/{farm2['id']}/zones",
+        json={"name": "Lô B", "crop_type": "durian"},
+    ).json()
+
+    res = client.get("/api/v1/farms/zones")
+    assert res.status_code == 200
+    items = res.json()
+    assert len(items) == 2
+    assert [item["id"] for item in items] == [z1["id"], z2["id"]]
+    assert items[0]["farm_id"] == farm1["id"]
+    assert items[0]["farm_name"] == "Vườn Bến Tre"
+    assert items[0]["name"] == "Lô A"
+    assert items[0]["crop_type"] == "coconut"
+    assert items[0]["soil_type"] == "alluvial"
+    assert items[0]["notes"] == "Gần kênh"
+    assert "boundary_geojson" in items[0]
+    assert "area_m2" in items[0]
+    assert "created_at" in items[0]
+    assert items[1]["farm_id"] == farm2["id"]
+    assert items[1]["farm_name"] == "Vườn Đồng Nai"
+
+
+def test_map_summary_avoids_n_plus_1_queries(client, test_engine):
+    from sqlalchemy import event
+
+    farm = client.post("/api/v1/farms/", json={"name": "Vuon Batch Query"}).json()
+    zone = client.post(f"/api/v1/farms/{farm['id']}/zones", json={"name": "Lo 5 Diem"}).json()
+    zone_id = zone["id"]
+
+    # Tạo 5 điểm đã chốt (mỗi điểm có bản ghi telemetry + AI evaluation từ background task)
+    for idx in range(5):
+        ing = client.post("/api/v1/telemetry/", json={
+            "device_id": f"ESP32_BATCH_{idx}",
+            "moisture": 50.0 + idx,
+            "temperature": 27.5,
+            "ec": 750.0,
+            "ph": 6.5,
+            "nitrogen": 45.0,
+            "phosphorus": 25.0,
+            "potassium": 80.0,
+            "sample_count": 10,
+        })
+        assert ing.status_code == 201
+        rec_id = ing.json()["record_id"]
+
+        pin = client.post("/api/v1/telemetry/pin-point", json={
+            "device_id": f"ESP32_BATCH_{idx}",
+            "telemetry_record_id": rec_id,
+            "zone_id": zone_id,
+            "latitude": 10.950 + idx * 0.0002,
+            "longitude": 106.840 + idx * 0.0002,
+            "point_label": f"Điểm {idx + 1}",
+        })
+        assert pin.status_code == 201
+
+    # Thêm 2 thiết bị FIXED thuộc cùng zone
+    for idx in range(2):
+        dev_id = f"ESP32_FIX_Q_{idx}"
+        loc = client.patch(f"/api/v1/farms/devices/{dev_id}/location", json={
+            "deployment_mode": "FIXED",
+            "zone_id": zone_id,
+            "latitude": 10.960 + idx * 0.0002,
+            "longitude": 106.850 + idx * 0.0002,
+        })
+        assert loc.status_code == 200
+        for _ in range(2):
+            ing = client.post("/api/v1/telemetry/", json={
+                "device_id": dev_id,
+                "moisture": 58.0,
+                "temperature": 28.0,
+                "ec": 780.0,
+                "ph": 6.4,
+                "nitrogen": 42.0,
+                "phosphorus": 24.0,
+                "potassium": 78.0,
+                "sample_count": 10,
+            })
+            assert ing.status_code == 201
+
+    executed_sql = []
+
+    def _count_sql(conn, cursor, statement, parameters, context, executemany):
+        executed_sql.append(statement)
+
+    event.listen(test_engine, "before_cursor_execute", _count_sql)
+    try:
+        res = client.get(f"/api/v1/farms/zones/{zone_id}/map-summary")
+    finally:
+        event.remove(test_engine, "before_cursor_execute", _count_sql)
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["point_count"] == 7
+    assert all(p["ai_evaluation"] is not None for p in body["points"])
+    assert len(executed_sql) <= 7, f"Phát hiện N+1 query ({len(executed_sql)} câu SQL): {executed_sql}"
+
+
+def test_map_summary_skips_fixed_device_records_with_null_coordinates(client):
+    farm = client.post("/api/v1/farms/", json={"name": "Vuon Switch Mode"}).json()
+    zone = client.post(f"/api/v1/farms/{farm['id']}/zones", json={"name": "Lo Switch"}).json()
+    zone_id = zone["id"]
+
+    # 1. Thiết bị gửi dữ liệu ở chế độ PORTABLE (chưa có tọa độ -> latitude=None, longitude=None)
+    ing_portable = client.post("/api/v1/telemetry/", json={
+        "device_id": "ESP32_SWITCH_01",
+        "moisture": 54.0,
+        "temperature": 27.5,
+        "ec": 720.0,
+        "ph": 6.4,
+        "nitrogen": 45.0,
+        "phosphorus": 24.0,
+        "potassium": 75.0,
+        "sample_count": 10,
+    })
+    assert ing_portable.status_code == 201
+
+    # 2. Chuyển thiết bị sang FIXED và gắn vào zone (chưa gửi bản ghi mới nào sau khi chuyển)
+    loc = client.patch("/api/v1/farms/devices/ESP32_SWITCH_01/location", json={
+        "deployment_mode": "FIXED",
+        "zone_id": zone_id,
+        "latitude": 10.955,
+        "longitude": 106.845,
+    })
+    assert loc.status_code == 200
+
+    # 3. map-summary KHÔNG được trả điểm có latitude/longitude là None
+    summary = client.get(f"/api/v1/farms/zones/{zone_id}/map-summary")
+    assert summary.status_code == 200
+    body = summary.json()
+    assert body["point_count"] == 0
+    assert all(p["latitude"] is not None and p["longitude"] is not None for p in body["points"])
