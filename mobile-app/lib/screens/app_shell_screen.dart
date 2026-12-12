@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import '../models/ai_recommendation.dart';
 import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
 import '../models/wifi_management.dart';
+import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import 'control_tab.dart';
@@ -42,6 +44,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   int _selectedTabIndex = 0;
   bool _hasOpenedMapTab = false;
   int _mapRefreshToken = 0;
+  int? _lastMedianRecordId;
+  List<FarmZoneItem> _zones = [];
+  int? _selectedZoneId;
+  bool _hasUserSelectedZone = false;
   SoilData? _latestData;
   List<SoilData> _history = [];
   List<RawSoilData> _rawHistory = [];
@@ -57,6 +63,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   bool _isAppForeground = true;
   String? _errorMessage;
   Timer? _autoRefreshTimer;
+  StreamSubscription<Position>? _continuousGpsSub;
+  Timer? _continuousGpsKeepaliveTimer;
+  DateTime? _lastContinuousCheckinAt;
+  bool _isSendingContinuousCheckin = false;
   bool _isAutoRefresh = true;
   final Set<String> _completedActionKeys = {};
 
@@ -65,6 +75,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _latestData = widget.initialLatest;
+    _lastMedianRecordId = widget.initialLatest?.id;
     _aiRecommendation = widget.initialAi;
     _controlState = widget.initialControl;
     _activeSession = widget.initialSession;
@@ -81,6 +92,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stopContinuousGpsSync();
     _autoRefreshTimer?.cancel();
     _autoRefreshTimer = null;
     super.dispose();
@@ -93,14 +105,143 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden) {
       _isAppForeground = false;
+      _stopContinuousGpsSync();
       _autoRefreshTimer?.cancel();
       _autoRefreshTimer = null;
     } else if (state == AppLifecycleState.resumed) {
       _isAppForeground = true;
+      if (_controlState?.mode == 'CONTINUOUS') {
+        _startContinuousGpsSync();
+      }
       if (_isAutoRefresh && widget.enableAutoFetch) {
         _loadData(silent: true);
       }
     }
+  }
+
+  Future<({double lat, double lon, double? accuracy})?> _tryAcquireQuickGps({
+    bool requestPermission = true,
+  }) async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return null;
+
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied && requestPermission) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return null;
+      }
+
+      try {
+        final pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 5),
+          ),
+        );
+        return (
+          lat: pos.latitude,
+          lon: pos.longitude,
+          accuracy: pos.accuracy.isFinite && pos.accuracy >= 0 ? pos.accuracy : null,
+        );
+      } catch (_) {
+        final last = await Geolocator.getLastKnownPosition();
+        if (last != null && DateTime.now().difference(last.timestamp).inSeconds.abs() <= 60) {
+          return (
+            lat: last.latitude,
+            lon: last.longitude,
+            accuracy: last.accuracy.isFinite && last.accuracy >= 0 ? last.accuracy : null,
+          );
+        }
+        return null;
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _stopContinuousGpsSync() {
+    _continuousGpsSub?.cancel();
+    _continuousGpsSub = null;
+    _continuousGpsKeepaliveTimer?.cancel();
+    _continuousGpsKeepaliveTimer = null;
+  }
+
+  Future<void> _sendContinuousGpsCheckin(double lat, double lon, double? accuracy) async {
+    if (!mounted ||
+        !_isAppForeground ||
+        _controlState?.mode != 'CONTINUOUS' ||
+        _isSendingContinuousCheckin) {
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastContinuousCheckinAt != null &&
+        now.difference(_lastContinuousCheckinAt!).inSeconds < 20) {
+      return;
+    }
+    _isSendingContinuousCheckin = true;
+    _lastContinuousCheckinAt = now;
+    try {
+      await ApiService.checkinDeviceLocation(
+        deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+        latitude: lat,
+        longitude: lon,
+        locationAccuracyM: accuracy,
+        locationLabel: _controlState?.currentEnvironmentLabel,
+        locationSource: 'mobile_gps',
+        zoneId: _selectedZoneId,
+        attachToLatest: false,
+        oneShot: false,
+      );
+    } catch (_) {
+      // Lỗi mạng tạm thời không làm gián đoạn quá trình đo
+    } finally {
+      _isSendingContinuousCheckin = false;
+    }
+  }
+
+  void _startContinuousGpsSync() {
+    _stopContinuousGpsSync();
+    if (!mounted || !_isAppForeground || _controlState?.mode != 'CONTINUOUS') {
+      return;
+    }
+    try {
+      _continuousGpsSub = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 3,
+        ),
+      ).listen(
+        (Position pos) {
+          final acc = pos.accuracy.isFinite && pos.accuracy >= 0 ? pos.accuracy : null;
+          _sendContinuousGpsCheckin(pos.latitude, pos.longitude, acc);
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Bỏ qua nếu nền tảng hiện tại không hỗ trợ GPS stream
+    }
+
+    _continuousGpsKeepaliveTimer = Timer.periodic(
+      const Duration(seconds: 25),
+      (_) async {
+        if (!mounted || !_isAppForeground || _controlState?.mode != 'CONTINUOUS') {
+          _stopContinuousGpsSync();
+          return;
+        }
+        if (_lastContinuousCheckinAt != null &&
+            DateTime.now().difference(_lastContinuousCheckinAt!).inSeconds < 20) {
+          return;
+        }
+        final gps = await _tryAcquireQuickGps(requestPermission: false);
+        if (gps != null) {
+          await _sendContinuousGpsCheckin(gps.lat, gps.lon, gps.accuracy);
+        }
+      },
+    );
   }
 
   Duration get _currentPollInterval => (_controlState?.isMeasuring == true)
@@ -171,6 +312,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       MeasurementSession? activeSess = _activeSession;
       DeviceControlState? ctrlState = _controlState;
       WifiOverview? wifiOver = _wifiOverview;
+      List<FarmZoneItem> zones = _zones;
 
       if (isFullLoad) {
         final results = await Future.wait<dynamic>([
@@ -184,6 +326,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _safeFetch(() => ApiService.fetchDeviceControl(deviceId: deviceId), _controlState),
           _safeFetch(() => ApiService.fetchRawTelemetryHistory(deviceId: deviceId, limit: 25), _rawHistory),
           _safeFetch(() => ApiService.fetchDeviceWifiOverview(deviceId: deviceId), _wifiOverview),
+          _safeFetch(() => ApiService.fetchAllZones(), _zones),
         ]);
         latest = results[0] as SoilData?;
         history = (results[1] as List<SoilData>?) ?? _history;
@@ -192,11 +335,16 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         ctrlState = results[4] as DeviceControlState?;
         rawList = (results[5] as List<RawSoilData>?) ?? _rawHistory;
         wifiOver = results[6] as WifiOverview?;
+        zones = (results[7] as List<FarmZoneItem>?) ?? _zones;
       } else {
+        final wasMeasuring = _controlState?.isMeasuring == true;
         final futures = <Future<void>>[
           _safeFetch(() => ApiService.fetchDeviceControl(deviceId: deviceId), _controlState)
               .then((v) => ctrlState = v),
         ];
+
+        final shouldFetchLatest =
+            _selectedTabIndex == 0 || _selectedTabIndex == 2 || wasMeasuring;
 
         if (_selectedTabIndex == 0) {
           futures.addAll([
@@ -204,29 +352,74 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             _safeFetch(() => ApiService.fetchAiRecommendation(deviceId: deviceId), _aiRecommendation)
                 .then((v) => aiRec = v),
           ]);
-        } else if (_selectedTabIndex == 1) {
-          futures.addAll([
-            _safeFetch(() async {
-              final sessions = await ApiService.fetchSessions(deviceId: deviceId);
-              return sessions.where((s) => s.isActive).firstOrNull;
-            }, _activeSession).then((v) => activeSess = v),
-            _safeFetch(() => ApiService.fetchDeviceWifiOverview(deviceId: deviceId), _wifiOverview)
-                .then((v) => wifiOver = v),
-          ]);
-        } else if (_selectedTabIndex == 3) {
-          futures.addAll([
-            _safeFetch(() => ApiService.fetchTelemetryHistory(deviceId: deviceId, limit: 12), _history)
-                .then((v) => history = v ?? _history),
-            _safeFetch(() => ApiService.fetchRawTelemetryHistory(deviceId: deviceId, limit: 25), _rawHistory)
-                .then((v) => rawList = v ?? _rawHistory),
-          ]);
+        } else {
+          if (shouldFetchLatest) {
+            futures.add(
+              _safeFetch<SoilData?>(
+                () => ApiService.fetchLatestTelemetry(deviceId: deviceId),
+                _latestData,
+              ).then((v) => latest = v),
+            );
+          }
+          if (_selectedTabIndex == 1) {
+            futures.addAll([
+              _safeFetch(() async {
+                final sessions = await ApiService.fetchSessions(deviceId: deviceId);
+                return sessions.where((s) => s.isActive).firstOrNull;
+              }, _activeSession).then((v) => activeSess = v),
+              _safeFetch(() => ApiService.fetchDeviceWifiOverview(deviceId: deviceId), _wifiOverview)
+                  .then((v) => wifiOver = v),
+            ]);
+          } else if (_selectedTabIndex == 3) {
+            futures.addAll([
+              _safeFetch(() => ApiService.fetchTelemetryHistory(deviceId: deviceId, limit: 12), _history)
+                  .then((v) => history = v ?? _history),
+              _safeFetch(() => ApiService.fetchRawTelemetryHistory(deviceId: deviceId, limit: 25), _rawHistory)
+                  .then((v) => rawList = v ?? _rawHistory),
+            ]);
+          }
         }
 
         await Future.wait(futures);
+
+        if (wasMeasuring && ctrlState?.isMeasuring == false) {
+          latest = await _safeFetch<SoilData?>(
+            () => ApiService.fetchLatestTelemetry(deviceId: deviceId),
+            latest,
+          );
+        }
       }
 
       if (mounted) {
+        int? nextZoneId = _selectedZoneId;
+        if (nextZoneId != null && !zones.any((z) => z.id == nextZoneId)) {
+          nextZoneId = zones.isNotEmpty ? zones.first.id : null;
+        } else if (!_hasUserSelectedZone && nextZoneId == null && zones.isNotEmpty) {
+          nextZoneId = zones.first.id;
+        }
+
+        final latestId = latest?.id;
+        final historyId = history.firstOrNull?.id;
+        final int? candidateMedianId;
+        if (latestId != null && historyId != null) {
+          candidateMedianId = latestId >= historyId ? latestId : historyId;
+        } else {
+          candidateMedianId = latestId ?? historyId;
+        }
+        final hasNewMedian = candidateMedianId != null &&
+            _lastMedianRecordId != null &&
+            candidateMedianId > _lastMedianRecordId!;
+        if (candidateMedianId != null) {
+          _lastMedianRecordId = candidateMedianId;
+        }
+
+        if (ctrlState?.mode != 'CONTINUOUS') {
+          _stopContinuousGpsSync();
+        }
+
         setState(() {
+          _zones = zones;
+          _selectedZoneId = nextZoneId;
           _latestData = latest;
           _history = history;
           _rawHistory = rawList;
@@ -234,6 +427,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _aiRecommendation = aiRec;
           _activeSession = activeSess;
           _wifiOverview = wifiOver;
+          if (hasNewMedian && _hasOpenedMapTab) {
+            _mapRefreshToken++;
+          }
           _isLoading = false;
           _errorMessage = null;
         });
@@ -260,8 +456,16 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     String envLabel,
   ) async {
     final messenger = ScaffoldMessenger.of(context);
+    final isStartAction = action == 'start_batch' || action == 'start_continuous';
+    if (action == 'stop') {
+      _stopContinuousGpsSync();
+    }
     setState(() => _isControlBusy = true);
     try {
+      ({double lat, double lon, double? accuracy})? gps;
+      if (isStartAction) {
+        gps = await _tryAcquireQuickGps();
+      }
       final next = await ApiService.sendDeviceControl(
         deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
         action: action,
@@ -269,9 +473,45 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         environmentType: isFieldSoil ? 'field_production' : 'other_test',
         environmentLabel: envLabel,
         isFieldSoil: isFieldSoil,
+        latitude: gps?.lat,
+        longitude: gps?.lon,
+        locationAccuracyM: gps?.accuracy,
+        locationSource: gps != null ? 'mobile_gps' : null,
+        locationLabel: gps != null && envLabel.isNotEmpty ? envLabel : null,
+        zoneId: isStartAction ? _selectedZoneId : null,
       );
       if (mounted) {
         setState(() => _controlState = next);
+        if (action == 'start_continuous' && next.mode == 'CONTINUOUS' && gps != null) {
+          _lastContinuousCheckinAt = DateTime.now();
+          _startContinuousGpsSync();
+        } else if (next.mode != 'CONTINUOUS') {
+          _stopContinuousGpsSync();
+        }
+        if (isStartAction) {
+          if (gps != null) {
+            final accText = gps.accuracy != null ? ' (±${gps.accuracy!.round()}m)' : '';
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text(
+                  action == 'start_continuous'
+                      ? 'Đã tự định vị$accText và bật đo liên tục (5s/mẫu)'
+                      : 'Đã tự định vị$accText và bật đo (5s/mẫu, 10 mẫu ~45s)',
+                ),
+                backgroundColor: AppColors.botanical,
+              ),
+            );
+          } else {
+            messenger.showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Chưa lấy được GPS — vẫn bật đo (có thể ghim tay trên bản đồ sau)',
+                ),
+                backgroundColor: AppColors.warningDot,
+              ),
+            );
+          }
+        }
         _loadData(silent: true);
       }
     } catch (e) {
@@ -554,6 +794,14 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           ControlTab(
             controlState: _controlState,
             isControlBusy: _isControlBusy,
+            zones: _zones,
+            selectedZoneId: _selectedZoneId,
+            onZoneChanged: (val) {
+              setState(() {
+                _hasUserSelectedZone = true;
+                _selectedZoneId = val;
+              });
+            },
             activeSession: _activeSession,
             isSessionBusy: _isSessionBusy,
             wifiOverview: _wifiOverview,
@@ -570,6 +818,13 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                   embeddedInTab: true,
                   autoLoadOnInit: widget.enableAutoFetch,
                   refreshToken: _mapRefreshToken,
+                  selectedZoneId: _selectedZoneId,
+                  onZoneChanged: (val) {
+                    setState(() {
+                      _hasUserSelectedZone = true;
+                      _selectedZoneId = val;
+                    });
+                  },
                 )
               : const SizedBox.shrink(),
           HistoryTab(

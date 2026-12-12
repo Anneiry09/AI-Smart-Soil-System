@@ -37,9 +37,11 @@ String controlPollUrl;
 String deviceApiKey;
 String apSsid;
 
+static constexpr unsigned long DEFAULT_RAW_SAMPLE_INTERVAL_MS = 5000UL;
+
 // Trạng thái điều khiển từ xa (HTTP Polling + Piggyback)
 bool isMeasuring = false; // Mặc định TẮT khi cắm nguồn để không gửi rác
-unsigned long sampleIntervalMs = RAW_SEND_INTERVAL_MS;
+unsigned long sampleIntervalMs = DEFAULT_RAW_SAMPLE_INTERVAL_MS;
 unsigned long pollIntervalMs = CONTROL_POLL_INTERVAL_MS;
 uint32_t currentControlEpoch = 1;
 uint32_t nextSampleSeq = 0;
@@ -332,11 +334,13 @@ bool pollDeviceControl() {
         uint32_t prevEpoch = currentControlEpoch;
 
         bool nextState = respDoc["is_measuring"] | false;
-        sampleIntervalMs = respDoc["sample_interval_ms"] | RAW_SEND_INTERVAL_MS;
+        unsigned long nextSampleInterval = respDoc["sample_interval_ms"] | DEFAULT_RAW_SAMPLE_INTERVAL_MS;
+        sampleIntervalMs = (nextSampleInterval > 0UL) ? nextSampleInterval : DEFAULT_RAW_SAMPLE_INTERVAL_MS;
         pollIntervalMs = respDoc["poll_interval_ms"] | CONTROL_POLL_INTERVAL_MS;
         uint32_t nextEpoch = respDoc["control_epoch"] | currentControlEpoch;
         const char* modeStr = respDoc["mode"] | "OFF";
 
+        bool epochChanged = (nextEpoch != prevEpoch);
         syncControlEpoch(nextEpoch);
         if (nextState != prevMeasuring) {
             Serial.printf("[Control] Chuyen trang thai -> %s (mode=%s, interval=%lums, epoch=%lu)\n",
@@ -344,9 +348,9 @@ bool pollDeviceControl() {
                           modeStr,
                           sampleIntervalMs,
                           static_cast<unsigned long>(currentControlEpoch));
-            if (nextState) {
-                lastSampleMs = millis() - sampleIntervalMs;
-            }
+        }
+        if (nextState && (!prevMeasuring || epochChanged)) {
+            lastSampleMs = millis() - sampleIntervalMs;
         }
         isMeasuring = nextState;
 
@@ -451,15 +455,23 @@ bool flushOneBufferedSample() {
         DeserializationError err = deserializeJson(respDoc, response);
         if (!err) {
             const char* statusStr = respDoc["status"] | "recorded";
+            bool prevMeasuring = isMeasuring;
+            uint32_t prevEpoch = currentControlEpoch;
+
             bool nextMeasure = respDoc["should_measure"] | false;
-            sampleIntervalMs = respDoc["sample_interval_ms"] | RAW_SEND_INTERVAL_MS;
+            unsigned long nextSampleInterval = respDoc["sample_interval_ms"] | DEFAULT_RAW_SAMPLE_INTERVAL_MS;
+            sampleIntervalMs = (nextSampleInterval > 0UL) ? nextSampleInterval : DEFAULT_RAW_SAMPLE_INTERVAL_MS;
             uint32_t nextEpoch = respDoc["control_epoch"] | currentControlEpoch;
             int rawId = respDoc["raw_record_id"] | 0;
             int medId = respDoc["median_record_id"] | 0;
             int prog = respDoc["batch_progress"] | 0;
             int bSize = respDoc["batch_size"] | 10;
 
+            bool epochChanged = (nextEpoch != prevEpoch);
             syncControlEpoch(nextEpoch);
+            if (nextMeasure && (!prevMeasuring || epochChanged)) {
+                lastSampleMs = millis() - sampleIntervalMs;
+            }
             isMeasuring = nextMeasure;
 
             if (strcmp(statusStr, "ignored_paused") == 0) {
@@ -748,12 +760,14 @@ void stepOnline(unsigned long now) {
         if (systemState != SystemState::ONLINE) {
             return;
         }
+        now = millis();
     }
 
     // 2. Đẩy mẫu tồn trong SampleRingBuffer theo FIFO (có retry backoff khi lỗi HTTP)
     if (!sampleBuffer.isEmpty()) {
         if (rawRetryBackoffMs == 0UL || (now - lastRawSendAttemptMs >= rawRetryBackoffMs)) {
             flushOneBufferedSample();
+            now = millis();
         }
     }
 

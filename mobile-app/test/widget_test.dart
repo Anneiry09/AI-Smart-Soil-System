@@ -188,6 +188,14 @@ void main() {
     expect(batch.currentEnvironmentLabel, 'Nước chanh');
     expect(batch.isFieldSoil, false);
     expect(batch.isOnline, true);
+
+    final defaulted = DeviceControlState.fromJson({
+      'device_id': 'ESP32_SOIL_01',
+      'is_measuring': false,
+      'mode': 'OFF',
+      'is_online': false,
+    });
+    expect(defaulted.sampleIntervalMs, 5000);
   });
 
   test('RawSoilData and SoilData parse raw_start_id, raw_end_id, and median_record_id', () {
@@ -497,6 +505,55 @@ void main() {
     expect(find.text('Quản lý phiên đo thực tế'), findsOneWidget);
   });
 
+  testWidgets('ControlTab renders zone selector cleanly on 360x640 when zones are provided',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final zones = [
+      const FarmZoneItem(id: 1, farmId: 1, farmName: 'Vườn chính', name: 'Lô A'),
+      const FarmZoneItem(id: 2, farmId: 1, farmName: 'Vườn chính', name: 'Lô B'),
+    ];
+    int? chosenZoneId = 1;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => ControlTab(
+              controlState: DeviceControlState.fromJson({
+                'device_id': 'ESP32_SOIL_01',
+                'is_measuring': true,
+                'mode': 'CONTINUOUS',
+                'is_online': true,
+              }),
+              isControlBusy: false,
+              zones: zones,
+              selectedZoneId: chosenZoneId,
+              onZoneChanged: (val) => setState(() => chosenZoneId = val),
+              activeSession: null,
+              isSessionBusy: false,
+              onDeviceCommand: (String _, int? _, bool _, String _) async {},
+              onStartSession: (String _, bool _) async => true,
+              onStopSession: (_) async {},
+              onRefresh: () async {},
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Đo liên tục (5s/mẫu)'), findsOneWidget);
+    expect(find.text('Lô gắn điểm bản đồ (tự động định vị)'), findsOneWidget);
+    expect(find.text('Đo 1 lô (10 mẫu)'), findsOneWidget);
+    expect(find.textContaining('5s/mẫu'), findsWidgets);
+  });
+
   testWidgets('SoilMapScreen embedded layout shows one-tap dock and opens options BottomSheet',
       (tester) async {
     tester.view.physicalSize = const Size(360, 640);
@@ -529,6 +586,33 @@ void main() {
     expect(find.text('Cố định'), findsOneWidget);
     expect(find.text('Nhãn môi trường đo (tùy chọn)'), findsOneWidget);
     expect(find.text('Dựng ranh giới vùng'), findsOneWidget);
+  });
+
+  testWidgets('SoilMapScreen renders safely when selectedZoneId is preset before zones load',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: const Scaffold(
+          body: SoilMapScreen(
+            selectedZoneId: 1,
+            embeddedInTab: true,
+            autoLoadOnInit: false,
+            enableTileLayer: false,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byType(SoilMapScreen), findsOneWidget);
+    expect(find.text('Định vị GPS'), findsOneWidget);
   });
 
   testWidgets('HistoryTab switches between median and raw logs cleanly on 360x640', (tester) async {

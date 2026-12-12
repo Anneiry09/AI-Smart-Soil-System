@@ -118,7 +118,7 @@
               <span>Gắn nhãn</span>
             </button>
           </div>
-          <p class="esp32-ctrl-note" id="esp32-ctrl-note">Mặc định ESP32 tạm dừng khi cắm nguồn để tránh dữ liệu rác. Chọn môi trường rồi bấm đo 1 lô 10 mẫu tự tắt hoặc đo liên tục.</p>
+          <p class="esp32-ctrl-note" id="esp32-ctrl-note">Mặc định ESP32 tạm dừng khi cắm nguồn để tránh dữ liệu rác. Chọn môi trường rồi bấm đo 1 lô 10 mẫu (5s/mẫu, ~45 giây) tự tắt hoặc đo liên tục — tự động lấy GPS khi bấm đo.</p>
         </div>
 
         <div class="esp32-ctrl-actions">
@@ -456,7 +456,7 @@
             <div class="section-head">
               <div>
                 <h2 class="section-title"><i class="fa-solid fa-wave-square" style="color: var(--accent-water);" aria-hidden="true"></i> Cột 1: Dữ liệu đo thô (Chưa tính trung vị)</h2>
-                <p class="section-subtitle">Từng mẫu Modbus gửi trực tiếp từ ESP32 mỗi 1 giây</p>
+                <p class="section-subtitle">Từng mẫu Modbus gửi trực tiếp từ ESP32 mỗi 5 giây (10 mẫu ≈ 45 giây/lô)</p>
               </div>
               <div class="raw-actions-group">
                 <a href="/api/v1/telemetry/raw/export-csv?device_id=ESP32_SOIL_01" download class="btn btn-secondary btn-sm">

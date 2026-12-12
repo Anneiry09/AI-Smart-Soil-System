@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 import '../models/device_control.dart';
+import '../models/zone_map_summary.dart';
 import '../theme/app_theme.dart';
 
 class Esp32ControlCard extends StatefulWidget {
   final DeviceControlState? state;
   final bool isBusy;
+  final List<FarmZoneItem> zones;
+  final int? selectedZoneId;
+  final ValueChanged<int?>? onZoneChanged;
   final Future<void> Function(
     String action,
     int? targetCount,
@@ -16,6 +20,9 @@ class Esp32ControlCard extends StatefulWidget {
     super.key,
     required this.state,
     required this.isBusy,
+    this.zones = const [],
+    this.selectedZoneId,
+    this.onZoneChanged,
     required this.onCommand,
   });
 
@@ -93,7 +100,8 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
       statusLabel = 'Đang đo lô ($collected/${s.targetSampleCount ?? batchSize})';
       statusTone = StatusTone.warning;
     } else if (s.mode == 'CONTINUOUS') {
-      statusLabel = 'Đo liên tục (1s/mẫu)';
+      final sampleSec = (s.sampleIntervalMs / 1000).round().clamp(1, 60);
+      statusLabel = 'Đo liên tục (${sampleSec}s/mẫu)';
       statusTone = StatusTone.optimal;
     } else if (s.isOnline) {
       statusLabel = 'Đang tạm dừng';
@@ -265,7 +273,63 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
                 )
                 .toList(),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
+          if (widget.zones.isNotEmpty) ...[
+            Builder(
+              builder: (context) {
+                final effectiveZoneId = widget.zones.any((z) => z.id == widget.selectedZoneId)
+                    ? widget.selectedZoneId
+                    : null;
+                return DropdownButtonFormField<int?>(
+                  key: ValueKey<String>(
+                    '${effectiveZoneId ?? "none"}_${widget.zones.length}',
+                  ),
+                  initialValue: effectiveZoneId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Lô gắn điểm bản đồ (tự động định vị)',
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                  items: [
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text(
+                        'Chung (không gắn lô cụ thể)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    ...widget.zones.map(
+                      (z) => DropdownMenuItem<int?>(
+                        value: z.id,
+                        child: Text(
+                          z.displayLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: widget.isBusy ? null : widget.onZoneChanged,
+                );
+              },
+            ),
+            const SizedBox(height: 10),
+          ],
+          const Row(
+            children: [
+              Icon(Icons.my_location_rounded, size: 14, color: AppColors.botanical),
+              SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Chu kỳ 5s/mẫu (~45 giây/lô) • Tự lấy GPS khi bấm đo',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.inkSecondary),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(

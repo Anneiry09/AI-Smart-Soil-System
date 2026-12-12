@@ -37,7 +37,7 @@ class DeviceControlState {
       targetSampleCount: (json['target_sample_count'] as num?)?.toInt(),
       collectedInBatch: (json['collected_in_batch'] as num?)?.toInt() ?? 0,
       batchSize: (json['batch_size'] as num?)?.toInt() ?? 10,
-      sampleIntervalMs: (json['sample_interval_ms'] as num?)?.toInt() ?? 1000,
+      sampleIntervalMs: (json['sample_interval_ms'] as num?)?.toInt() ?? 5000,
       pollIntervalMs: (json['poll_interval_ms'] as num?)?.toInt() ?? 2000,
       controlEpoch: (json['control_epoch'] as num?)?.toInt() ?? 1,
       currentEnvironmentType: (json['current_environment_type'] ?? 'field_production').toString(),

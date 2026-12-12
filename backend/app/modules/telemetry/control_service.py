@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.security import verify_device_api_key
-from app.modules.farms.models import Device
+from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
+from app.modules.farms.models import Device, Zone
 from app.modules.recommendations.service import run_and_persist_ai_evaluation
 from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
 from app.modules.telemetry.quality import (
@@ -29,9 +30,11 @@ from app.modules.telemetry.schemas import (
 from app.modules.telemetry.session_models import MeasurementSession
 
 DEFAULT_BATCH_SIZE = 10
+DEFAULT_SAMPLE_INTERVAL_MS = 5000
 DEFAULT_POLL_INTERVAL_MS = 2000
 ONLINE_THRESHOLD_SECONDS = 15.0
 LAST_SEEN_WRITE_THROTTLE_SECONDS = 5.0
+LOCATION_STALE_SECONDS = 300.0
 
 _BUILTIN_DEFAULT_LABELS = set(ENVIRONMENT_DEFAULT_LABELS.values()) | {
     "Đất trồng thực tế",
@@ -81,7 +84,7 @@ def _ensure_device(
             target_sample_count=None,
             collected_in_batch=0,
             control_epoch=1,
-            sample_interval_ms=1000,
+            sample_interval_ms=DEFAULT_SAMPLE_INTERVAL_MS,
             is_field_soil=True,
         )
         try:
@@ -133,7 +136,7 @@ def _serialize_control_state(
         target_sample_count=device.target_sample_count,
         collected_in_batch=int(device.collected_in_batch or 0),
         batch_size=batch_size,
-        sample_interval_ms=int(device.sample_interval_ms or 1000),
+        sample_interval_ms=int(device.sample_interval_ms or DEFAULT_SAMPLE_INTERVAL_MS),
         poll_interval_ms=DEFAULT_POLL_INTERVAL_MS,
         control_epoch=int(device.control_epoch or 1),
         current_environment_type=env_type,
@@ -198,7 +201,7 @@ def get_device_control_state(
             target_sample_count=None,
             collected_in_batch=0,
             batch_size=DEFAULT_BATCH_SIZE,
-            sample_interval_ms=1000,
+            sample_interval_ms=DEFAULT_SAMPLE_INTERVAL_MS,
             poll_interval_ms=DEFAULT_POLL_INTERVAL_MS,
             control_epoch=1,
             current_environment_type="field_production",
@@ -218,6 +221,12 @@ def apply_device_control_command(
 ) -> DeviceControlState:
     now = datetime.now(timezone.utc)
     device = _ensure_device(db, device_id, lock_for_update=True)
+
+    if cmd.zone_id is not None:
+        zone = db.query(Zone).filter(Zone.id == cmd.zone_id).first()
+        if not zone:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy khu vực (zone)")
+        device.zone_id = cmd.zone_id
 
     if cmd.sample_interval_ms is not None:
         device.sample_interval_ms = cmd.sample_interval_ms
@@ -264,6 +273,22 @@ def apply_device_control_command(
     else:  # stop
         device.is_measuring = False
         device.target_sample_count = None
+        device.current_location = None
+
+    if cmd.action in ("start_batch", "start_continuous"):
+        if cmd.latitude is not None and cmd.longitude is not None:
+            device.current_location = {
+                "latitude": round(cmd.latitude, 7),
+                "longitude": round(cmd.longitude, 7),
+                "location_accuracy_m": cmd.location_accuracy_m,
+                "location_label": (cmd.location_label or "").strip() or None,
+                "location_source": (cmd.location_source or "").strip() or "auto_gps",
+                "zone_id": cmd.zone_id if cmd.zone_id is not None else device.zone_id,
+                "located_at": now.isoformat(),
+                "one_shot": (cmd.action == "start_batch"),
+            }
+        else:
+            device.current_location = None
 
     db.commit()
     db.refresh(device)
@@ -318,7 +343,7 @@ def ingest_raw_sample(
                 batch_progress=0,
                 batch_size=paused_batch_size,
                 should_measure=False,
-                sample_interval_ms=int(device.sample_interval_ms or 1000),
+                sample_interval_ms=int(device.sample_interval_ms or DEFAULT_SAMPLE_INTERVAL_MS),
                 control_epoch=current_epoch,
             ),
         )
@@ -366,7 +391,7 @@ def ingest_raw_sample(
                     batch_progress=int(device.collected_in_batch or 0),
                     batch_size=effective_batch_size,
                     should_measure=bool(device.is_measuring),
-                    sample_interval_ms=int(device.sample_interval_ms or 1000),
+                    sample_interval_ms=int(device.sample_interval_ms or DEFAULT_SAMPLE_INTERVAL_MS),
                     control_epoch=current_epoch,
                 ),
             )
@@ -446,6 +471,7 @@ def ingest_raw_sample(
     raw_end_id: Optional[int] = None
     ai_trigger_record_id: Optional[int] = None
     batch_just_completed = False
+    auto_boundary_rebuilt = False
     progress_out = int(device.collected_in_batch or 0)
 
     # Chỉ bỏ qua HARDWARE_ERROR khỏi bộ đếm & phép tính trung vị (nhưng vẫn giữ dòng thô để debug)
@@ -480,15 +506,52 @@ def ingest_raw_sample(
 
             lat = None
             lon = None
+            loc_acc = None
             loc_source = None
             loc_label = None
             loc_at = None
+            is_pinned_point = False
+            rec_zone_id = device.zone_id
+
             if device.deployment_mode == "FIXED" and device.latitude is not None and device.longitude is not None:
                 lat = device.latitude
                 lon = device.longitude
                 loc_source = "fixed_device"
                 loc_label = device.name
                 loc_at = now
+                is_pinned_point = False
+                rec_zone_id = device.zone_id
+            elif isinstance(device.current_location, dict):
+                cur = device.current_location
+                if cur.get("latitude") is not None and cur.get("longitude") is not None:
+                    parsed_loc_at: Optional[datetime] = None
+                    raw_loc_at = cur.get("located_at")
+                    if raw_loc_at:
+                        try:
+                            parsed_loc_at = datetime.fromisoformat(str(raw_loc_at).replace("Z", "+00:00"))
+                            if parsed_loc_at.tzinfo is None:
+                                parsed_loc_at = parsed_loc_at.replace(tzinfo=timezone.utc)
+                        except (TypeError, ValueError):
+                            parsed_loc_at = None
+
+                    is_fresh = False
+                    if parsed_loc_at is not None:
+                        age_sec = (now - parsed_loc_at).total_seconds()
+                        is_fresh = -30.0 <= age_sec <= LOCATION_STALE_SECONDS
+
+                    if is_fresh:
+                        lat = round(float(cur["latitude"]), 7)
+                        lon = round(float(cur["longitude"]), 7)
+                        loc_acc = cur.get("location_accuracy_m")
+                        loc_source = cur.get("location_source") or "auto_gps"
+                        loc_label = cur.get("location_label") or env_label
+                        loc_at = parsed_loc_at
+                        is_pinned_point = True
+                        rec_zone_id = cur.get("zone_id") if cur.get("zone_id") is not None else device.zone_id
+                        if cur.get("one_shot", True):
+                            device.current_location = None
+                    else:
+                        device.current_location = None
 
             raw_start_id = batch_rows[0].id
             raw_end_id = batch_rows[-1].id
@@ -496,7 +559,7 @@ def ingest_raw_sample(
             median_rec = TelemetryRecord(
                 device_id=payload.device_id,
                 session_id=active_session.id if active_session else None,
-                zone_id=device.zone_id,
+                zone_id=rec_zone_id,
                 moisture=med_raw["moisture"],
                 temperature=med_raw["temperature"],
                 ec=med_raw["ec"],
@@ -509,8 +572,11 @@ def ingest_raw_sample(
                 is_field_soil=batch_is_field_soil,
                 latitude=lat,
                 longitude=lon,
+                gps_accuracy_m=loc_acc,
+                location_accuracy_m=loc_acc,
+                is_pinned_point=is_pinned_point,
                 location_source=loc_source,
-                location_label=loc_label,
+                location_label=loc_label[:100] if loc_label else None,
                 point_label=loc_label[:60] if loc_label else None,
                 located_at=loc_at,
                 sample_count=len(batch_rows),
@@ -520,6 +586,15 @@ def ingest_raw_sample(
             )
             db.add(median_rec)
             db.flush()
+
+            if (
+                median_rec.latitude is not None
+                and median_rec.longitude is not None
+                and median_rec.zone_id is not None
+                and batch_is_field_soil
+                and batch_quality != "HARDWARE_ERROR"
+            ):
+                auto_boundary_rebuilt = auto_rebuild_zone_boundary_if_unlocked(db, median_rec.zone_id)
 
             for row in batch_rows:
                 row.median_record_id = median_rec.id
@@ -550,6 +625,7 @@ def ingest_raw_sample(
                 device.target_sample_count = None
                 device.collected_in_batch = 0
                 device.control_epoch = current_epoch + 1
+                device.current_location = None
 
     db.commit()
 
@@ -570,8 +646,9 @@ def ingest_raw_sample(
             batch_progress=progress_out,
             batch_size=effective_batch_size,
             should_measure=bool(device.is_measuring),
-            sample_interval_ms=int(device.sample_interval_ms or 1000),
+            sample_interval_ms=int(device.sample_interval_ms or DEFAULT_SAMPLE_INTERVAL_MS),
             control_epoch=int(device.control_epoch or 1),
+            auto_boundary_rebuilt=auto_boundary_rebuilt,
         ),
     )
 

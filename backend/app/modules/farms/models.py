@@ -59,7 +59,7 @@ class Device(Base):
     target_sample_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     collected_in_batch: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     control_epoch: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
-    sample_interval_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=1000, server_default="1000")
+    sample_interval_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=5000, server_default="5000")
     current_environment_type: Mapped[str] = mapped_column(
         String(40), nullable=False, default="field_production", server_default="field_production"
     )

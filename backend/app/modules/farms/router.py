@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import generate_device_api_key, hash_api_key, require_admin_auth
+from app.modules.farms.boundary_service import collect_zone_points_for_boundary
 from app.modules.farms.models import Device, Farm, Zone
 from app.modules.farms.schemas import (
     BoundaryLockUpdate,
@@ -232,45 +233,6 @@ def update_device_location(
     return device
 
 
-def _collect_zone_points_for_boundary(db: Session, zone_id: int) -> List[Tuple[float, float]]:
-    """Thu thập tọa độ (lon, lat) từ các điểm đã chốt (PORTABLE) và thiết bị FIXED thuộc zone."""
-    coords: List[Tuple[float, float]] = []
-
-    pinned_rows = (
-        db.query(TelemetryRecord)
-        .filter(
-            TelemetryRecord.zone_id == zone_id,
-            TelemetryRecord.is_pinned_point.is_(True),
-            TelemetryRecord.latitude.is_not(None),
-            TelemetryRecord.longitude.is_not(None),
-        )
-        .order_by(asc(TelemetryRecord.located_at), asc(TelemetryRecord.id))
-        .all()
-    )
-    for r in pinned_rows:
-        pt = (float(r.longitude), float(r.latitude))
-        if pt not in coords:
-            coords.append(pt)
-
-    fixed_devices = (
-        db.query(Device)
-        .filter(
-            Device.zone_id == zone_id,
-            Device.deployment_mode == "FIXED",
-            Device.latitude.is_not(None),
-            Device.longitude.is_not(None),
-        )
-        .order_by(asc(Device.id))
-        .all()
-    )
-    for d in fixed_devices:
-        pt = (float(d.longitude), float(d.latitude))
-        if pt not in coords:
-            coords.append(pt)
-
-    return coords
-
-
 @router.post(
     "/zones/{zone_id}/boundary/rebuild",
     summary="Dựng lại đa giác ranh giới khu đất (ordered hoặc convex_hull) & tính diện tích trắc địa m²",
@@ -291,7 +253,7 @@ def rebuild_zone_boundary(
             detail="Ranh giới khu đất đang bị khóa. Hãy mở khóa ranh giới trước khi dựng lại (hoặc truyền force=true).",
         )
 
-    coords = _collect_zone_points_for_boundary(db, zone_id)
+    coords = collect_zone_points_for_boundary(db, zone_id)
     if len(coords) < 3:
         raise HTTPException(
             status_code=400,

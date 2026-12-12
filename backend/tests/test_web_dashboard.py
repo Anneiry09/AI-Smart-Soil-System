@@ -100,6 +100,10 @@ def test_telemetry_js_uses_light_chart_palette_and_handles_empty_states(client):
         "fetchLatest",
         "fetchHistoryAndRender",
         "updateMetricStatus",
+        "captureBrowserLocation",
+        "startContinuousLocationSync",
+        "stopContinuousLocationSync",
+        "5s/mẫu",
         "NO_DATA",
         "badge-optimal",
         "badge-warning",
@@ -112,6 +116,13 @@ def test_telemetry_js_uses_light_chart_palette_and_handles_empty_states(client):
     assert "Be Vietnam Pro" in js
     for dark_hex in DARK_HEX_FORBIDDEN:
         assert dark_hex not in js.lower()
+
+
+def test_index_html_reflects_5s_sampling_copy(client):
+    html = client.get("/").text
+    assert "5s/mẫu" in html
+    assert "mỗi 5 giây" in html
+    assert "mỗi 1 giây" not in html
 
 
 def test_ai_js_handles_hardware_fault_and_preserves_checklist_state(client):

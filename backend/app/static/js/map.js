@@ -1006,10 +1006,15 @@
         });
       }
 
-      if (bounds.length > 0 && !mapInitializedBounds) {
-        pendingBounds = bounds;
-        applyPendingBoundsIfVisible();
-      } else if (bounds.length === 0) {
+      if (bounds.length > 0) {
+        if (!isMapContainerVisible()) {
+          mapInitializedBounds = false;
+          pendingBounds = bounds;
+        } else if (!mapInitializedBounds) {
+          pendingBounds = bounds;
+          applyPendingBoundsIfVisible();
+        }
+      } else {
         pendingBounds = null;
       }
       await loadUnpinnedMedians();

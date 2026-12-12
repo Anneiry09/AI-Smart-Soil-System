@@ -1,12 +1,12 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import require_admin_auth
-from app.modules.farms.models import Device
+from app.modules.farms.models import Device, Zone
 from app.modules.geo_map.geometry import (
     build_idw_grid,
     compute_convex_hull,
@@ -33,6 +33,11 @@ def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(ge
     if loc_at.tzinfo is None:
         loc_at = loc_at.replace(tzinfo=timezone.utc)
 
+    if payload.zone_id is not None:
+        zone = db.query(Zone).filter(Zone.id == payload.zone_id).first()
+        if not zone:
+            raise HTTPException(status_code=404, detail="Không tìm thấy khu vực (zone)")
+
     device = db.query(Device).filter(Device.device_id == payload.device_id).first()
     if not device:
         device = Device(device_id=payload.device_id, name=payload.device_id, calibration_config={})
@@ -54,13 +59,15 @@ def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(ge
             latest.location_label = payload.location_label
             latest.location_source = payload.location_source
             latest.located_at = loc_at
+            if payload.zone_id is not None:
+                latest.zone_id = payload.zone_id
             attached_id = latest.id
 
     # Nếu one_shot và đã gắn xong vào bản ghi mới nhất thì không để treo current_location nữa
     if payload.one_shot and attached_id is not None:
         device.current_location = None
     else:
-        device.current_location = {
+        loc_payload: Dict[str, Any] = {
             "latitude": round(payload.latitude, 7),
             "longitude": round(payload.longitude, 7),
             "location_accuracy_m": payload.location_accuracy_m,
@@ -69,6 +76,9 @@ def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(ge
             "located_at": loc_at.isoformat(),
             "one_shot": payload.one_shot,
         }
+        if payload.zone_id is not None:
+            loc_payload["zone_id"] = payload.zone_id
+        device.current_location = loc_payload
 
     db.commit()
     return MapCheckinResponse(

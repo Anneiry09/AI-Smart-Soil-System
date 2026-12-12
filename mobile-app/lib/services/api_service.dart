@@ -383,6 +383,12 @@ class ApiService {
     String? environmentType,
     String? environmentLabel,
     bool? isFieldSoil,
+    double? latitude,
+    double? longitude,
+    double? locationAccuracyM,
+    String? locationSource,
+    String? locationLabel,
+    int? zoneId,
   }) async {
     final payload = <String, dynamic>{'action': action};
     if (targetSampleCount != null) {
@@ -397,6 +403,23 @@ class ApiService {
     if (isFieldSoil != null) {
       payload['is_field_soil'] = isFieldSoil;
     }
+    if (latitude != null && longitude != null) {
+      payload['latitude'] = latitude;
+      payload['longitude'] = longitude;
+    }
+    if (locationAccuracyM != null && locationAccuracyM.isFinite && locationAccuracyM >= 0) {
+      payload['location_accuracy_m'] = locationAccuracyM;
+    }
+    if (locationSource != null && locationSource.isNotEmpty) {
+      payload['location_source'] = locationSource;
+    }
+    if (locationLabel != null && locationLabel.trim().isNotEmpty) {
+      final trimmed = locationLabel.trim();
+      payload['location_label'] = trimmed.length > 100 ? trimmed.substring(0, 100) : trimmed;
+    }
+    if (zoneId != null) {
+      payload['zone_id'] = zoneId;
+    }
     final res = await _requestWithFallback(
       (root) => http.post(
         Uri.parse('$root/farms/devices/$deviceId/control'),
@@ -408,6 +431,47 @@ class ApiService {
       return DeviceControlState.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
     }
     throw Exception(_extractError(res, 'Không thể gửi lệnh điều khiển ESP32'));
+  }
+
+  static Future<void> checkinDeviceLocation({
+    required String deviceId,
+    required double latitude,
+    required double longitude,
+    double? locationAccuracyM,
+    String? locationLabel,
+    String locationSource = 'mobile_gps',
+    int? zoneId,
+    bool attachToLatest = false,
+    bool oneShot = false,
+  }) async {
+    final payload = <String, dynamic>{
+      'device_id': deviceId,
+      'latitude': latitude,
+      'longitude': longitude,
+      'location_source': locationSource,
+      'attach_to_latest': attachToLatest,
+      'one_shot': oneShot,
+    };
+    if (locationAccuracyM != null && locationAccuracyM.isFinite && locationAccuracyM >= 0) {
+      payload['location_accuracy_m'] = locationAccuracyM;
+    }
+    if (locationLabel != null && locationLabel.trim().isNotEmpty) {
+      final trimmed = locationLabel.trim();
+      payload['location_label'] = trimmed.length > 100 ? trimmed.substring(0, 100) : trimmed;
+    }
+    if (zoneId != null) {
+      payload['zone_id'] = zoneId;
+    }
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/map/checkin'),
+        headers: _adminHeaders(jsonContent: true),
+        body: json.encode(payload),
+      ),
+    );
+    if (res.statusCode != 200 && res.statusCode != 201) {
+      throw Exception(_extractError(res, 'Không thể đồng bộ vị trí GPS'));
+    }
   }
 
   static Future<List<RawSoilData>> fetchRawTelemetryHistory({

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/wifi_management.dart';
+import '../models/zone_map_summary.dart';
 import '../theme/app_theme.dart';
 import '../widgets/esp32_control_card.dart';
 import '../widgets/session_control_card.dart';
@@ -10,6 +11,9 @@ import '../widgets/wifi_control_card.dart';
 class ControlTab extends StatelessWidget {
   final DeviceControlState? controlState;
   final bool isControlBusy;
+  final List<FarmZoneItem> zones;
+  final int? selectedZoneId;
+  final ValueChanged<int?>? onZoneChanged;
   final MeasurementSession? activeSession;
   final bool isSessionBusy;
   final WifiOverview? wifiOverview;
@@ -34,6 +38,9 @@ class ControlTab extends StatelessWidget {
     super.key,
     required this.controlState,
     required this.isControlBusy,
+    this.zones = const [],
+    this.selectedZoneId,
+    this.onZoneChanged,
     required this.activeSession,
     required this.isSessionBusy,
     this.wifiOverview,
@@ -57,6 +64,9 @@ class ControlTab extends StatelessWidget {
           Esp32ControlCard(
             state: controlState,
             isBusy: isControlBusy,
+            zones: zones,
+            selectedZoneId: selectedZoneId,
+            onZoneChanged: onZoneChanged,
             onCommand: onDeviceCommand,
           ),
           const SizedBox(height: 16),

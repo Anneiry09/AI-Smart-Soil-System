@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import require_admin_auth, verify_device_api_key
+from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
 from app.modules.farms.models import Device
 from app.modules.recommendations.service import run_and_persist_ai_evaluation
 from app.modules.telemetry.control_service import (
@@ -333,6 +334,13 @@ def pin_measurement_point(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Bản ghi trung vị #{target.id} vừa được chốt điểm ở một yêu cầu khác.",
         )
+
+    db.expire(target)
+    effective_is_field_soil = (
+        bool(payload.is_field_soil) if payload.is_field_soil is not None else bool(target.is_field_soil)
+    )
+    if effective_is_field_soil and target_zone_id is not None:
+        auto_rebuild_zone_boundary_if_unlocked(db, target_zone_id)
 
     db.commit()
     refreshed = db.query(TelemetryRecord).filter(TelemetryRecord.id == target.id).first()
