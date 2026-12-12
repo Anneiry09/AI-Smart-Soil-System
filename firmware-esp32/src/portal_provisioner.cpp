@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <WiFi.h>
+#include <esp_idf_version.h>
 #include <esp_wifi.h>
 #include <algorithm>
 #include <vector>
@@ -298,6 +299,23 @@ struct ScannedNet {
     bool isOpen;
 };
 
+bool s_apEventsRegistered = false;
+
+void onPortalWifiEvent(arduino_event_id_t event, arduino_event_info_t info) {
+    if (event == ARDUINO_EVENT_WIFI_AP_STACONNECTED) {
+        Serial.printf("[Portal] Dien thoai/PC da ket noi AP (AID=%u, tong=%u)\n",
+                      static_cast<unsigned>(info.wifi_ap_staconnected.aid),
+                      static_cast<unsigned>(WiFi.softAPgetStationNum()));
+    } else if (event == ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED) {
+        IPAddress ip(info.wifi_ap_staipassigned.ip.addr);
+        Serial.printf("[Portal] Da cap IP DHCP cho client: %s\n", ip.toString().c_str());
+    } else if (event == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) {
+        Serial.printf("[Portal] Client ngat ket noi AP (AID=%u, reason=%u)\n",
+                      static_cast<unsigned>(info.wifi_ap_stadisconnected.aid),
+                      static_cast<unsigned>(info.wifi_ap_stadisconnected.reason));
+    }
+}
+
 } // namespace
 
 String PortalProvisioner::buildApSsid() {
@@ -326,16 +344,46 @@ bool PortalProvisioner::start(WifiStore& store, const char* apPassword, const ch
         ? apPassword
         : "SmartSoil2026";
 
-    WiFi.mode(WIFI_AP_STA);
-    IPAddress apIP(192, 168, 4, 1);
-    IPAddress netMsk(255, 255, 255, 0);
-    WiFi.softAPConfig(apIP, apIP, netMsk);
+    if (!s_apEventsRegistered) {
+        WiFi.onEvent(onPortalWifiEvent);
+        s_apEventsRegistered = true;
+    }
 
-    bool apOk = WiFi.softAP(_apSsid.c_str(), safePass);
+    // Ngắt STA auto-reconnect & modem sleep để radio 2.4 GHz không nhảy kênh làm rớt điện thoại khỏi SoftAP
+    WiFi.setAutoReconnect(false);
+    WiFi.setSleep(false);
+    esp_wifi_scan_stop();
+    WiFi.scanDelete();
+    WiFi.disconnect(false, false, 1000);
+
+    // Quét trước danh sách Wi-Fi 2.4 GHz TRƯỚC khi phát SoftAP để tránh nhảy kênh lúc điện thoại đang kết nối
+    WiFi.mode(WIFI_STA);
+    WiFi.setTxPower(WIFI_POWER_15dBm);
+    int preScanCount = WiFi.scanNetworks(false, false, false, 200);
+    if (preScanCount >= 0) {
+        _cachedScanJson = buildScanJsonFromResults(preScanCount);
+        WiFi.scanDelete();
+    } else {
+        _cachedScanJson = "{\"scanning\":false,\"networks\":[]}";
+    }
+
+    // Dùng thuần WIFI_AP khi chờ cấu hình để STA không can thiệp radio; chỉ bật WIFI_AP_STA khi quét lại hoặc test Wi-Fi
+    WiFi.mode(WIFI_AP);
+    bool apOk = WiFi.softAP(_apSsid.c_str(), safePass, 1, 0, 4);
     if (!apOk) {
         Serial.println("[Portal] Loi khoi dong SoftAP!");
         return false;
     }
+    IPAddress apIP(192, 168, 4, 1);
+    IPAddress netMsk(255, 255, 255, 0);
+    WiFi.softAPConfig(apIP, apIP, netMsk);
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 2)
+    // Phát DHCP Option 114 (RFC 8910) để Android/iOS nhận diện chuẩn Captive Portal thay vì đá về Wi-Fi nhà
+    WiFi.AP.enableDhcpCaptivePortal();
+#endif
+    // Giảm công suất phát SoftAP xuống 15 dBm để tránh sụt áp 3.3V (brownout reset) khi cấp nguồn qua cáp USB/có RS485
+    WiFi.setTxPower(WIFI_POWER_15dBm);
+    delay(100);
 
     _dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
     _dnsServer.start(53, "*", WiFi.softAPIP());
@@ -346,14 +394,10 @@ bool PortalProvisioner::start(WifiStore& store, const char* apPassword, const ch
     }
     _server.begin();
 
-    // Start non-blocking 2.4 GHz scan immediately so scan results are ready fast.
-    WiFi.scanDelete();
-    WiFi.scanNetworks(true, false);
-
     _running = true;
     touchActivity();
 
-    Serial.printf("[Portal] Captive Portal SAN SANG: SSID=%s, IP=%s (timeout 3 phut)\n",
+    Serial.printf("[Portal] Captive Portal SAN SANG: SSID=%s, IP=%s (kenh 1, timeout 3 phut)\n",
                   _apSsid.c_str(), WiFi.softAPIP().toString().c_str());
     return true;
 }
@@ -370,7 +414,6 @@ void PortalProvisioner::stop() {
     _dnsServer.stop();
     WiFi.scanDelete();
     WiFi.softAPdisconnect(true);
-    WiFi.enableAP(false);
     _running = false;
     Serial.println("[Portal] Da dong Captive Portal.");
 }
@@ -380,23 +423,25 @@ void PortalProvisioner::loop() {
         return;
     }
 
-    unsigned long now = millis();
-
     _dnsServer.processNextRequest();
     _server.handleClient();
 
+    // Lấy millis() SAU handleClient() vì các HTTP handler có thể cập nhật _lastActivityMs / _shutdownStartMs / _testStartMs
+    unsigned long now = millis();
+
     if (_testState == TestState::CONNECTING) {
         stepStaTest(now);
+        now = millis();
     }
 
-    if (_shutdownScheduled && (now - _shutdownStartMs >= _shutdownDelayMs)) {
+    if (_shutdownScheduled && (static_cast<long>(now - _shutdownStartMs) >= static_cast<long>(_shutdownDelayMs))) {
         stop();
         _result = PortalResult::CONNECTED_SAVED;
         return;
     }
 
     if (!_shutdownScheduled && _testState != TestState::CONNECTING) {
-        if (now - _lastActivityMs >= IDLE_TIMEOUT_MS) {
+        if (static_cast<long>(now - _lastActivityMs) >= static_cast<long>(IDLE_TIMEOUT_MS)) {
             Serial.println("[Portal] Qua 3 phut khong co thao tac -> dong AP, thu ket noi lai mang da luu.");
             stop();
             _result = PortalResult::TIMED_OUT;
@@ -411,6 +456,7 @@ void PortalProvisioner::touchActivity() {
 
 void PortalProvisioner::registerRoutes() {
     _server.on("/", HTTP_GET, [this]() { handleRoot(); });
+    _server.on("/favicon.ico", HTTP_GET, [this]() { _server.send(204); });
 
     // Captive portal probe endpoints (Android, iOS/macOS, Windows)
     _server.on("/generate_204", HTTP_GET, [this]() { sendCaptiveRedirect(); });
@@ -515,6 +561,7 @@ void PortalProvisioner::handleScan() {
 
     if (forceRefresh && status != WIFI_SCAN_RUNNING) {
         _cachedScanJson = "";
+        WiFi.mode(WIFI_AP_STA);
         WiFi.scanDelete();
         WiFi.scanNetworks(true, false);
         _server.send(200, "application/json", "{\"scanning\":true,\"networks\":[]}");
@@ -529,6 +576,9 @@ void PortalProvisioner::handleScan() {
     if (status >= 0) {
         _cachedScanJson = buildScanJsonFromResults(status);
         WiFi.scanDelete();
+        if (_testState != TestState::CONNECTING) {
+            WiFi.mode(WIFI_AP);
+        }
         _server.send(200, "application/json", _cachedScanJson);
         return;
     }
@@ -538,8 +588,8 @@ void PortalProvisioner::handleScan() {
         return;
     }
 
-    WiFi.scanNetworks(true, false);
-    _server.send(200, "application/json", "{\"scanning\":true,\"networks\":[]}");
+    // Không tự kích hoạt quét radio khi mới mở trang (tránh nhảy kênh làm rớt SoftAP)
+    _server.send(200, "application/json", "{\"scanning\":false,\"networks\":[]}");
 }
 
 void PortalProvisioner::handleSaved() {
@@ -626,6 +676,7 @@ void PortalProvisioner::handleTestSave() {
     _shutdownScheduled = false;
 
     Serial.printf("[Portal] Bat dau thu ket noi STA toi SSID: %s\n", _testSsid.c_str());
+    WiFi.mode(WIFI_AP_STA);
     esp_wifi_scan_stop();
     WiFi.scanDelete();
     WiFi.disconnect(false, false, 1000);
@@ -733,6 +784,7 @@ void PortalProvisioner::stepStaTest(unsigned long now) {
             _testState = TestState::FAILED;
             _testMessage = "Ket noi duoc nhung loi ghi NVS.";
             WiFi.disconnect(false);
+            WiFi.mode(WIFI_AP);
         }
         return;
     }
@@ -745,6 +797,7 @@ void PortalProvisioner::stepStaTest(unsigned long now) {
 
     if (fastFail || timedOut) {
         WiFi.disconnect(false);
+        WiFi.mode(WIFI_AP);
         _testPass = "";
         _testState = TestState::FAILED;
 
