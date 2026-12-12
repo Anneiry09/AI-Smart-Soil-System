@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class TelemetryCreate(BaseModel):
@@ -22,6 +22,7 @@ class TelemetryCreate(BaseModel):
     located_at: Optional[datetime] = Field(None, description="Thời điểm chốt tọa độ tại điểm đo")
     sample_count: int = Field(default=1, ge=1, le=100, description="Số mẫu dùng để tính trung vị")
     environment_label: Optional[str] = Field(None, max_length=120, description="Tên môi trường đo")
+    is_field_soil: Optional[bool] = Field(None, description="Đất thực địa chạy AI (True) hay mẫu thử nghiệm (False)")
 
 
 class TelemetryResponse(BaseModel):
@@ -51,6 +52,7 @@ class TelemetryResponse(BaseModel):
     raw_end_id: Optional[int] = None
     environment_label: Optional[str] = None
     data_quality: Optional[str] = None
+    is_field_soil: bool = True
     created_at: datetime
 
 
@@ -65,6 +67,8 @@ class PinPointRequest(BaseModel):
     longitude: float = Field(..., ge=-180.0, le=180.0)
     gps_accuracy_m: Optional[float] = Field(None, ge=0.0)
     point_label: Optional[str] = Field(None, max_length=60)
+    environment_label: Optional[str] = Field(None, max_length=120)
+    is_field_soil: Optional[bool] = Field(None, description="Cập nhật cờ đất thực địa (AI)")
     window_seconds: Optional[int] = Field(default=None, ge=5, le=86400)
 
 
@@ -74,12 +78,14 @@ class IngestionSuccessResponse(BaseModel):
     record_id: int
     device_id: str
     data_quality: Optional[str] = None
+    is_field_soil: Optional[bool] = None
 
 
 class SessionStartRequest(BaseModel):
     device_id: str = Field(..., min_length=1, max_length=50)
     session_name: str = Field(..., min_length=1, max_length=120)
     environment_type: str = Field(default="field_production", max_length=40)
+    is_field_soil: Optional[bool] = Field(None, description="Đất thực địa chạy AI (True) hay mẫu thử nghiệm (False)")
     expected_health_label: Optional[str] = Field(None, max_length=20)
     notes: Optional[str] = None
 
@@ -91,6 +97,7 @@ class SessionResponse(BaseModel):
     device_id: str
     session_name: str
     environment_type: str
+    is_field_soil: bool = True
     expected_health_label: Optional[str]
     is_active: bool
     started_at: datetime
@@ -108,6 +115,8 @@ class RawTelemetryCreate(BaseModel):
     phosphorus: Optional[float] = Field(None, description="Hàm lượng Photpho (mg/kg)")
     potassium: Optional[float] = Field(None, description="Hàm lượng Kali (mg/kg)")
     environment_label: Optional[str] = Field(None, max_length=120, description="Tên môi trường đo")
+    is_field_soil: Optional[bool] = Field(None, description="Đất thực địa chạy AI (True) hay mẫu thử nghiệm (False)")
+    sample_seq: Optional[int] = Field(None, ge=0, description="Số thứ tự mẫu trong epoch để chống gửi trùng")
     timestamp: Optional[datetime] = None
 
 
@@ -126,15 +135,18 @@ class RawTelemetryResponse(BaseModel):
     phosphorus: Optional[float] = None
     potassium: Optional[float] = None
     data_quality: str
+    is_field_soil: bool = True
+    sample_seq: Optional[int] = None
     environment_label: Optional[str] = None
     median_record_id: Optional[int] = None
     created_at: datetime
 
 
 class RawIngestionResponse(BaseModel):
-    status: Literal["recorded", "ignored_paused"]
+    status: Literal["recorded", "ignored_paused", "duplicate"]
     raw_record_id: Optional[int] = None
     data_quality: Optional[str] = None
+    is_field_soil: Optional[bool] = None
     environment_label: Optional[str] = None
     median_record_id: Optional[int] = None
     raw_start_id: Optional[int] = None
@@ -142,8 +154,9 @@ class RawIngestionResponse(BaseModel):
     batch_progress: int = 0
     batch_size: int = 10
     should_measure: bool
-    sample_interval_ms: int = 1000
+    sample_interval_ms: int = 5000
     control_epoch: int = 1
+    auto_boundary_rebuilt: bool = False
 
 
 class DeviceControlCommand(BaseModel):
@@ -152,6 +165,28 @@ class DeviceControlCommand(BaseModel):
     sample_interval_ms: Optional[int] = Field(default=None, ge=300, le=30000)
     environment_type: Optional[str] = Field(default=None, max_length=40)
     environment_label: Optional[str] = Field(default=None, max_length=120)
+    is_field_soil: Optional[bool] = Field(default=None, description="Đất thực địa chạy AI (True) hay mẫu thử nghiệm (False)")
+    latitude: Optional[float] = Field(None, ge=-90.0, le=90.0)
+    longitude: Optional[float] = Field(None, ge=-180.0, le=180.0)
+    location_accuracy_m: Optional[float] = Field(None, ge=0.0)
+    location_source: Optional[str] = Field(None, max_length=30)
+    location_label: Optional[str] = Field(None, max_length=100)
+    zone_id: Optional[int] = None
+
+    @model_validator(mode="after")
+    def _validate_coordinates_pair(self) -> "DeviceControlCommand":
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Phải cung cấp đồng thời cả latitude và longitude.")
+        return self
+
+
+class PendingWifiCommandPayload(BaseModel):
+    id: int
+    action: Literal["add", "switch", "forget"]
+    ssid: str
+    password: Optional[str] = None
+    confirm_disconnect: bool = False
+    expires_at: datetime
 
 
 class DeviceControlState(BaseModel):
@@ -161,13 +196,15 @@ class DeviceControlState(BaseModel):
     target_sample_count: Optional[int] = None
     collected_in_batch: int = 0
     batch_size: int = 10
-    sample_interval_ms: int = 1000
+    sample_interval_ms: int = 5000
     poll_interval_ms: int = 2000
     control_epoch: int = 1
     current_environment_type: str = "field_production"
     current_environment_label: Optional[str] = None
+    is_field_soil: bool = True
     last_seen_at: Optional[datetime] = None
     is_online: bool = False
+    pending_wifi_command: Optional[PendingWifiCommandPayload] = None
 
 
 class RawDeleteResponse(BaseModel):

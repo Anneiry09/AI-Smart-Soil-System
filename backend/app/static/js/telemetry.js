@@ -4,6 +4,168 @@
   const SD = window.SoilDashboard;
   let envChart = null;
   let chemChart = null;
+  let lastSeenMedianId = null;
+  let lastControlMode = 'OFF';
+  let wasMeasuring = false;
+  let continuousLocationTimerId = null;
+  let isContinuousLocationSyncing = false;
+
+  const CONTINUOUS_GPS_SYNC_INTERVAL_MS = 25000;
+
+  function getSelectedZoneId() {
+    const zoneVal = document.getElementById('geo-zone-select')?.value;
+    const zoneId = zoneVal ? parseInt(zoneVal, 10) : null;
+    return Number.isInteger(zoneId) ? zoneId : null;
+  }
+
+  function captureBrowserLocation(timeoutMs = 5000) {
+    const isSecureContext =
+      window.location.protocol === 'https:' ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1';
+
+    if (!isSecureContext || !navigator.geolocation) {
+      return Promise.resolve({
+        ok: false,
+        reason:
+          'Cần HTTPS để trình duyệt tự định vị GPS — vẫn tiến hành đo, có thể ghim tay trên bản đồ sau.',
+      });
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let fallbackTimerId = null;
+
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (fallbackTimerId !== null) {
+          clearTimeout(fallbackTimerId);
+          fallbackTimerId = null;
+        }
+        resolve(result);
+      };
+
+      fallbackTimerId = window.setTimeout(() => {
+        finish({
+          ok: false,
+          reason:
+            'Hết thời gian chờ GPS trình duyệt — vẫn tiến hành đo, có thể ghim tay trên bản đồ sau.',
+        });
+      }, timeoutMs + 1000);
+
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const rawAcc = pos?.coords?.accuracy;
+            const accuracy = Number.isFinite(rawAcc) && rawAcc >= 0 ? rawAcc : null;
+            finish({
+              ok: true,
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+              location_accuracy_m: accuracy,
+              location_source: 'web_gps',
+            });
+          },
+          (err) => {
+            const code = err && typeof err.code === 'number' ? err.code : 0;
+            let reason = 'Không lấy được vị trí GPS trình duyệt — vẫn tiến hành đo, có thể ghim tay sau.';
+            if (code === 1) {
+              reason = 'Trình duyệt từ chối quyền GPS — vẫn tiến hành đo, có thể ghim tay trên bản đồ sau.';
+            } else if (code === 3) {
+              reason = 'Hết thời gian chờ GPS trình duyệt — vẫn tiến hành đo, có thể ghim tay trên bản đồ sau.';
+            }
+            finish({ ok: false, reason });
+          },
+          {
+            enableHighAccuracy: true,
+            timeout: timeoutMs,
+            maximumAge: 15000,
+          }
+        );
+      } catch (_) {
+        finish({
+          ok: false,
+          reason: 'Không lấy được vị trí GPS trình duyệt — vẫn tiến hành đo, có thể ghim tay sau.',
+        });
+      }
+    });
+  }
+
+  function stopContinuousLocationSync() {
+    if (continuousLocationTimerId !== null) {
+      clearInterval(continuousLocationTimerId);
+      continuousLocationTimerId = null;
+    }
+  }
+
+  async function syncContinuousLocationOnce() {
+    if (document.hidden || lastControlMode !== 'CONTINUOUS' || isContinuousLocationSyncing) {
+      return;
+    }
+    isContinuousLocationSyncing = true;
+    try {
+      const loc = await captureBrowserLocation(5000);
+      if (!loc.ok || document.hidden || lastControlMode !== 'CONTINUOUS') {
+        return;
+      }
+      const envLabel = (document.getElementById('esp32-env-label')?.value || '').trim();
+      const payload = {
+        device_id: 'ESP32_SOIL_01',
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+        location_source: loc.location_source,
+        attach_to_latest: false,
+        one_shot: false,
+      };
+      if (loc.location_accuracy_m != null) {
+        payload.location_accuracy_m = loc.location_accuracy_m;
+      }
+      if (envLabel) {
+        payload.location_label = envLabel.slice(0, 100);
+      }
+      const zoneId = getSelectedZoneId();
+      if (zoneId != null) {
+        payload.zone_id = zoneId;
+      }
+      await SD.adminFetch('/api/v1/map/checkin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      console.warn('Cảnh báo đồng bộ GPS liên tục:', err);
+    } finally {
+      isContinuousLocationSyncing = false;
+    }
+  }
+
+  function startContinuousLocationSync() {
+    stopContinuousLocationSync();
+    if (document.hidden || lastControlMode !== 'CONTINUOUS') {
+      return;
+    }
+    continuousLocationTimerId = window.setInterval(
+      syncContinuousLocationOnce,
+      CONTINUOUS_GPS_SYNC_INTERVAL_MS
+    );
+  }
+
+  function notifyIfNewMedian(medianId) {
+    if (medianId == null) return;
+    const numericId = Number(medianId);
+    if (!Number.isFinite(numericId)) return;
+    if (lastSeenMedianId === null) {
+      lastSeenMedianId = numericId;
+      return;
+    }
+    if (numericId > lastSeenMedianId) {
+      lastSeenMedianId = numericId;
+      if (SD.map && typeof SD.map.refreshSoilMap === 'function') {
+        SD.map.refreshSoilMap();
+      }
+    }
+  }
 
   const CHART_FONT = {
     family: 'Be Vietnam Pro, system-ui, sans-serif',
@@ -59,6 +221,7 @@
   }
 
   function renderNoDataState() {
+    lastSeenMedianId = 0;
     const pill = document.getElementById('device-pill');
     const dot = document.getElementById('pill-dot');
     const text = document.getElementById('pill-text');
@@ -181,6 +344,7 @@
       }
 
       updateMetricStatus(data.moisture, data.temperature, data.ph, data.ec);
+      notifyIfNewMedian(data.id);
 
       if (SD.ai && typeof SD.ai.fetchAIDiagnostic === 'function') {
         await SD.ai.fetchAIDiagnostic();
@@ -252,35 +416,36 @@
     });
   }
 
-  function formatQualityBadge(quality) {
-    if (quality === 'VALID') return '<span class="metric-badge badge-optimal">VALID</span>';
-    if (quality === 'HARDWARE_ERROR') return '<span class="metric-badge badge-danger">LỖI RS485</span>';
-    if (quality === 'TEST_ENV') return '<span class="metric-badge badge-warning">TEST_ENV</span>';
-    if (quality === 'AIR_IDLE') return '<span class="metric-badge badge-neutral">KHÔNG KHÍ</span>';
-    return `<span class="metric-badge badge-neutral">${SD.escapeHtml(quality || 'RAW')}</span>`;
+  function formatQualityBadge(quality, isFieldSoil) {
+    let html;
+    if (quality === 'VALID') html = '<span class="metric-badge badge-optimal">VALID</span>';
+    else if (quality === 'HARDWARE_ERROR') html = '<span class="metric-badge badge-danger">LỖI RS485</span>';
+    else if (quality === 'AIR_IDLE') html = '<span class="metric-badge badge-neutral">KHÔNG KHÍ</span>';
+    else if (quality === 'OUTLIER') html = '<span class="metric-badge badge-warning">OUTLIER</span>';
+    else html = `<span class="metric-badge badge-neutral">${SD.escapeHtml(quality || 'RAW')}</span>`;
+
+    if (isFieldSoil === false) {
+      html += ' <span class="metric-badge badge-warning">MẪU THỬ</span>';
+    }
+    return html;
   }
 
   const ENV_DEFAULT_LABELS = {
     field_production: 'Đất trồng thực tế',
-    water_distilled: 'Nước cất',
-    water_mineral: 'Nước khoáng',
-    water_tap: 'Nước máy',
-    water_acid: 'Nước chanh / Axit',
-    water_alkaline: 'Nước kiềm / Baking soda',
-    water_saline: 'Nước muối',
-    air_idle: 'Ngoài không khí',
-    other_test: 'Môi trường thử nghiệm',
+    other_test: 'Mẫu thử nghiệm',
   };
 
   function onEsp32EnvTypeChange() {
     const sel = document.getElementById('esp32-env-type');
     const inp = document.getElementById('esp32-env-label');
     if (!sel || !inp) return;
+    sel.dataset.userEdited = '1';
     const defLabel = ENV_DEFAULT_LABELS[sel.value] || '';
     const current = inp.value.trim();
     const isOldDefault = !current || Object.values(ENV_DEFAULT_LABELS).includes(current);
     if (isOldDefault) {
       inp.value = defLabel;
+      inp.dataset.userEdited = '1';
     }
   }
 
@@ -313,7 +478,7 @@
             <td class="num-col"><span class="log-moisture">${Number(row.moisture).toFixed(1)}%</span> / ${Number(row.temperature).toFixed(1)}°C</td>
             <td class="num-col"><span class="log-ph">${Number(row.ph).toFixed(1)}</span> / ${Math.round(row.ec)}</td>
             <td class="num-col">${Math.round(row.nitrogen || 0)}-${Math.round(row.phosphorus || 0)}-${Math.round(row.potassium || 0)}</td>
-            <td>${formatQualityBadge(row.data_quality)} ${linkHtml}</td>
+            <td>${formatQualityBadge(row.data_quality, row.is_field_soil)} ${linkHtml}</td>
             <td>
               <button type="button" class="btn-row-delete" onclick="deleteRawRecord(${SD.escapeHtml(row.id)})" title="Xóa mẫu thô #${SD.escapeHtml(row.id)}">
                 <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
@@ -343,6 +508,36 @@
     const noteEl = document.getElementById('esp32-ctrl-note');
     if (!ctrl) return;
 
+    const prevMeasuring = wasMeasuring;
+    wasMeasuring = Boolean(ctrl.is_measuring);
+    lastControlMode = ctrl.mode || 'OFF';
+    if (lastControlMode !== 'CONTINUOUS') {
+      stopContinuousLocationSync();
+    }
+
+    if (typeof SD.setDeviceMeasuring === 'function') {
+      SD.setDeviceMeasuring(Boolean(ctrl.is_measuring));
+    }
+
+    if (prevMeasuring && !wasMeasuring) {
+      fetchLatest();
+    }
+
+    const pill = document.getElementById('device-pill');
+    const dot = document.getElementById('pill-dot');
+    const pillText = document.getElementById('pill-text');
+    if (typeof ctrl.is_online === 'boolean') {
+      if (ctrl.is_online) {
+        if (pill) pill.className = 'status-pill pill-online';
+        if (dot) dot.className = 'status-dot dot-green';
+        if (pillText) pillText.textContent = 'Trực tuyến: ESP32';
+      } else if (SD.getActiveTab && SD.getActiveTab() !== 'overview' && SD.getActiveTab() !== 'analytics') {
+        if (pill) pill.className = 'status-pill pill-offline';
+        if (dot) dot.className = 'status-dot dot-red';
+        if (pillText) pillText.textContent = 'Ngoại tuyến (ESP32)';
+      }
+    }
+
     const batchSize = ctrl.batch_size || 10;
     const collected = ctrl.collected_in_batch || 0;
     const pct = Math.min(100, Math.round((collected / batchSize) * 100));
@@ -353,13 +548,16 @@
     if (batchFill) {
       batchFill.style.width = `${pct}%`;
     }
+    const sampleSec = Math.max(1, Math.round((ctrl.sample_interval_ms || 5000) / 1000));
+    const batchDurationSec = Math.max(sampleSec, (batchSize - 1) * sampleSec);
+
     if (badge) {
       if (ctrl.mode === 'SINGLE_BATCH') {
         badge.className = 'metric-badge badge-warning';
         badge.textContent = `Đang đo 1 lô (${collected}/${ctrl.target_sample_count || batchSize} mẫu)`;
       } else if (ctrl.mode === 'CONTINUOUS') {
         badge.className = 'metric-badge badge-optimal';
-        badge.textContent = 'Đang đo liên tục (1s/mẫu)';
+        badge.textContent = `Đang đo liên tục (${sampleSec}s/mẫu)`;
       } else if (ctrl.is_online) {
         badge.className = 'metric-badge badge-neutral';
         badge.textContent = 'ESP32 Online • Đang tạm dừng';
@@ -370,8 +568,8 @@
     }
     const envSel = document.getElementById('esp32-env-type');
     const envInp = document.getElementById('esp32-env-label');
-    if (envSel && document.activeElement !== envSel && ctrl.current_environment_type) {
-      envSel.value = ctrl.current_environment_type;
+    if (envSel && document.activeElement !== envSel && !envSel.dataset.userEdited) {
+      envSel.value = ctrl.is_field_soil === false ? 'other_test' : 'field_production';
     }
     if (envInp && document.activeElement !== envInp && ctrl.current_environment_label && !envInp.dataset.userEdited) {
       envInp.value = ctrl.current_environment_label;
@@ -381,11 +579,11 @@
       if (ctrl.is_measuring) {
         noteEl.textContent =
           ctrl.mode === 'SINGLE_BATCH'
-            ? 'ESP32 đang gửi từng mẫu thô mỗi 1 giây. Đủ 10 mẫu sẽ tự tính trung vị và tự ngắt để tránh rác.'
-            : 'ESP32 đang đo liên tục (1s/mẫu), cứ đủ 10 mẫu thô tự chốt 1 bản ghi trung vị. Bấm Tắt ESP32 khi muốn đổi môi trường.';
+            ? `ESP32 đang gửi từng mẫu thô mỗi ${sampleSec} giây (${sampleSec}s/mẫu, ${batchSize} mẫu ≈ ${batchDurationSec} giây). Đủ lô sẽ tự tính trung vị, gắn GPS (nếu có) và tự ngắt.`
+            : `ESP32 đang đo liên tục (${sampleSec}s/mẫu), cứ đủ ${batchSize} mẫu thô tự chốt 1 bản ghi trung vị và đồng bộ GPS định kỳ. Bấm Tắt ESP32 khi muốn đổi môi trường.`;
       } else {
         noteEl.textContent = ctrl.is_online
-          ? 'ESP32 đang kết nối và chờ lệnh (poll mỗi 2 giây). Bấm "Đo 1 lô" hoặc "Bật đo liên tục" để bắt đầu.'
+          ? 'ESP32 đang kết nối và chờ lệnh (poll mỗi 2 giây). Bấm "Đo 1 lô" (5s/mẫu, ~45 giây) hoặc "Bật đo liên tục" — tự lấy GPS khi bấm đo.'
           : 'ESP32 đang tạm dừng và chưa gửi nhịp poll gần đây. Kiểm tra nguồn / Wi-Fi mạch ESP32.';
       }
     }
@@ -406,25 +604,86 @@
     const noteEl = document.getElementById('esp32-ctrl-note');
     const envSel = document.getElementById('esp32-env-type');
     const envInp = document.getElementById('esp32-env-label');
-    if (noteEl) noteEl.textContent = 'Đang gửi lệnh điều khiển tới máy chủ...';
+    const isStartAction = action === 'start_batch' || action === 'start_continuous';
+
+    if (action === 'stop') {
+      lastControlMode = 'OFF';
+      stopContinuousLocationSync();
+    }
+
+    if (noteEl) {
+      noteEl.textContent = isStartAction
+        ? 'Đang lấy vị trí GPS trình duyệt và gửi lệnh bật ESP32...'
+        : 'Đang gửi lệnh điều khiển tới máy chủ...';
+    }
+
     try {
       const body = { action };
       if (targetSampleCount != null) body.target_sample_count = targetSampleCount;
-      if (envSel && envSel.value) body.environment_type = envSel.value;
+      if (envSel && envSel.value) {
+        body.environment_type = envSel.value;
+        body.is_field_soil = envSel.value === 'field_production';
+      }
       if (envInp) {
         body.environment_label = envInp.value.trim();
-        delete envInp.dataset.userEdited;
       }
-      const res = await fetch('/api/v1/farms/devices/ESP32_SOIL_01/control', {
+
+      let loc = null;
+      if (isStartAction) {
+        loc = await captureBrowserLocation(5000);
+        const zoneId = getSelectedZoneId();
+        if (zoneId != null) {
+          body.zone_id = zoneId;
+        }
+        if (loc.ok) {
+          body.latitude = loc.latitude;
+          body.longitude = loc.longitude;
+          if (loc.location_accuracy_m != null) {
+            body.location_accuracy_m = loc.location_accuracy_m;
+          }
+          body.location_source = loc.location_source;
+          body.location_label = body.environment_label
+            ? body.environment_label.slice(0, 100)
+            : null;
+        }
+      }
+
+      const res = await SD.adminFetch('/api/v1/farms/devices/ESP32_SOIL_01/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const ctrl = await res.json();
+      if (envSel) delete envSel.dataset.userEdited;
+      if (envInp) delete envInp.dataset.userEdited;
       renderDeviceControlState(ctrl);
-      if (action === 'set_environment' && noteEl) {
-        noteEl.textContent = `Đã gắn nhãn môi trường đo: "${ctrl.current_environment_label || ''}".`;
+
+      if (action === 'start_continuous' && loc && loc.ok && ctrl.mode === 'CONTINUOUS') {
+        startContinuousLocationSync();
+      } else if (ctrl.mode !== 'CONTINUOUS') {
+        stopContinuousLocationSync();
+      }
+
+      if (noteEl) {
+        if (action === 'set_environment') {
+          noteEl.textContent = `Đã gắn nhãn môi trường đo: "${ctrl.current_environment_label || ''}".`;
+        } else if (isStartAction) {
+          if (loc && loc.ok) {
+            const accText =
+              loc.location_accuracy_m != null ? ` (±${Math.round(loc.location_accuracy_m)}m)` : '';
+            noteEl.textContent =
+              action === 'start_batch'
+                ? `Đã tự gắn GPS trình duyệt${accText} và bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây) — sẽ tự cập nhật lên bản đồ.`
+                : `Đã tự gắn GPS trình duyệt${accText} và bật đo liên tục (5s/mẫu, đồng bộ GPS mỗi 25s).`;
+          } else {
+            const reason = (loc && loc.reason) || 'Không lấy được GPS trình duyệt.';
+            noteEl.textContent =
+              action === 'start_batch'
+                ? `${reason} Đã bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây).`
+                : `${reason} Đã bật đo liên tục (5s/mẫu).`;
+          }
+        }
       }
       await Promise.all([fetchRawHistoryAndRender(), fetchHistoryAndRender()]);
     } catch (err) {
@@ -437,7 +696,7 @@
       return;
     }
     try {
-      const res = await fetch(`/api/v1/telemetry/raw/${encodeURIComponent(rawId)}`, {
+      const res = await SD.adminFetch(`/api/v1/telemetry/raw/${encodeURIComponent(rawId)}`, {
         method: 'DELETE',
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -454,7 +713,7 @@
         : 'Xóa tất cả mẫu thô đang gom dở (chưa chốt trung vị)?';
     if (!window.confirm(msg)) return;
     try {
-      const res = await fetch(
+      const res = await SD.adminFetch(
         `/api/v1/telemetry/raw?device_id=ESP32_SOIL_01&scope=${encodeURIComponent(scope)}`,
         { method: 'DELETE' }
       );
@@ -498,7 +757,7 @@
               onmouseleave="highlightRawRange(null, null)"
               onclick="highlightRawRange(${row.raw_start_id ?? 'null'}, ${row.raw_end_id ?? 'null'})">
             <td class="log-id mono-code">#${SD.escapeHtml(row.id)}</td>
-            <td>${envHtml}<div>${rangePill} ${formatQualityBadge(row.data_quality)}</div></td>
+            <td>${envHtml}<div>${rangePill} ${formatQualityBadge(row.data_quality, row.is_field_soil)}</div></td>
             <td><div>${SD.escapeHtml(SD.formatTime(rowDate))}</div>${locHtml}</td>
             <td class="num-col"><span class="log-moisture">${Number(row.moisture).toFixed(1)}%</span> / ${Number(row.temperature).toFixed(1)}°C</td>
             <td class="num-col"><span class="log-ph">${Number(row.ph).toFixed(1)}</span> / ${Math.round(row.ec)}</td>
@@ -520,6 +779,7 @@
       }
 
       renderHistoryTable(list);
+      notifyIfNewMedian(list[0]?.id);
 
       if (typeof Chart === 'undefined') return;
 
@@ -642,6 +902,14 @@
     }
   });
 
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopContinuousLocationSync();
+    } else if (lastControlMode === 'CONTINUOUS') {
+      startContinuousLocationSync();
+    }
+  });
+
   document.addEventListener('DOMContentLoaded', () => {
     const envInp = document.getElementById('esp32-env-label');
     if (envInp) {
@@ -657,6 +925,9 @@
     fetchRawHistoryAndRender,
     fetchDeviceControl,
     sendEsp32Control,
+    captureBrowserLocation,
+    startContinuousLocationSync,
+    stopContinuousLocationSync,
     deleteRawRecord,
     deleteRawBulk,
     onEsp32EnvTypeChange,

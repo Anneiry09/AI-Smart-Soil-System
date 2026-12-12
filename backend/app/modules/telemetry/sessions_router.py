@@ -5,7 +5,9 @@ from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import require_admin_auth
 from app.modules.farms.models import Device
+from app.modules.telemetry.quality import resolve_is_field_soil
 from app.modules.telemetry.schemas import SessionResponse, SessionStartRequest
 from app.modules.telemetry.session_models import MeasurementSession
 
@@ -17,6 +19,7 @@ router = APIRouter(prefix="/sessions", tags=["Measurement Sessions"])
     response_model=SessionResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Bắt đầu phiên đo thử nghiệm / gán nhãn dữ liệu mới",
+    dependencies=[Depends(require_admin_auth)],
 )
 def start_measurement_session(payload: SessionStartRequest, db: Session = Depends(get_db)):
     now = datetime.now(timezone.utc)
@@ -43,6 +46,7 @@ def start_measurement_session(payload: SessionStartRequest, db: Session = Depend
         device_id=payload.device_id,
         session_name=payload.session_name,
         environment_type=payload.environment_type,
+        is_field_soil=resolve_is_field_soil(payload.is_field_soil, payload.environment_type),
         expected_health_label=payload.expected_health_label,
         is_active=True,
         started_at=now,
@@ -58,6 +62,7 @@ def start_measurement_session(payload: SessionStartRequest, db: Session = Depend
     "/{session_id}/stop",
     response_model=SessionResponse,
     summary="Kết thúc một phiên đo đang mở",
+    dependencies=[Depends(require_admin_auth)],
 )
 def stop_measurement_session(session_id: int, db: Session = Depends(get_db)):
     session_obj = db.query(MeasurementSession).filter(MeasurementSession.id == session_id).first()

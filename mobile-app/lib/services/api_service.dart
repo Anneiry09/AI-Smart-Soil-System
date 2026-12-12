@@ -4,32 +4,69 @@ import '../models/ai_recommendation.dart';
 import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
+import '../models/wifi_management.dart';
 import '../models/zone_map_summary.dart';
 
 class ApiService {
-  static const String primaryRoot = 'http://smartsoil.duckdns.org/api/v1';
-  static const String fallbackRoot = 'http://221.121.4.208/api/v1';
+  static const String primaryRoot = String.fromEnvironment(
+    'API_ROOT',
+    defaultValue: 'http://smartsoil.duckdns.org/api/v1',
+  );
+  static const String fallbackRoot = String.fromEnvironment(
+    'FALLBACK_API_ROOT',
+    defaultValue: '',
+  );
+  static const String adminApiKey = String.fromEnvironment(
+    'ADMIN_API_KEY',
+    defaultValue: '',
+  );
+
+  static Map<String, String> _adminHeaders({bool jsonContent = false}) {
+    final headers = <String, String>{};
+    if (jsonContent) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (adminApiKey.isNotEmpty) {
+      headers['X-Admin-Key'] = adminApiKey;
+    }
+    return headers;
+  }
 
   static Future<http.Response> _requestWithFallback(
     Future<http.Response> Function(String root) fn,
   ) async {
     try {
       final res = await fn(primaryRoot).timeout(const Duration(seconds: 4));
-      if (res.statusCode < 500) return res;
+      if (res.statusCode < 500 || fallbackRoot.isEmpty) return res;
     } catch (_) {
-      // Thử lại qua IP trực tiếp nếu DNS DuckDNS bị trễ
+      if (fallbackRoot.isEmpty) rethrow;
+      // Thử lại qua địa chỉ dự phòng khi FALLBACK_API_ROOT được cấu hình
     }
     return await fn(fallbackRoot).timeout(const Duration(seconds: 5));
   }
 
   static dynamic _decodeBody(http.Response res) => json.decode(utf8.decode(res.bodyBytes));
 
-  static Future<SoilData> fetchLatestTelemetry({String deviceId = 'ESP32_SOIL_01'}) async {
+  static SoilData? parseLatestTelemetryJson(Map<String, dynamic> json) {
+    if (json['status'] == 'NO_DATA') {
+      return null;
+    }
+    if (json['data'] is Map) {
+      final inner = Map<String, dynamic>.from(json['data'] as Map);
+      return inner['id'] == null ? null : SoilData.fromJson(inner);
+    }
+    if (json['id'] == null) {
+      return null;
+    }
+    return SoilData.fromJson(json);
+  }
+
+  static Future<SoilData?> fetchLatestTelemetry({String deviceId = 'ESP32_SOIL_01'}) async {
     final res = await _requestWithFallback(
       (root) => http.get(Uri.parse('$root/telemetry/latest?device_id=$deviceId')),
     );
     if (res.statusCode == 200) {
-      return SoilData.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+      return parseLatestTelemetryJson(Map<String, dynamic>.from(_decodeBody(res)));
     }
     throw Exception('Server phản hồi lỗi (Mã ${res.statusCode})');
   }
@@ -76,16 +113,19 @@ class ApiService {
   static Future<MeasurementSession> startSession({
     required String deviceId,
     required String sessionName,
-    required String environmentType,
+    bool isFieldSoil = true,
+    String? environmentType,
   }) async {
+    final envType = environmentType ?? (isFieldSoil ? 'field_production' : 'other_test');
     final res = await _requestWithFallback(
       (root) => http.post(
         Uri.parse('$root/sessions/start'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _adminHeaders(jsonContent: true),
         body: json.encode({
           'device_id': deviceId,
           'session_name': sessionName,
-          'environment_type': environmentType,
+          'environment_type': envType,
+          'is_field_soil': isFieldSoil,
         }),
       ),
     );
@@ -97,7 +137,10 @@ class ApiService {
 
   static Future<MeasurementSession> stopSession(int sessionId) async {
     final res = await _requestWithFallback(
-      (root) => http.post(Uri.parse('$root/sessions/$sessionId/stop')),
+      (root) => http.post(
+        Uri.parse('$root/sessions/$sessionId/stop'),
+        headers: _adminHeaders(),
+      ),
     );
     if (res.statusCode == 200) {
       return MeasurementSession.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
@@ -116,36 +159,24 @@ class ApiService {
   }
 
   static Future<List<FarmZoneItem>> fetchAllZones() async {
-    final farmRes = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/farms/')),
+    final zRes = await _requestWithFallback(
+      (root) => http.get(Uri.parse('$root/farms/zones')),
     );
-    if (farmRes.statusCode != 200) {
-      throw Exception(_extractError(farmRes, 'Không tải được danh sách vườn'));
+    if (zRes.statusCode != 200) {
+      throw Exception(_extractError(zRes, 'Không tải được danh sách vùng'));
     }
-    final farms = _decodeBody(farmRes) as List<dynamic>;
-    final result = <FarmZoneItem>[];
-    for (final f in farms) {
-      final farmMap = Map<String, dynamic>.from(f);
-      final farmId = (farmMap['id'] as num).toInt();
-      final farmName = (farmMap['name'] ?? 'Vườn #$farmId').toString();
-      final zRes = await _requestWithFallback(
-        (root) => http.get(Uri.parse('$root/farms/$farmId/zones')),
+    final zones = _decodeBody(zRes) as List<dynamic>;
+    return zones.map((z) {
+      final zMap = Map<String, dynamic>.from(z);
+      final farmId = (zMap['farm_id'] as num).toInt();
+      return FarmZoneItem(
+        id: (zMap['id'] as num).toInt(),
+        farmId: farmId,
+        farmName: (zMap['farm_name'] ?? 'Vườn #$farmId').toString(),
+        name: (zMap['name'] ?? 'Lô #${zMap['id']}').toString(),
+        areaM2: (zMap['area_m2'] as num?)?.toDouble(),
       );
-      if (zRes.statusCode == 200) {
-        final zones = _decodeBody(zRes) as List<dynamic>;
-        for (final z in zones) {
-          final zMap = Map<String, dynamic>.from(z);
-          result.add(FarmZoneItem(
-            id: (zMap['id'] as num).toInt(),
-            farmId: farmId,
-            farmName: farmName,
-            name: (zMap['name'] ?? 'Lô #${zMap['id']}').toString(),
-            areaM2: (zMap['area_m2'] as num?)?.toDouble(),
-          ));
-        }
-      }
-    }
-    return result;
+    }).toList();
   }
 
   static Future<FarmZoneItem> createQuickZone(String zoneName) async {
@@ -163,7 +194,7 @@ class ApiService {
       final createFarm = await _requestWithFallback(
         (root) => http.post(
           Uri.parse('$root/farms/'),
-          headers: {'Content-Type': 'application/json'},
+          headers: _adminHeaders(jsonContent: true),
           body: json.encode({'name': 'Trang trại chính', 'location': 'Việt Nam'}),
         ),
       );
@@ -178,7 +209,7 @@ class ApiService {
     final zRes = await _requestWithFallback(
       (root) => http.post(
         Uri.parse('$root/farms/$farmId/zones'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _adminHeaders(jsonContent: true),
         body: json.encode({'name': zoneName.trim()}),
       ),
     );
@@ -219,20 +250,29 @@ class ApiService {
     required double longitude,
     double? gpsAccuracyM,
     String? pointLabel,
+    String? environmentLabel,
+    bool? isFieldSoil,
   }) async {
+    final body = <String, dynamic>{
+      'device_id': deviceId,
+      'telemetry_record_id': telemetryRecordId,
+      'zone_id': zoneId,
+      'latitude': latitude,
+      'longitude': longitude,
+      'gps_accuracy_m': gpsAccuracyM,
+      'point_label': pointLabel,
+    };
+    if (environmentLabel != null && environmentLabel.trim().isNotEmpty) {
+      body['environment_label'] = environmentLabel.trim();
+    }
+    if (isFieldSoil != null) {
+      body['is_field_soil'] = isFieldSoil;
+    }
     final res = await _requestWithFallback(
       (root) => http.post(
         Uri.parse('$root/telemetry/pin-point'),
-        headers: {'Content-Type': 'application/json'},
-        body: json.encode({
-          'device_id': deviceId,
-          'telemetry_record_id': telemetryRecordId,
-          'zone_id': zoneId,
-          'latitude': latitude,
-          'longitude': longitude,
-          'gps_accuracy_m': gpsAccuracyM,
-          'point_label': pointLabel,
-        }),
+        headers: _adminHeaders(jsonContent: true),
+        body: json.encode(body),
       ),
     );
     if (res.statusCode == 201 || res.statusCode == 200) {
@@ -243,7 +283,10 @@ class ApiService {
 
   static Future<int> removeSingleMapPoint(int recordId) async {
     final res = await _requestWithFallback(
-      (root) => http.delete(Uri.parse('$root/map/points/$recordId')),
+      (root) => http.delete(
+        Uri.parse('$root/map/points/$recordId'),
+        headers: _adminHeaders(),
+      ),
     );
     if (res.statusCode == 200) {
       final map = Map<String, dynamic>.from(_decodeBody(res));
@@ -262,7 +305,7 @@ class ApiService {
     final res = await _requestWithFallback(
       (root) => http.patch(
         Uri.parse('$root/farms/devices/$deviceId/location'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _adminHeaders(jsonContent: true),
         body: json.encode({
           'deployment_mode': deploymentMode,
           'latitude': latitude,
@@ -284,7 +327,7 @@ class ApiService {
     final res = await _requestWithFallback(
       (root) => http.post(
         Uri.parse('$root/farms/zones/$zoneId/boundary/rebuild'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _adminHeaders(jsonContent: true),
         body: json.encode({'mode': mode}),
       ),
     );
@@ -292,6 +335,23 @@ class ApiService {
       return Map<String, dynamic>.from(_decodeBody(res));
     }
     throw Exception(_extractError(res, 'Không thể dựng bản đồ diện tích'));
+  }
+
+  static Future<Map<String, dynamic>> setZoneBoundaryLock({
+    required int zoneId,
+    required bool locked,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.patch(
+        Uri.parse('$root/farms/zones/$zoneId/boundary/lock'),
+        headers: _adminHeaders(jsonContent: true),
+        body: json.encode({'boundary_locked': locked}),
+      ),
+    );
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(_decodeBody(res));
+    }
+    throw Exception(_extractError(res, 'Không thể cập nhật trạng thái khóa ranh giới'));
   }
 
   static Future<ZoneMapSummary> fetchZoneMapSummary(int zoneId) async {
@@ -322,6 +382,13 @@ class ApiService {
     int? targetSampleCount,
     String? environmentType,
     String? environmentLabel,
+    bool? isFieldSoil,
+    double? latitude,
+    double? longitude,
+    double? locationAccuracyM,
+    String? locationSource,
+    String? locationLabel,
+    int? zoneId,
   }) async {
     final payload = <String, dynamic>{'action': action};
     if (targetSampleCount != null) {
@@ -333,10 +400,30 @@ class ApiService {
     if (environmentLabel != null) {
       payload['environment_label'] = environmentLabel;
     }
+    if (isFieldSoil != null) {
+      payload['is_field_soil'] = isFieldSoil;
+    }
+    if (latitude != null && longitude != null) {
+      payload['latitude'] = latitude;
+      payload['longitude'] = longitude;
+    }
+    if (locationAccuracyM != null && locationAccuracyM.isFinite && locationAccuracyM >= 0) {
+      payload['location_accuracy_m'] = locationAccuracyM;
+    }
+    if (locationSource != null && locationSource.isNotEmpty) {
+      payload['location_source'] = locationSource;
+    }
+    if (locationLabel != null && locationLabel.trim().isNotEmpty) {
+      final trimmed = locationLabel.trim();
+      payload['location_label'] = trimmed.length > 100 ? trimmed.substring(0, 100) : trimmed;
+    }
+    if (zoneId != null) {
+      payload['zone_id'] = zoneId;
+    }
     final res = await _requestWithFallback(
       (root) => http.post(
         Uri.parse('$root/farms/devices/$deviceId/control'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _adminHeaders(jsonContent: true),
         body: json.encode(payload),
       ),
     );
@@ -344,6 +431,47 @@ class ApiService {
       return DeviceControlState.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
     }
     throw Exception(_extractError(res, 'Không thể gửi lệnh điều khiển ESP32'));
+  }
+
+  static Future<void> checkinDeviceLocation({
+    required String deviceId,
+    required double latitude,
+    required double longitude,
+    double? locationAccuracyM,
+    String? locationLabel,
+    String locationSource = 'mobile_gps',
+    int? zoneId,
+    bool attachToLatest = false,
+    bool oneShot = false,
+  }) async {
+    final payload = <String, dynamic>{
+      'device_id': deviceId,
+      'latitude': latitude,
+      'longitude': longitude,
+      'location_source': locationSource,
+      'attach_to_latest': attachToLatest,
+      'one_shot': oneShot,
+    };
+    if (locationAccuracyM != null && locationAccuracyM.isFinite && locationAccuracyM >= 0) {
+      payload['location_accuracy_m'] = locationAccuracyM;
+    }
+    if (locationLabel != null && locationLabel.trim().isNotEmpty) {
+      final trimmed = locationLabel.trim();
+      payload['location_label'] = trimmed.length > 100 ? trimmed.substring(0, 100) : trimmed;
+    }
+    if (zoneId != null) {
+      payload['zone_id'] = zoneId;
+    }
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/map/checkin'),
+        headers: _adminHeaders(jsonContent: true),
+        body: json.encode(payload),
+      ),
+    );
+    if (res.statusCode != 200 && res.statusCode != 201) {
+      throw Exception(_extractError(res, 'Không thể đồng bộ vị trí GPS'));
+    }
   }
 
   static Future<List<RawSoilData>> fetchRawTelemetryHistory({
@@ -362,7 +490,10 @@ class ApiService {
 
   static Future<int> deleteRawRecord(int rawId) async {
     final res = await _requestWithFallback(
-      (root) => http.delete(Uri.parse('$root/telemetry/raw/$rawId')),
+      (root) => http.delete(
+        Uri.parse('$root/telemetry/raw/$rawId'),
+        headers: _adminHeaders(),
+      ),
     );
     if (res.statusCode == 200) {
       final map = Map<String, dynamic>.from(_decodeBody(res));
@@ -376,12 +507,55 @@ class ApiService {
     String scope = 'unconsumed',
   }) async {
     final res = await _requestWithFallback(
-      (root) => http.delete(Uri.parse('$root/telemetry/raw?device_id=$deviceId&scope=$scope')),
+      (root) => http.delete(
+        Uri.parse('$root/telemetry/raw?device_id=$deviceId&scope=$scope'),
+        headers: _adminHeaders(),
+      ),
     );
     if (res.statusCode == 200) {
       final map = Map<String, dynamic>.from(_decodeBody(res));
       return (map['deleted_count'] as num?)?.toInt() ?? 0;
     }
     throw Exception(_extractError(res, 'Không thể xóa dữ liệu thô'));
+  }
+
+  static Future<WifiOverview> fetchDeviceWifiOverview({
+    String deviceId = 'ESP32_SOIL_01',
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.get(Uri.parse('$root/farms/devices/$deviceId/wifi')),
+    );
+    if (res.statusCode == 200) {
+      return WifiOverview.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+    }
+    throw Exception(_extractError(res, 'Không thể tải trạng thái Wi-Fi ESP32'));
+  }
+
+  static Future<WifiCommandItem> sendDeviceWifiCommand({
+    required String deviceId,
+    required String action,
+    required String ssid,
+    String? password,
+    bool confirmDisconnect = false,
+  }) async {
+    final payload = <String, dynamic>{
+      'action': action,
+      'ssid': ssid.trim(),
+      'confirm_disconnect': confirmDisconnect,
+    };
+    if (action != 'forget') {
+      payload['password'] = password ?? '';
+    }
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/farms/devices/$deviceId/wifi/commands'),
+        headers: _adminHeaders(jsonContent: true),
+        body: json.encode(payload),
+      ),
+    );
+    if (res.statusCode == 201 || res.statusCode == 200) {
+      return WifiCommandItem.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+    }
+    throw Exception(_extractError(res, 'Không thể gửi lệnh Wi-Fi cho ESP32'));
   }
 }

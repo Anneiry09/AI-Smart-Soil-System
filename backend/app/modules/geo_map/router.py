@@ -1,11 +1,12 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.modules.farms.models import Device
+from app.core.security import require_admin_auth
+from app.modules.farms.models import Device, Zone
 from app.modules.geo_map.geometry import (
     build_idw_grid,
     compute_convex_hull,
@@ -24,12 +25,18 @@ SUPPORTED_METRICS = {"moisture", "temperature", "ec", "ph", "nitrogen", "phospho
     "/checkin",
     response_model=MapCheckinResponse,
     summary="Chốt tọa độ GPS (Kinh độ, Vĩ độ) tại điểm đo cho thiết bị",
+    dependencies=[Depends(require_admin_auth)],
 )
 def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(get_db)):
     now = datetime.now(timezone.utc)
     loc_at = payload.located_at or now
     if loc_at.tzinfo is None:
         loc_at = loc_at.replace(tzinfo=timezone.utc)
+
+    if payload.zone_id is not None:
+        zone = db.query(Zone).filter(Zone.id == payload.zone_id).first()
+        if not zone:
+            raise HTTPException(status_code=404, detail="Không tìm thấy khu vực (zone)")
 
     device = db.query(Device).filter(Device.device_id == payload.device_id).first()
     if not device:
@@ -52,13 +59,15 @@ def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(ge
             latest.location_label = payload.location_label
             latest.location_source = payload.location_source
             latest.located_at = loc_at
+            if payload.zone_id is not None:
+                latest.zone_id = payload.zone_id
             attached_id = latest.id
 
     # Nếu one_shot và đã gắn xong vào bản ghi mới nhất thì không để treo current_location nữa
     if payload.one_shot and attached_id is not None:
         device.current_location = None
     else:
-        device.current_location = {
+        loc_payload: Dict[str, Any] = {
             "latitude": round(payload.latitude, 7),
             "longitude": round(payload.longitude, 7),
             "location_accuracy_m": payload.location_accuracy_m,
@@ -67,6 +76,9 @@ def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(ge
             "located_at": loc_at.isoformat(),
             "one_shot": payload.one_shot,
         }
+        if payload.zone_id is not None:
+            loc_payload["zone_id"] = payload.zone_id
+        device.current_location = loc_payload
 
     db.commit()
     return MapCheckinResponse(
@@ -81,7 +93,11 @@ def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(ge
     )
 
 
-@router.delete("/checkin/{device_id}", summary="Xóa trạng thái vị trí đang chốt của thiết bị")
+@router.delete(
+    "/checkin/{device_id}",
+    summary="Xóa trạng thái vị trí đang chốt của thiết bị",
+    dependencies=[Depends(require_admin_auth)],
+)
 def clear_device_location(device_id: str, db: Session = Depends(get_db)):
     device = db.query(Device).filter(Device.device_id == device_id).first()
     if device:
@@ -93,6 +109,7 @@ def clear_device_location(device_id: str, db: Session = Depends(get_db)):
 @router.delete(
     "/points/{record_id}",
     summary="Gỡ bỏ vị trí của 1 điểm cụ thể khỏi bản đồ (giữ nguyên số đo cảm biến)",
+    dependencies=[Depends(require_admin_auth)],
 )
 def remove_single_map_point(record_id: int, db: Session = Depends(get_db)):
     rec = db.query(TelemetryRecord).filter(TelemetryRecord.id == record_id).first()
@@ -140,6 +157,7 @@ def remove_single_map_point(record_id: int, db: Session = Depends(get_db)):
 @router.delete(
     "/points",
     summary="Gỡ bỏ hàng loạt điểm tọa độ khỏi bản đồ (mặc định có thể lọc theo source=manual_pin)",
+    dependencies=[Depends(require_admin_auth)],
 )
 def remove_map_points(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
@@ -194,7 +212,11 @@ def get_soil_map_geojson(
 
     query = (
         db.query(TelemetryRecord)
-        .filter(TelemetryRecord.latitude.is_not(None), TelemetryRecord.longitude.is_not(None))
+        .filter(
+            TelemetryRecord.latitude.is_not(None),
+            TelemetryRecord.longitude.is_not(None),
+            TelemetryRecord.data_quality.notin_(["HARDWARE_ERROR", "AIR_IDLE"]),
+        )
         .order_by(desc(TelemetryRecord.created_at))
     )
     if device_id:
@@ -280,6 +302,14 @@ def get_soil_map_geojson(
         else:
             geometry_mode = "line"
             distance_m = round(haversine_distance_m(hull[0], hull[-1]), 2)
+            features.insert(0, {
+                "type": "Feature",
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[hull[0][0], hull[0][1]], [hull[-1][0], hull[-1][1]]],
+                },
+                "properties": {"feature_role": "boundary_line", "distance_m": distance_m},
+            })
 
     return {
         "geometry_mode": geometry_mode,

@@ -16,6 +16,8 @@ class SoilMapScreen extends StatefulWidget {
   final bool autoLoadOnInit;
   final bool enableTileLayer;
   final int refreshToken;
+  final int? selectedZoneId;
+  final ValueChanged<int?>? onZoneChanged;
 
   const SoilMapScreen({
     super.key,
@@ -24,6 +26,8 @@ class SoilMapScreen extends StatefulWidget {
     this.autoLoadOnInit = true,
     this.enableTileLayer = true,
     this.refreshToken = 0,
+    this.selectedZoneId,
+    this.onZoneChanged,
   });
 
   @override
@@ -41,6 +45,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
   final MapController _mapController = MapController();
   final TextEditingController _labelController = TextEditingController();
+  final TextEditingController _envLabelController = TextEditingController();
 
   bool _isSatellite = true;
   String _deployMode = 'PORTABLE'; // PORTABLE | FIXED
@@ -54,6 +59,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   int? _selectedMedianId;
   DeviceControlState? _esp32Control;
   Timer? _batchPollTimer;
+  bool _isBatchPolling = false;
   bool _isLoadingMap = false;
   bool _isSubmitting = false;
 
@@ -71,6 +77,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   @override
   void initState() {
     super.initState();
+    _selectedZoneId = widget.selectedZoneId;
     if (widget.autoLoadOnInit) {
       _loadZonesAndMap();
     }
@@ -79,8 +86,16 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   @override
   void didUpdateWidget(covariant SoilMapScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final zoneChangedFromParent =
+        widget.selectedZoneId != oldWidget.selectedZoneId &&
+        widget.selectedZoneId != _selectedZoneId;
+    if (zoneChangedFromParent) {
+      _selectedZoneId = widget.selectedZoneId;
+    }
     if (widget.refreshToken != oldWidget.refreshToken) {
       _loadZonesAndMap();
+    } else if (zoneChangedFromParent && _zones.isNotEmpty) {
+      _refreshZoneSummary();
     }
   }
 
@@ -90,6 +105,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     _batchPollTimer = null;
     _stopGpsStream(updateUi: false);
     _labelController.dispose();
+    _envLabelController.dispose();
     super.dispose();
   }
 
@@ -175,37 +191,145 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     }
   }
 
+  Future<({double lat, double lon, double? accuracy})?> _tryAcquireQuickGps() async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return null;
+
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return null;
+      }
+
+      try {
+        final pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 5),
+          ),
+        );
+        return (
+          lat: pos.latitude,
+          lon: pos.longitude,
+          accuracy: pos.accuracy.isFinite && pos.accuracy >= 0 ? pos.accuracy : null,
+        );
+      } catch (_) {
+        final last = await Geolocator.getLastKnownPosition();
+        if (last != null && DateTime.now().difference(last.timestamp).inSeconds.abs() <= 60) {
+          return (
+            lat: last.latitude,
+            lon: last.longitude,
+            accuracy: last.accuracy.isFinite && last.accuracy >= 0 ? last.accuracy : null,
+          );
+        }
+        return null;
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _triggerQuickBatchMeasure() async {
     if (_isSubmitting) return;
     setState(() => _isSubmitting = true);
     try {
+      double? lat;
+      double? lon;
+      double? acc;
+      String? source;
+
+      if (_isPinManuallyRefined) {
+        lat = _pinCenter.latitude;
+        lon = _pinCenter.longitude;
+        source = 'manual_pin';
+      } else if (_lockedAccuracyM != null) {
+        lat = _pinCenter.latitude;
+        lon = _pinCenter.longitude;
+        acc = _lockedAccuracyM;
+        source = 'mobile_gps';
+      } else {
+        final quickGps = await _tryAcquireQuickGps();
+        if (quickGps != null) {
+          lat = quickGps.lat;
+          lon = quickGps.lon;
+          acc = quickGps.accuracy;
+          source = 'mobile_gps';
+          if (mounted) {
+            setState(() {
+              _pinCenter = LatLng(quickGps.lat, quickGps.lon);
+              _latestAccuracyM = quickGps.accuracy;
+              _gpsStatusText = quickGps.accuracy != null
+                  ? 'Đã tự lấy GPS ±${quickGps.accuracy!.toStringAsFixed(1)} m'
+                  : 'Đã tự lấy GPS';
+            });
+          }
+        }
+      }
+
       final next = await ApiService.sendDeviceControl(
         deviceId: widget.deviceId,
         action: 'start_batch',
         targetSampleCount: 10,
+        latitude: lat,
+        longitude: lon,
+        locationAccuracyM: acc,
+        locationSource: source,
+        zoneId: _selectedZoneId,
       );
       if (mounted) {
         setState(() => _esp32Control = next);
-        _showSnack('Đã bật đo 1 lô 10 mẫu. Chờ ~10 giây sẽ tự tắt và sẵn sàng chốt điểm!');
+        if (lat != null && lon != null) {
+          _showSnack('Đã bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây) và tự gắn vị trí!');
+        } else {
+          _showSnack(
+            'Chưa lấy được GPS — đã bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây), có thể ghim tay sau!',
+          );
+        }
       }
       _batchPollTimer?.cancel();
-      _batchPollTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) async {
+      _isBatchPolling = false;
+      int ticks = 0;
+      const int maxTicks = 45;
+      _batchPollTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
         if (!mounted) {
           timer.cancel();
           return;
         }
+        if (_isBatchPolling) return;
+        ticks++;
+        if (ticks >= maxTicks) {
+          timer.cancel();
+          _showSnack(
+            'Quá thời gian chờ lô 10 mẫu — kiểm tra kết nối ESP32',
+            isError: true,
+          );
+          return;
+        }
+        _isBatchPolling = true;
         try {
           final ctrl = await ApiService.fetchDeviceControl(deviceId: widget.deviceId);
           if (!mounted) return;
           setState(() => _esp32Control = ctrl);
           if (!ctrl.isMeasuring) {
             timer.cancel();
-            await _loadUnpinnedAndControl();
-            if (mounted && _selectedMedianId != null) {
-              _showSnack('Đã đo xong lô 10 mẫu (TV #$_selectedMedianId) — sẵn sàng chốt điểm!');
+            await _refreshZoneSummary();
+            if (mounted) {
+              if (_selectedMedianId != null) {
+                _showSnack('Đã đo xong lô 10 mẫu (TV #$_selectedMedianId) — sẵn sàng chốt điểm!');
+              } else {
+                _showSnack('Đã đo xong lô 10 mẫu và tự cập nhật bản đồ!');
+              }
             }
           }
-        } catch (_) {}
+        } catch (_) {
+          // Bỏ qua lỗi mạng tạm thời, tiếp tục thử đến hết maxTicks
+        } finally {
+          _isBatchPolling = false;
+        }
       });
     } catch (e) {
       _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
@@ -225,7 +349,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       await _loadUnpinnedAndControl();
       if (mounted) {
         setState(() {
-          if (summary != null) _mapSummary = summary;
+          _mapSummary = _selectedZoneId == null ? null : (summary ?? _mapSummary);
           _isLoadingMap = false;
         });
       }
@@ -369,6 +493,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         _showSnack('Đã lưu vị trí cố định cho ${widget.deviceId}');
       } else {
         final label = _labelController.text.trim();
+        final envLabel = _envLabelController.text.trim();
         final res = await ApiService.pinMeasurementPoint(
           deviceId: widget.deviceId,
           telemetryRecordId: _selectedMedianId,
@@ -377,8 +502,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           longitude: _pinCenter.longitude,
           gpsAccuracyM: _lockedAccuracyM ?? _latestAccuracyM,
           pointLabel: label.isEmpty ? null : label,
+          environmentLabel: envLabel.isEmpty ? null : envLabel,
         );
         _labelController.clear();
+        _envLabelController.clear();
         _showSnack('Đã chốt 1-1 cho TV #${res['id']} (${res['sample_count']} mẫu)');
       }
       await _refreshZoneSummary();
@@ -390,8 +517,16 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   }
 
   Future<void> _rebuildBoundary() async {
+    if (_isSubmitting) return;
     if (_selectedZoneId == null) {
       _showSnack('Hãy chọn hoặc tạo một lô trồng trước khi dựng diện tích.', isError: true);
+      return;
+    }
+    if (_mapSummary?.boundaryLocked == true) {
+      _showSnack(
+        'Ranh giới đang bị khóa. Hãy tắt "Khóa ranh giới" trong Tùy chọn trước khi dựng lại.',
+        isError: true,
+      );
       return;
     }
     setState(() => _isSubmitting = true);
@@ -406,6 +541,44 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       await _refreshZoneSummary();
     } catch (e) {
       _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  Future<bool> _setBoundaryLock(bool locked) async {
+    if (_selectedZoneId == null || _isSubmitting) return false;
+    setState(() => _isSubmitting = true);
+    try {
+      final res = await ApiService.setZoneBoundaryLock(
+        zoneId: _selectedZoneId!,
+        locked: locked,
+      );
+      final current = _mapSummary;
+      if (mounted && current != null) {
+        setState(() {
+          _mapSummary = ZoneMapSummary(
+            zoneId: current.zoneId,
+            zoneName: current.zoneName,
+            areaM2: current.areaM2,
+            pointCount: current.pointCount,
+            boundarySource: (res['boundary_source'] ?? current.boundarySource).toString(),
+            boundaryLocked: res['boundary_locked'] == true,
+            boundaryPoints: current.boundaryPoints,
+            points: current.points,
+          );
+        });
+      }
+      await _refreshZoneSummary();
+      _showSnack(
+        locked
+            ? 'Đã khóa ranh giới vùng (chống ghi đè khi dựng tự động).'
+            : 'Đã mở khóa ranh giới vùng.',
+      );
+      return true;
+    } catch (e) {
+      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+      return false;
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
@@ -441,6 +614,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       final created = await ApiService.createQuickZone(name);
       if (!mounted) return;
       setState(() => _selectedZoneId = created.id);
+      widget.onZoneChanged?.call(created.id);
       await _loadZonesAndMap();
       _showSnack('Đã tạo khu vực "${created.name}"');
     } catch (e) {
@@ -521,6 +695,16 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                         hintText: 'Ví dụ: Góc Tây Bắc',
                       ),
                     ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _envLabelController,
+                      maxLength: 120,
+                      decoration: const InputDecoration(
+                        labelText: 'Nhãn môi trường đo (tùy chọn)',
+                        hintText: 'Để trống giữ nguyên nhãn của lô',
+                        counterText: '',
+                      ),
+                    ),
                     const SizedBox(height: 16),
                     const Divider(),
                     const SizedBox(height: 12),
@@ -533,6 +717,38 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Khóa ranh giới (chống ghi đè)',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.inkPrimary,
+                        ),
+                      ),
+                      subtitle: Text(
+                        (_mapSummary?.boundarySource == 'manual')
+                            ? 'Nguồn: Vẽ thủ công'
+                            : 'Nguồn: Dựng tự động',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.inkSecondary,
+                        ),
+                      ),
+                      value: _mapSummary?.boundaryLocked == true,
+                      onChanged: (_selectedZoneId == null || _isSubmitting)
+                          ? null
+                          : (val) async {
+                              final future = _setBoundaryLock(val);
+                              setSheetState(() {});
+                              await future;
+                              if (sheetCtx.mounted) {
+                                setSheetState(() {});
+                              }
+                            },
+                    ),
+                    const SizedBox(height: 6),
                     DropdownButtonFormField<String>(
                       key: ValueKey<String>(_boundaryMode),
                       initialValue: _boundaryMode,
@@ -549,9 +765,20 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                         }
                       },
                     ),
+                    if (_mapSummary?.boundaryLocked == true) ...[
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Ranh giới đang bị khóa — mở khóa trước khi dựng lại tự động.',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.warningInk,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     OutlinedButton.icon(
-                      onPressed: _isSubmitting
+                      onPressed: (_isSubmitting || _mapSummary?.boundaryLocked == true)
                           ? null
                           : () {
                               Navigator.pop(sheetCtx);
@@ -757,6 +984,9 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         (_lockedAccuracyM != null && _lockedAccuracyM! <= _maxAllowedAccuracyM) ||
         _isPinManuallyRefined;
 
+    final effectiveZoneId =
+        _zones.any((z) => z.id == _selectedZoneId) ? _selectedZoneId : null;
+
     return Column(
       children: [
         // Thanh nổi gọn trên cùng: Chọn vùng + Tô màu + Đổi lớp + Tạo lô
@@ -772,8 +1002,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                 children: [
                   Expanded(
                     child: DropdownButtonFormField<int>(
-                      key: ValueKey<int?>(_selectedZoneId),
-                      initialValue: _selectedZoneId,
+                      key: ValueKey<String>(
+                        '${effectiveZoneId ?? "none"}_${_zones.length}',
+                      ),
+                      initialValue: effectiveZoneId,
                       isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Lô trồng',
@@ -791,6 +1023,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                           .toList(),
                       onChanged: (val) {
                         setState(() => _selectedZoneId = val);
+                        widget.onZoneChanged?.call(val);
                         _refreshZoneSummary();
                       },
                     ),
@@ -838,15 +1071,30 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Expanded(
-                    child: Text(
-                      'Diện tích: ${_formatArea(_mapSummary?.areaM2)}',
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.inkPrimary,
-                        fontFeatures: AppTheme.tabularFigures,
-                      ),
+                    child: Row(
+                      children: [
+                        if (_mapSummary?.boundaryLocked == true) ...[
+                          const Icon(
+                            Icons.lock_outline_rounded,
+                            size: 14,
+                            color: AppColors.warningInk,
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Flexible(
+                          child: Text(
+                            'Diện tích: ${_formatArea(_mapSummary?.areaM2)}'
+                            '${_mapSummary?.boundaryLocked == true ? " (Đã khóa)" : ""}',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.inkPrimary,
+                              fontFeatures: AppTheme.tabularFigures,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 8),

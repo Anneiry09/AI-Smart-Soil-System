@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import json
 import logging
+import threading
 import warnings
 import importlib
 from datetime import datetime
@@ -52,6 +53,7 @@ FEATURE_NAMES_VI: Dict[str, str] = {
 
 class SoilAIEvaluator:
     _instance: Optional[SoilAIEvaluator] = None
+    _lock: threading.Lock = threading.Lock()
 
     def __init__(self, artifacts_dir: Optional[str] = None):
         """Khởi tạo và nạp các model, metadata từ thư mục artifacts."""
@@ -73,10 +75,33 @@ class SoilAIEvaluator:
 
     @classmethod
     def get_instance(cls, artifacts_dir: Optional[str] = None) -> SoilAIEvaluator:
-        """Singleton instance getter."""
+        """Singleton instance getter (thread-safe)."""
         if cls._instance is None:
-            cls._instance = SoilAIEvaluator(artifacts_dir)
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = SoilAIEvaluator(artifacts_dir)
         return cls._instance
+
+    @staticmethod
+    def _configure_single_thread(model: Any) -> None:
+        """Giới hạn mô hình suy luận về 1 luồng để tránh tranh chấp CPU trên VPS nhỏ."""
+        if model is None:
+            return
+        if hasattr(model, "n_jobs"):
+            try:
+                model.n_jobs = 1
+            except Exception:
+                pass
+        if hasattr(model, "nthread"):
+            try:
+                model.nthread = 1
+            except Exception:
+                pass
+        if hasattr(model, "set_params"):
+            try:
+                model.set_params(n_jobs=1)
+            except Exception:
+                pass
 
     def _load_artifacts(self) -> None:
         """Tải mô hình và metadata an toàn."""
@@ -112,6 +137,7 @@ class SoilAIEvaluator:
         if os.path.exists(iforest_path):
             try:
                 self.iforest = joblib.load(iforest_path)
+                self._configure_single_thread(self.iforest)
             except Exception as e:
                 logger.warning("Không thể nạp anomaly_iforest: %s", e)
 
@@ -120,6 +146,7 @@ class SoilAIEvaluator:
         if os.path.exists(model_a_path):
             try:
                 self.model_a = joblib.load(model_a_path)
+                self._configure_single_thread(self.model_a)
                 try:
                     shap = importlib.import_module("shap")
                     self.tree_explainer = shap.TreeExplainer(self.model_a)
@@ -135,6 +162,7 @@ class SoilAIEvaluator:
         if os.path.exists(model_b_path):
             try:
                 self.model_b = joblib.load(model_b_path)
+                self._configure_single_thread(self.model_b)
             except Exception as e:
                 logger.warning("Không thể nạp Model B (crop_rec): %s", e)
 
@@ -1248,6 +1276,11 @@ class SoilAIEvaluator:
             "code": soil_health_code,
             "label_vi": soil_health_vi,
             "health_score": health_score,
+            "model_version": (
+                self.meta_a.get("model_version", "xgb-soil-v1.0")
+                if self.model_a is not None
+                else "rule-fallback"
+            ),
             "top_influencing_factors": top_shap_factors,
             "shap_top_factors": top_shap_factors  # Alias cho tương thích
         }
@@ -1290,6 +1323,7 @@ class SoilAIEvaluator:
                 logger.error("Lỗi chạy Model B: %s", e)
 
         result["crop_recommendations"] = top_crops
+        result["model_b_version"] = self.meta_b.get("model_version", "rf-crop-v1.0")
 
         # 5. Đánh giá 4 trụ cột thổ nhưỡng
         pillars = self.evaluate_pillars(

@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import '../models/ai_recommendation.dart';
 import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
+import '../models/wifi_management.dart';
+import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import 'control_tab.dart';
@@ -17,6 +20,7 @@ class AppShellScreen extends StatefulWidget {
   final AiRecommendation? initialAi;
   final DeviceControlState? initialControl;
   final MeasurementSession? initialSession;
+  final WifiOverview? initialWifiOverview;
   final List<SoilData>? initialHistory;
   final List<RawSoilData>? initialRawHistory;
 
@@ -27,6 +31,7 @@ class AppShellScreen extends StatefulWidget {
     this.initialAi,
     this.initialControl,
     this.initialSession,
+    this.initialWifiOverview,
     this.initialHistory,
     this.initialRawHistory,
   });
@@ -35,10 +40,14 @@ class AppShellScreen extends StatefulWidget {
   State<AppShellScreen> createState() => _AppShellScreenState();
 }
 
-class _AppShellScreenState extends State<AppShellScreen> {
+class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObserver {
   int _selectedTabIndex = 0;
   bool _hasOpenedMapTab = false;
   int _mapRefreshToken = 0;
+  int? _lastMedianRecordId;
+  List<FarmZoneItem> _zones = [];
+  int? _selectedZoneId;
+  bool _hasUserSelectedZone = false;
   SoilData? _latestData;
   List<SoilData> _history = [];
   List<RawSoilData> _rawHistory = [];
@@ -47,40 +56,203 @@ class _AppShellScreenState extends State<AppShellScreen> {
   AiRecommendation? _aiRecommendation;
   MeasurementSession? _activeSession;
   bool _isSessionBusy = false;
+  WifiOverview? _wifiOverview;
+  bool _isWifiBusy = false;
   bool _isLoading = false;
   bool _isFetching = false;
+  bool _isAppForeground = true;
   String? _errorMessage;
   Timer? _autoRefreshTimer;
+  StreamSubscription<Position>? _continuousGpsSub;
+  Timer? _continuousGpsKeepaliveTimer;
+  DateTime? _lastContinuousCheckinAt;
+  bool _isSendingContinuousCheckin = false;
   bool _isAutoRefresh = true;
   final Set<String> _completedActionKeys = {};
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _latestData = widget.initialLatest;
+    _lastMedianRecordId = widget.initialLatest?.id;
     _aiRecommendation = widget.initialAi;
     _controlState = widget.initialControl;
     _activeSession = widget.initialSession;
+    _wifiOverview = widget.initialWifiOverview;
     _history = List<SoilData>.from(widget.initialHistory ?? const []);
     _rawHistory = List<RawSoilData>.from(widget.initialRawHistory ?? const []);
     _isLoading = widget.enableAutoFetch && _latestData == null;
 
     if (widget.enableAutoFetch) {
       _loadData();
-      _startTimer();
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _stopContinuousGpsSync();
     _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = null;
     super.dispose();
   }
 
-  void _startTimer() {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      _isAppForeground = false;
+      _stopContinuousGpsSync();
+      _autoRefreshTimer?.cancel();
+      _autoRefreshTimer = null;
+    } else if (state == AppLifecycleState.resumed) {
+      _isAppForeground = true;
+      if (_controlState?.mode == 'CONTINUOUS') {
+        _startContinuousGpsSync();
+      }
+      if (_isAutoRefresh && widget.enableAutoFetch) {
+        _loadData(silent: true);
+      }
+    }
+  }
+
+  Future<({double lat, double lon, double? accuracy})?> _tryAcquireQuickGps({
+    bool requestPermission = true,
+  }) async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return null;
+
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied && requestPermission) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return null;
+      }
+
+      try {
+        final pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 5),
+          ),
+        );
+        return (
+          lat: pos.latitude,
+          lon: pos.longitude,
+          accuracy: pos.accuracy.isFinite && pos.accuracy >= 0 ? pos.accuracy : null,
+        );
+      } catch (_) {
+        final last = await Geolocator.getLastKnownPosition();
+        if (last != null && DateTime.now().difference(last.timestamp).inSeconds.abs() <= 60) {
+          return (
+            lat: last.latitude,
+            lon: last.longitude,
+            accuracy: last.accuracy.isFinite && last.accuracy >= 0 ? last.accuracy : null,
+          );
+        }
+        return null;
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _stopContinuousGpsSync() {
+    _continuousGpsSub?.cancel();
+    _continuousGpsSub = null;
+    _continuousGpsKeepaliveTimer?.cancel();
+    _continuousGpsKeepaliveTimer = null;
+  }
+
+  Future<void> _sendContinuousGpsCheckin(double lat, double lon, double? accuracy) async {
+    if (!mounted ||
+        !_isAppForeground ||
+        _controlState?.mode != 'CONTINUOUS' ||
+        _isSendingContinuousCheckin) {
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastContinuousCheckinAt != null &&
+        now.difference(_lastContinuousCheckinAt!).inSeconds < 20) {
+      return;
+    }
+    _isSendingContinuousCheckin = true;
+    _lastContinuousCheckinAt = now;
+    try {
+      await ApiService.checkinDeviceLocation(
+        deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+        latitude: lat,
+        longitude: lon,
+        locationAccuracyM: accuracy,
+        locationLabel: _controlState?.currentEnvironmentLabel,
+        locationSource: 'mobile_gps',
+        zoneId: _selectedZoneId,
+        attachToLatest: false,
+        oneShot: false,
+      );
+    } catch (_) {
+      // Lỗi mạng tạm thời không làm gián đoạn quá trình đo
+    } finally {
+      _isSendingContinuousCheckin = false;
+    }
+  }
+
+  void _startContinuousGpsSync() {
+    _stopContinuousGpsSync();
+    if (!mounted || !_isAppForeground || _controlState?.mode != 'CONTINUOUS') {
+      return;
+    }
+    try {
+      _continuousGpsSub = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 3,
+        ),
+      ).listen(
+        (Position pos) {
+          final acc = pos.accuracy.isFinite && pos.accuracy >= 0 ? pos.accuracy : null;
+          _sendContinuousGpsCheckin(pos.latitude, pos.longitude, acc);
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Bỏ qua nếu nền tảng hiện tại không hỗ trợ GPS stream
+    }
+
+    _continuousGpsKeepaliveTimer = Timer.periodic(
+      const Duration(seconds: 25),
+      (_) async {
+        if (!mounted || !_isAppForeground || _controlState?.mode != 'CONTINUOUS') {
+          _stopContinuousGpsSync();
+          return;
+        }
+        if (_lastContinuousCheckinAt != null &&
+            DateTime.now().difference(_lastContinuousCheckinAt!).inSeconds < 20) {
+          return;
+        }
+        final gps = await _tryAcquireQuickGps(requestPermission: false);
+        if (gps != null) {
+          await _sendContinuousGpsCheckin(gps.lat, gps.lon, gps.accuracy);
+        }
+      },
+    );
+  }
+
+  Duration get _currentPollInterval => (_controlState?.isMeasuring == true)
+      ? const Duration(seconds: 5)
+      : const Duration(seconds: 15);
+
+  void _scheduleNextRefresh() {
     _autoRefreshTimer?.cancel();
-    if (_isAutoRefresh && widget.enableAutoFetch) {
-      _autoRefreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+    _autoRefreshTimer = null;
+    if (_isAutoRefresh && widget.enableAutoFetch && _isAppForeground && mounted) {
+      _autoRefreshTimer = Timer(_currentPollInterval, () {
         _loadData(silent: true);
       });
     }
@@ -89,19 +261,38 @@ class _AppShellScreenState extends State<AppShellScreen> {
   void _toggleAutoRefresh() {
     setState(() {
       _isAutoRefresh = !_isAutoRefresh;
-      _startTimer();
+      if (_isAutoRefresh) {
+        _scheduleNextRefresh();
+      } else {
+        _autoRefreshTimer?.cancel();
+        _autoRefreshTimer = null;
+      }
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(_isAutoRefresh ? 'Đã bật tự làm mới mỗi 5 giây' : 'Đã tắt tự làm mới'),
+        content: Text(
+          _isAutoRefresh
+              ? 'Đã bật tự làm mới (5s khi đo / 15s khi chờ)'
+              : 'Đã tắt tự làm mới',
+        ),
         duration: const Duration(seconds: 1),
       ),
     );
   }
 
+  Future<T?> _safeFetch<T>(Future<T> Function() fn, T? fallback) async {
+    try {
+      return await fn();
+    } catch (_) {
+      return fallback;
+    }
+  }
+
   Future<void> _loadData({bool silent = false}) async {
     if (_isFetching) return;
     _isFetching = true;
+    _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = null;
 
     if (!silent && mounted) {
       setState(() {
@@ -110,32 +301,135 @@ class _AppShellScreenState extends State<AppShellScreen> {
       });
     }
 
+    final deviceId = _latestData?.deviceId ?? 'ESP32_SOIL_01';
+    final bool isFullLoad = !silent || _latestData == null;
+
     try {
-      final latest = await ApiService.fetchLatestTelemetry();
-      final history = await ApiService.fetchTelemetryHistory(limit: 12);
-      final aiRec = await ApiService.fetchAiRecommendation();
+      SoilData? latest = _latestData;
+      List<SoilData> history = _history;
+      List<RawSoilData> rawList = _rawHistory;
+      AiRecommendation? aiRec = _aiRecommendation;
       MeasurementSession? activeSess = _activeSession;
       DeviceControlState? ctrlState = _controlState;
-      List<RawSoilData> rawList = _rawHistory;
-      try {
-        final sessions = await ApiService.fetchSessions();
-        activeSess = sessions.where((s) => s.isActive).firstOrNull;
-      } catch (_) {}
-      try {
-        ctrlState = await ApiService.fetchDeviceControl();
-      } catch (_) {}
-      try {
-        rawList = await ApiService.fetchRawTelemetryHistory(limit: 25);
-      } catch (_) {}
+      WifiOverview? wifiOver = _wifiOverview;
+      List<FarmZoneItem> zones = _zones;
+
+      if (isFullLoad) {
+        final results = await Future.wait<dynamic>([
+          ApiService.fetchLatestTelemetry(deviceId: deviceId),
+          _safeFetch(() => ApiService.fetchTelemetryHistory(deviceId: deviceId, limit: 12), _history),
+          _safeFetch(() => ApiService.fetchAiRecommendation(deviceId: deviceId), _aiRecommendation),
+          _safeFetch(() async {
+            final sessions = await ApiService.fetchSessions(deviceId: deviceId);
+            return sessions.where((s) => s.isActive).firstOrNull;
+          }, _activeSession),
+          _safeFetch(() => ApiService.fetchDeviceControl(deviceId: deviceId), _controlState),
+          _safeFetch(() => ApiService.fetchRawTelemetryHistory(deviceId: deviceId, limit: 25), _rawHistory),
+          _safeFetch(() => ApiService.fetchDeviceWifiOverview(deviceId: deviceId), _wifiOverview),
+          _safeFetch(() => ApiService.fetchAllZones(), _zones),
+        ]);
+        latest = results[0] as SoilData?;
+        history = (results[1] as List<SoilData>?) ?? _history;
+        aiRec = results[2] as AiRecommendation?;
+        activeSess = results[3] as MeasurementSession?;
+        ctrlState = results[4] as DeviceControlState?;
+        rawList = (results[5] as List<RawSoilData>?) ?? _rawHistory;
+        wifiOver = results[6] as WifiOverview?;
+        zones = (results[7] as List<FarmZoneItem>?) ?? _zones;
+      } else {
+        final wasMeasuring = _controlState?.isMeasuring == true;
+        final futures = <Future<void>>[
+          _safeFetch(() => ApiService.fetchDeviceControl(deviceId: deviceId), _controlState)
+              .then((v) => ctrlState = v),
+        ];
+
+        final shouldFetchLatest =
+            _selectedTabIndex == 0 || _selectedTabIndex == 2 || wasMeasuring;
+
+        if (_selectedTabIndex == 0) {
+          futures.addAll([
+            ApiService.fetchLatestTelemetry(deviceId: deviceId).then((v) => latest = v),
+            _safeFetch(() => ApiService.fetchAiRecommendation(deviceId: deviceId), _aiRecommendation)
+                .then((v) => aiRec = v),
+          ]);
+        } else {
+          if (shouldFetchLatest) {
+            futures.add(
+              _safeFetch<SoilData?>(
+                () => ApiService.fetchLatestTelemetry(deviceId: deviceId),
+                _latestData,
+              ).then((v) => latest = v),
+            );
+          }
+          if (_selectedTabIndex == 1) {
+            futures.addAll([
+              _safeFetch(() async {
+                final sessions = await ApiService.fetchSessions(deviceId: deviceId);
+                return sessions.where((s) => s.isActive).firstOrNull;
+              }, _activeSession).then((v) => activeSess = v),
+              _safeFetch(() => ApiService.fetchDeviceWifiOverview(deviceId: deviceId), _wifiOverview)
+                  .then((v) => wifiOver = v),
+            ]);
+          } else if (_selectedTabIndex == 3) {
+            futures.addAll([
+              _safeFetch(() => ApiService.fetchTelemetryHistory(deviceId: deviceId, limit: 12), _history)
+                  .then((v) => history = v ?? _history),
+              _safeFetch(() => ApiService.fetchRawTelemetryHistory(deviceId: deviceId, limit: 25), _rawHistory)
+                  .then((v) => rawList = v ?? _rawHistory),
+            ]);
+          }
+        }
+
+        await Future.wait(futures);
+
+        if (wasMeasuring && ctrlState?.isMeasuring == false) {
+          latest = await _safeFetch<SoilData?>(
+            () => ApiService.fetchLatestTelemetry(deviceId: deviceId),
+            latest,
+          );
+        }
+      }
 
       if (mounted) {
+        int? nextZoneId = _selectedZoneId;
+        if (nextZoneId != null && !zones.any((z) => z.id == nextZoneId)) {
+          nextZoneId = zones.isNotEmpty ? zones.first.id : null;
+        } else if (!_hasUserSelectedZone && nextZoneId == null && zones.isNotEmpty) {
+          nextZoneId = zones.first.id;
+        }
+
+        final latestId = latest?.id;
+        final historyId = history.firstOrNull?.id;
+        final int? candidateMedianId;
+        if (latestId != null && historyId != null) {
+          candidateMedianId = latestId >= historyId ? latestId : historyId;
+        } else {
+          candidateMedianId = latestId ?? historyId;
+        }
+        final hasNewMedian = candidateMedianId != null &&
+            _lastMedianRecordId != null &&
+            candidateMedianId > _lastMedianRecordId!;
+        if (candidateMedianId != null) {
+          _lastMedianRecordId = candidateMedianId;
+        }
+
+        if (ctrlState?.mode != 'CONTINUOUS') {
+          _stopContinuousGpsSync();
+        }
+
         setState(() {
+          _zones = zones;
+          _selectedZoneId = nextZoneId;
           _latestData = latest;
           _history = history;
           _rawHistory = rawList;
           _controlState = ctrlState;
           _aiRecommendation = aiRec;
           _activeSession = activeSess;
+          _wifiOverview = wifiOver;
+          if (hasNewMedian && _hasOpenedMapTab) {
+            _mapRefreshToken++;
+          }
           _isLoading = false;
           _errorMessage = null;
         });
@@ -151,27 +445,73 @@ class _AppShellScreenState extends State<AppShellScreen> {
       }
     } finally {
       _isFetching = false;
+      _scheduleNextRefresh();
     }
   }
 
   Future<void> _handleDeviceCommand(
     String action,
     int? targetCount,
-    String envType,
+    bool isFieldSoil,
     String envLabel,
   ) async {
     final messenger = ScaffoldMessenger.of(context);
+    final isStartAction = action == 'start_batch' || action == 'start_continuous';
+    if (action == 'stop') {
+      _stopContinuousGpsSync();
+    }
     setState(() => _isControlBusy = true);
     try {
+      ({double lat, double lon, double? accuracy})? gps;
+      if (isStartAction) {
+        gps = await _tryAcquireQuickGps();
+      }
       final next = await ApiService.sendDeviceControl(
         deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
         action: action,
         targetSampleCount: targetCount,
-        environmentType: envType,
+        environmentType: isFieldSoil ? 'field_production' : 'other_test',
         environmentLabel: envLabel,
+        isFieldSoil: isFieldSoil,
+        latitude: gps?.lat,
+        longitude: gps?.lon,
+        locationAccuracyM: gps?.accuracy,
+        locationSource: gps != null ? 'mobile_gps' : null,
+        locationLabel: gps != null && envLabel.isNotEmpty ? envLabel : null,
+        zoneId: isStartAction ? _selectedZoneId : null,
       );
       if (mounted) {
         setState(() => _controlState = next);
+        if (action == 'start_continuous' && next.mode == 'CONTINUOUS' && gps != null) {
+          _lastContinuousCheckinAt = DateTime.now();
+          _startContinuousGpsSync();
+        } else if (next.mode != 'CONTINUOUS') {
+          _stopContinuousGpsSync();
+        }
+        if (isStartAction) {
+          if (gps != null) {
+            final accText = gps.accuracy != null ? ' (±${gps.accuracy!.round()}m)' : '';
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text(
+                  action == 'start_continuous'
+                      ? 'Đã tự định vị$accText và bật đo liên tục (5s/mẫu)'
+                      : 'Đã tự định vị$accText và bật đo (5s/mẫu, 10 mẫu ~45s)',
+                ),
+                backgroundColor: AppColors.botanical,
+              ),
+            );
+          } else {
+            messenger.showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Chưa lấy được GPS — vẫn bật đo (có thể ghim tay trên bản đồ sau)',
+                ),
+                backgroundColor: AppColors.warningDot,
+              ),
+            );
+          }
+        }
         _loadData(silent: true);
       }
     } catch (e) {
@@ -188,14 +528,14 @@ class _AppShellScreenState extends State<AppShellScreen> {
     }
   }
 
-  Future<bool> _handleStartSession(String name, String envType) async {
+  Future<bool> _handleStartSession(String name, bool isFieldSoil) async {
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _isSessionBusy = true);
     try {
       final s = await ApiService.startSession(
         deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
         sessionName: name,
-        environmentType: envType,
+        isFieldSoil: isFieldSoil,
       );
       if (mounted) setState(() => _activeSession = s);
       return true;
@@ -231,6 +571,46 @@ class _AppShellScreenState extends State<AppShellScreen> {
       }
     } finally {
       if (mounted) setState(() => _isSessionBusy = false);
+    }
+  }
+
+  Future<bool> _handleWifiCommand(
+    String action,
+    String ssid,
+    String? password,
+    bool confirmDisconnect,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _isWifiBusy = true);
+    try {
+      final cmd = await ApiService.sendDeviceWifiCommand(
+        deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+        action: action,
+        ssid: ssid,
+        password: password,
+        confirmDisconnect: confirmDisconnect,
+      );
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Đã gửi lệnh ${cmd.actionLabelVi} "${cmd.ssid}" (#${cmd.id})'),
+          ),
+        );
+        _loadData(silent: true);
+      }
+      return true;
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceAll('Exception: ', '')),
+            backgroundColor: AppColors.dangerDot,
+          ),
+        );
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _isWifiBusy = false);
     }
   }
 
@@ -373,7 +753,9 @@ class _AppShellScreenState extends State<AppShellScreen> {
                 showDot: true,
               ),
               IconButton(
-                tooltip: _isAutoRefresh ? 'Đang tự làm mới (5s)' : 'Tự làm mới đang tắt',
+                tooltip: _isAutoRefresh
+                    ? 'Đang tự làm mới (${_currentPollInterval.inSeconds}s)'
+                    : 'Tự làm mới đang tắt',
                 icon: Icon(
                   _isAutoRefresh ? Icons.sync_rounded : Icons.sync_disabled_rounded,
                   color: _isAutoRefresh ? AppColors.botanical : AppColors.inkMuted,
@@ -412,11 +794,22 @@ class _AppShellScreenState extends State<AppShellScreen> {
           ControlTab(
             controlState: _controlState,
             isControlBusy: _isControlBusy,
+            zones: _zones,
+            selectedZoneId: _selectedZoneId,
+            onZoneChanged: (val) {
+              setState(() {
+                _hasUserSelectedZone = true;
+                _selectedZoneId = val;
+              });
+            },
             activeSession: _activeSession,
             isSessionBusy: _isSessionBusy,
+            wifiOverview: _wifiOverview,
+            isWifiBusy: _isWifiBusy,
             onDeviceCommand: _handleDeviceCommand,
             onStartSession: _handleStartSession,
             onStopSession: _handleStopSession,
+            onWifiCommand: _handleWifiCommand,
             onRefresh: () => _loadData(),
           ),
           _hasOpenedMapTab
@@ -425,6 +818,13 @@ class _AppShellScreenState extends State<AppShellScreen> {
                   embeddedInTab: true,
                   autoLoadOnInit: widget.enableAutoFetch,
                   refreshToken: _mapRefreshToken,
+                  selectedZoneId: _selectedZoneId,
+                  onZoneChanged: (val) {
+                    setState(() {
+                      _hasUserSelectedZone = true;
+                      _selectedZoneId = val;
+                    });
+                  },
                 )
               : const SizedBox.shrink(),
           HistoryTab(
@@ -443,10 +843,15 @@ class _AppShellScreenState extends State<AppShellScreen> {
         ),
         child: NavigationBar(
           selectedIndex: _selectedTabIndex,
-          onDestinationSelected: (idx) => setState(() {
-            _selectedTabIndex = idx;
-            if (idx == 2) _hasOpenedMapTab = true;
-          }),
+          onDestinationSelected: (idx) {
+            setState(() {
+              _selectedTabIndex = idx;
+              if (idx == 2) _hasOpenedMapTab = true;
+            });
+            if (widget.enableAutoFetch) {
+              _loadData(silent: true);
+            }
+          },
           destinations: const [
             NavigationDestination(
               icon: Icon(Icons.dashboard_outlined),

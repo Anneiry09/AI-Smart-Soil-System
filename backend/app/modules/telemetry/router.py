@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import verify_device_api_key
+from app.core.security import require_admin_auth, verify_device_api_key
+from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
 from app.modules.farms.models import Device
 from app.modules.recommendations.service import run_and_persist_ai_evaluation
 from app.modules.telemetry.control_service import (
@@ -19,7 +20,6 @@ from app.modules.telemetry.control_service import (
 )
 from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
 from app.modules.telemetry.quality import (
-    ENVIRONMENT_DEFAULT_LABELS,
     apply_calibration,
     classify_telemetry_quality,
 )
@@ -72,12 +72,23 @@ def ingest_telemetry(
         .filter(MeasurementSession.device_id == payload.device_id, MeasurementSession.is_active.is_(True))
         .first()
     )
-    env_type = active_session.environment_type if active_session else (device.current_environment_type or "field_production")
+    if payload.is_field_soil is not None:
+        effective_is_field_soil = bool(payload.is_field_soil)
+    elif active_session is not None:
+        effective_is_field_soil = bool(active_session.is_field_soil)
+    else:
+        effective_is_field_soil = bool(device.is_field_soil)
+
+    env_type = (
+        active_session.environment_type
+        if active_session
+        else (device.current_environment_type or "field_production")
+    )
     env_label = (
         (payload.environment_label or "").strip()
+        or (active_session.session_name.strip() if active_session and active_session.session_name else "")
         or (device.current_environment_label or "").strip()
-        or (active_session.session_name if active_session else "")
-        or ENVIRONMENT_DEFAULT_LABELS.get(env_type, "Đất trồng thực tế")
+        or ("Đất trồng thực tế" if effective_is_field_soil else "Mẫu thử nghiệm")
     )
 
     raw_dict = {
@@ -90,7 +101,7 @@ def ingest_telemetry(
         "potassium": round(payload.potassium, 2) if payload.potassium is not None else None,
     }
 
-    data_quality, is_clean = classify_telemetry_quality(
+    data_quality = classify_telemetry_quality(
         moisture=raw_dict["moisture"],
         temperature=raw_dict["temperature"],
         ec=raw_dict["ec"],
@@ -153,7 +164,7 @@ def ingest_telemetry(
         potassium=raw_dict["potassium"],
         calibrated_data=calibrated,
         data_quality=data_quality,
-        is_clean_for_training=is_clean,
+        is_field_soil=effective_is_field_soil,
         latitude=lat,
         longitude=lon,
         gps_accuracy_m=loc_acc,
@@ -176,7 +187,7 @@ def ingest_telemetry(
     db.commit()
     db.refresh(new_record)
 
-    if new_record.data_quality == "VALID":
+    if new_record.data_quality == "VALID" and new_record.is_field_soil:
         background_tasks.add_task(run_and_persist_ai_evaluation, new_record.id, new_record.device_id, db.get_bind())
 
     return IngestionSuccessResponse(
@@ -185,6 +196,7 @@ def ingest_telemetry(
         record_id=new_record.id,
         device_id=new_record.device_id,
         data_quality=new_record.data_quality,
+        is_field_soil=new_record.is_field_soil,
     )
 
 
@@ -213,6 +225,7 @@ def list_unpinned_median_records(
     response_model=TelemetryResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Chốt 1 điểm đo thực địa (PORTABLE): gắn tọa độ trực tiếp 1-1 vào bản ghi Trung vị chưa chốt",
+    dependencies=[Depends(require_admin_auth)],
 )
 def pin_measurement_point(
     payload: PinPointRequest,
@@ -287,6 +300,25 @@ def pin_measurement_point(
     target_zone_id = payload.zone_id if payload.zone_id is not None else (target.zone_id if target.zone_id is not None else device.zone_id)
 
     # Cập nhật nguyên tử (atomic) bảo đảm mỗi bản ghi trung vị chỉ được chốt đúng 1 lần duy nhất
+    update_values = {
+        TelemetryRecord.zone_id: target_zone_id,
+        TelemetryRecord.latitude: round(payload.latitude, 7),
+        TelemetryRecord.longitude: round(payload.longitude, 7),
+        TelemetryRecord.gps_accuracy_m: payload.gps_accuracy_m,
+        TelemetryRecord.location_accuracy_m: payload.gps_accuracy_m,
+        TelemetryRecord.is_pinned_point: True,
+        TelemetryRecord.point_label: label[:60],
+        TelemetryRecord.location_label: label[:100],
+        TelemetryRecord.location_source: "pin_point",
+        TelemetryRecord.located_at: now,
+    }
+    if payload.environment_label is not None:
+        cleaned_env_label = payload.environment_label.strip()
+        if cleaned_env_label:
+            update_values[TelemetryRecord.environment_label] = cleaned_env_label[:120]
+    if payload.is_field_soil is not None:
+        update_values[TelemetryRecord.is_field_soil] = bool(payload.is_field_soil)
+
     updated_rows = (
         db.query(TelemetryRecord)
         .filter(
@@ -294,21 +326,7 @@ def pin_measurement_point(
             TelemetryRecord.is_pinned_point.is_(False),
             TelemetryRecord.latitude.is_(None),
         )
-        .update(
-            {
-                TelemetryRecord.zone_id: target_zone_id,
-                TelemetryRecord.latitude: round(payload.latitude, 7),
-                TelemetryRecord.longitude: round(payload.longitude, 7),
-                TelemetryRecord.gps_accuracy_m: payload.gps_accuracy_m,
-                TelemetryRecord.location_accuracy_m: payload.gps_accuracy_m,
-                TelemetryRecord.is_pinned_point: True,
-                TelemetryRecord.point_label: label[:60],
-                TelemetryRecord.location_label: label[:100],
-                TelemetryRecord.location_source: "pin_point",
-                TelemetryRecord.located_at: now,
-            },
-            synchronize_session=False,
-        )
+        .update(update_values, synchronize_session=False)
     )
     if updated_rows == 0:
         db.rollback()
@@ -316,6 +334,13 @@ def pin_measurement_point(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Bản ghi trung vị #{target.id} vừa được chốt điểm ở một yêu cầu khác.",
         )
+
+    db.expire(target)
+    effective_is_field_soil = (
+        bool(payload.is_field_soil) if payload.is_field_soil is not None else bool(target.is_field_soil)
+    )
+    if effective_is_field_soil and target_zone_id is not None:
+        auto_rebuild_zone_boundary_if_unlocked(db, target_zone_id)
 
     db.commit()
     refreshed = db.query(TelemetryRecord).filter(TelemetryRecord.id == target.id).first()
@@ -358,82 +383,131 @@ def get_telemetry_history(
     return query.order_by(desc(TelemetryRecord.created_at)).limit(limit).all()
 
 
+def _normalize_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _stream_csv_query(bind, build_query, header: List[str], row_mapper, chunk_size: int = 100):
+    with Session(bind) as stream_db:
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(header)
+        count = 0
+        for rec in build_query(stream_db).yield_per(500):
+            writer.writerow(row_mapper(rec))
+            count += 1
+            if count >= chunk_size:
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate(0)
+                count = 0
+        tail = buf.getvalue()
+        if tail:
+            yield tail
+
+
+def _write_excel_sheet_streaming(ws, headers: List[str], rows_iter, col_widths: List[int]) -> None:
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    ws.freeze_panes = "A2"
+    for idx, width in enumerate(col_widths, start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = width
+
+    header_fill = PatternFill(start_color="E8F5EE", end_color="E8F5EE", fill_type="solid")
+    header_font = Font(bold=True, color="13221C")
+    header_align = Alignment(horizontal="center", vertical="center")
+
+    header_cells = []
+    for title in headers:
+        cell = WriteOnlyCell(ws, value=title)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = header_align
+        header_cells.append(cell)
+    ws.append(header_cells)
+
+    for row in rows_iter:
+        ws.append(row)
+
+
+def _iso_str(dt: Optional[datetime]) -> str:
+    return dt.isoformat() if dt is not None else ""
+
+
+MEDIAN_XLSX_HEADERS = [
+    "ID TV", "Thiết bị", "Môi trường đo", "Từ ID thô", "Đến ID thô", "Số mẫu",
+    "Độ ẩm (%)", "Nhiệt độ (°C)", "EC (µS/cm)", "pH", "N (mg/kg)", "P (mg/kg)", "K (mg/kg)",
+    "Chất lượng", "Đất thực địa (AI)", "Vĩ độ", "Kinh độ", "Nhãn vị trí", "Thời gian đo (UTC)",
+]
+MEDIAN_XLSX_WIDTHS = [10, 18, 26, 12, 12, 10, 12, 14, 14, 10, 12, 12, 12, 16, 18, 14, 14, 22, 26]
+
+RAW_XLSX_HEADERS = [
+    "ID thô", "Thiết bị", "Môi trường đo", "Lượt đo (Epoch)",
+    "Độ ẩm (%)", "Nhiệt độ (°C)", "EC (µS/cm)", "pH", "N (mg/kg)", "P (mg/kg)", "K (mg/kg)",
+    "Chất lượng", "Thuộc ID Trung vị", "Thời gian đo (UTC)",
+]
+RAW_XLSX_WIDTHS = [10, 18, 26, 16, 12, 14, 14, 10, 12, 12, 12, 16, 18, 26]
+
+
 @router.get(
     "/export-csv",
     summary="Xuất dữ liệu đo đạc ra file CSV (hỗ trợ lọc sạch cho AI hoặc theo phiên đo)",
 )
 def export_telemetry_csv(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị nếu cần"),
-    clean_only: bool = Query(False, description="Chỉ xuất các bản ghi sạch đạt chuẩn train AI"),
+    field_only: bool = Query(False, description="Chỉ xuất các bản ghi đất thực địa hợp lệ"),
+    clean_only: bool = Query(False, description="Alias tương thích ngược của field_only"),
     session_id: Optional[int] = Query(None, description="Lọc theo ID phiên đo thử nghiệm"),
+    start_at: Optional[datetime] = Query(None, description="Lọc từ thời điểm UTC (ISO-8601)"),
+    end_at: Optional[datetime] = Query(None, description="Lọc đến thời điểm UTC (ISO-8601)"),
+    limit: int = Query(10000, ge=1, le=50000, description="Số bản ghi tối đa xuất ra"),
     db: Session = Depends(get_db),
 ):
-    query = db.query(TelemetryRecord).order_by(TelemetryRecord.created_at.asc())
-    if device_id:
-        query = query.filter(TelemetryRecord.device_id == device_id)
-    if clean_only:
-        query = query.filter(TelemetryRecord.is_clean_for_training.is_(True))
-    if session_id is not None:
-        query = query.filter(TelemetryRecord.session_id == session_id)
+    start_utc = _normalize_utc(start_at)
+    end_utc = _normalize_utc(end_at)
+    only_valid_field = field_only or clean_only
 
-    records = query.all()
+    def _build_query(stream_db: Session):
+        query = stream_db.query(TelemetryRecord).order_by(TelemetryRecord.created_at.asc())
+        if device_id:
+            query = query.filter(TelemetryRecord.device_id == device_id)
+        if only_valid_field:
+            query = query.filter(TelemetryRecord.is_field_soil.is_(True), TelemetryRecord.data_quality == "VALID")
+        if session_id is not None:
+            query = query.filter(TelemetryRecord.session_id == session_id)
+        if start_utc is not None:
+            query = query.filter(TelemetryRecord.created_at >= start_utc)
+        if end_utc is not None:
+            query = query.filter(TelemetryRecord.created_at <= end_utc)
+        return query.limit(limit)
 
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow([
+    header = [
         "id", "device_id", "session_id", "environment_label", "raw_start_id", "raw_end_id",
         "moisture", "temperature", "ec", "ph", "nitrogen", "phosphorus", "potassium",
-        "data_quality", "is_clean_for_training",
+        "data_quality", "is_field_soil",
         "latitude", "longitude", "location_accuracy_m", "location_label", "location_source", "located_at", "sample_count",
         "created_at",
-    ])
+    ]
+    row_mapper = lambda r: [
+        r.id, r.device_id, r.session_id, r.environment_label, r.raw_start_id, r.raw_end_id,
+        r.moisture, r.temperature, r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
+        r.data_quality, r.is_field_soil,
+        r.latitude, r.longitude, r.location_accuracy_m, r.location_label, r.location_source, r.located_at, r.sample_count,
+        r.created_at,
+    ]
 
-    for r in records:
-        writer.writerow([
-            r.id, r.device_id, r.session_id, r.environment_label, r.raw_start_id, r.raw_end_id,
-            r.moisture, r.temperature, r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
-            r.data_quality, r.is_clean_for_training,
-            r.latitude, r.longitude, r.location_accuracy_m, r.location_label, r.location_source, r.located_at, r.sample_count,
-            r.created_at,
-        ])
-
-    output.seek(0)
     filename = f"soil_telemetry_dataset_{device_id or 'all'}.csv"
     return StreamingResponse(
-        iter([output.getvalue()]),
+        _stream_csv_query(db.get_bind(), _build_query, header, row_mapper),
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
-
-
-def _format_excel_sheet(ws, headers, rows):
-    from openpyxl.styles import Alignment, Font, PatternFill
-
-    header_fill = PatternFill(start_color="E8F5EE", end_color="E8F5EE", fill_type="solid")
-    header_font = Font(bold=True, color="13221C")
-    ws.append(headers)
-    for col_idx in range(1, len(headers) + 1):
-        cell = ws.cell(row=1, column=col_idx)
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal="center", vertical="center")
-    ws.freeze_panes = "A2"
-
-    for row in rows:
-        ws.append(row)
-
-    for col in ws.columns:
-        max_len = 0
-        col_letter = col[0].column_letter
-        for cell in col:
-            val_len = len(str(cell.value or ""))
-            if val_len > max_len:
-                max_len = val_len
-        ws.column_dimensions[col_letter].width = min(max(max_len + 3, 12), 42)
-
-
-def _iso_str(dt: Optional[datetime]) -> str:
-    return dt.isoformat() if dt is not None else ""
 
 
 @router.get(
@@ -442,7 +516,12 @@ def _iso_str(dt: Optional[datetime]) -> str:
 )
 def export_telemetry_xlsx(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
-    clean_only: bool = Query(False, description="Chỉ lọc các bản ghi sạch ở sheet Trung vị"),
+    field_only: bool = Query(False, description="Chỉ lọc các bản ghi đất thực địa hợp lệ ở sheet Trung vị"),
+    clean_only: bool = Query(False, description="Alias tương thích ngược của field_only"),
+    start_at: Optional[datetime] = Query(None, description="Lọc từ thời điểm UTC (ISO-8601)"),
+    end_at: Optional[datetime] = Query(None, description="Lọc đến thời điểm UTC (ISO-8601)"),
+    limit: int = Query(10000, ge=1, le=50000, description="Số bản ghi trung vị tối đa"),
+    raw_limit: int = Query(50000, ge=1, le=200000, description="Số bản ghi thô tối đa"),
     db: Session = Depends(get_db),
 ):
     from openpyxl import Workbook
@@ -452,46 +531,46 @@ def export_telemetry_xlsx(
     if device_id:
         med_q = med_q.filter(TelemetryRecord.device_id == device_id)
         raw_q = raw_q.filter(RawTelemetryRecord.device_id == device_id)
-    if clean_only:
-        med_q = med_q.filter(TelemetryRecord.is_clean_for_training.is_(True))
+    if field_only or clean_only:
+        med_q = med_q.filter(TelemetryRecord.is_field_soil.is_(True), TelemetryRecord.data_quality == "VALID")
+    start_utc = _normalize_utc(start_at)
+    end_utc = _normalize_utc(end_at)
+    if start_utc is not None:
+        med_q = med_q.filter(TelemetryRecord.created_at >= start_utc)
+        raw_q = raw_q.filter(RawTelemetryRecord.created_at >= start_utc)
+    if end_utc is not None:
+        med_q = med_q.filter(TelemetryRecord.created_at <= end_utc)
+        raw_q = raw_q.filter(RawTelemetryRecord.created_at <= end_utc)
 
-    wb = Workbook()
-    ws_med = wb.active
-    ws_med.title = "Du_lieu_trung_vi"
-    med_headers = [
-        "ID TV", "Thiết bị", "Môi trường đo", "Từ ID thô", "Đến ID thô", "Số mẫu",
-        "Độ ẩm (%)", "Nhiệt độ (°C)", "EC (µS/cm)", "pH", "N (mg/kg)", "P (mg/kg)", "K (mg/kg)",
-        "Chất lượng", "Sạch train AI", "Vĩ độ", "Kinh độ", "Nhãn vị trí", "Thời gian đo (UTC)",
-    ]
-    med_rows = [
-        [
-            r.id, r.device_id, r.environment_label or "", r.raw_start_id, r.raw_end_id, r.sample_count,
-            r.moisture, r.temperature, r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
-            r.data_quality, r.is_clean_for_training, r.latitude, r.longitude,
-            r.point_label or r.location_label or "", _iso_str(r.created_at),
-        ]
-        for r in med_q.all()
-    ]
-    _format_excel_sheet(ws_med, med_headers, med_rows)
-
-    ws_raw = wb.create_sheet(title="Du_lieu_tho")
-    raw_headers = [
-        "ID thô", "Thiết bị", "Môi trường đo", "Lượt đo (Epoch)",
-        "Độ ẩm (%)", "Nhiệt độ (°C)", "EC (µS/cm)", "pH", "N (mg/kg)", "P (mg/kg)", "K (mg/kg)",
-        "Chất lượng", "Thuộc ID Trung vị", "Thời gian đo (UTC)",
-    ]
-    raw_rows = [
-        [
-            r.id, r.device_id, r.environment_label or "", r.control_epoch,
-            r.moisture, r.temperature, r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
-            r.data_quality, r.median_record_id, _iso_str(r.created_at),
-        ]
-        for r in raw_q.all()
-    ]
-    _format_excel_sheet(ws_raw, raw_headers, raw_rows)
-
+    wb = Workbook(write_only=True)
     buf = io.BytesIO()
-    wb.save(buf)
+    try:
+        ws_med = wb.create_sheet(title="Du_lieu_trung_vi")
+        med_rows = (
+            [
+                r.id, r.device_id, r.environment_label or "", r.raw_start_id, r.raw_end_id, r.sample_count,
+                r.moisture, r.temperature, r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
+                r.data_quality, r.is_field_soil, r.latitude, r.longitude,
+                r.point_label or r.location_label or "", _iso_str(r.created_at),
+            ]
+            for r in med_q.limit(limit).yield_per(500)
+        )
+        _write_excel_sheet_streaming(ws_med, MEDIAN_XLSX_HEADERS, med_rows, MEDIAN_XLSX_WIDTHS)
+
+        ws_raw = wb.create_sheet(title="Du_lieu_tho")
+        raw_rows = (
+            [
+                r.id, r.device_id, r.environment_label or "", r.control_epoch,
+                r.moisture, r.temperature, r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
+                r.data_quality, r.median_record_id, _iso_str(r.created_at),
+            ]
+            for r in raw_q.limit(raw_limit).yield_per(500)
+        )
+        _write_excel_sheet_streaming(ws_raw, RAW_XLSX_HEADERS, raw_rows, RAW_XLSX_WIDTHS)
+
+        wb.save(buf)
+    finally:
+        wb.close()
     buf.seek(0)
     filename = f"soil_telemetry_{device_id or 'all'}.xlsx"
     return StreamingResponse(
@@ -541,35 +620,42 @@ def get_raw_telemetry_history(
 
 @router.get(
     "/raw/export-csv",
-    summary="Xuất toàn bộ dữ liệu đo thô (chưa tính trung vị) ra CSV",
+    summary="Xuất dữ liệu đo thô (chưa tính trung vị) ra CSV",
 )
 def export_raw_telemetry_csv(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
+    start_at: Optional[datetime] = Query(None, description="Lọc từ thời điểm UTC (ISO-8601)"),
+    end_at: Optional[datetime] = Query(None, description="Lọc đến thời điểm UTC (ISO-8601)"),
+    limit: int = Query(50000, ge=1, le=200000, description="Số bản ghi thô tối đa"),
     db: Session = Depends(get_db),
 ):
-    query = db.query(RawTelemetryRecord).order_by(RawTelemetryRecord.id.asc())
-    if device_id:
-        query = query.filter(RawTelemetryRecord.device_id == device_id)
+    start_utc = _normalize_utc(start_at)
+    end_utc = _normalize_utc(end_at)
 
-    rows = query.all()
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow([
+    def _build_query(stream_db: Session):
+        query = stream_db.query(RawTelemetryRecord).order_by(RawTelemetryRecord.id.asc())
+        if device_id:
+            query = query.filter(RawTelemetryRecord.device_id == device_id)
+        if start_utc is not None:
+            query = query.filter(RawTelemetryRecord.created_at >= start_utc)
+        if end_utc is not None:
+            query = query.filter(RawTelemetryRecord.created_at <= end_utc)
+        return query.limit(limit)
+
+    header = [
         "id", "device_id", "session_id", "environment_label", "control_epoch",
         "moisture", "temperature", "ec", "ph", "nitrogen", "phosphorus", "potassium",
         "data_quality", "median_record_id", "created_at",
-    ])
-    for r in rows:
-        writer.writerow([
-            r.id, r.device_id, r.session_id, r.environment_label, r.control_epoch,
-            r.moisture, r.temperature, r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
-            r.data_quality, r.median_record_id, r.created_at,
-        ])
+    ]
+    row_mapper = lambda r: [
+        r.id, r.device_id, r.session_id, r.environment_label, r.control_epoch,
+        r.moisture, r.temperature, r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
+        r.data_quality, r.median_record_id, r.created_at,
+    ]
 
-    output.seek(0)
     filename = f"soil_raw_telemetry_{device_id or 'all'}.csv"
     return StreamingResponse(
-        iter([output.getvalue()]),
+        _stream_csv_query(db.get_bind(), _build_query, header, row_mapper),
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
@@ -581,6 +667,9 @@ def export_raw_telemetry_csv(
 )
 def export_raw_telemetry_xlsx(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
+    start_at: Optional[datetime] = Query(None, description="Lọc từ thời điểm UTC (ISO-8601)"),
+    end_at: Optional[datetime] = Query(None, description="Lọc đến thời điểm UTC (ISO-8601)"),
+    limit: int = Query(50000, ge=1, le=200000, description="Số bản ghi thô tối đa"),
     db: Session = Depends(get_db),
 ):
     from openpyxl import Workbook
@@ -588,27 +677,30 @@ def export_raw_telemetry_xlsx(
     raw_q = db.query(RawTelemetryRecord).order_by(RawTelemetryRecord.id.asc())
     if device_id:
         raw_q = raw_q.filter(RawTelemetryRecord.device_id == device_id)
+    start_utc = _normalize_utc(start_at)
+    end_utc = _normalize_utc(end_at)
+    if start_utc is not None:
+        raw_q = raw_q.filter(RawTelemetryRecord.created_at >= start_utc)
+    if end_utc is not None:
+        raw_q = raw_q.filter(RawTelemetryRecord.created_at <= end_utc)
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Du_lieu_tho"
-    headers = [
-        "ID thô", "Thiết bị", "Môi trường đo", "Lượt đo (Epoch)",
-        "Độ ẩm (%)", "Nhiệt độ (°C)", "EC (µS/cm)", "pH", "N (mg/kg)", "P (mg/kg)", "K (mg/kg)",
-        "Chất lượng", "Thuộc ID Trung vị", "Thời gian đo (UTC)",
-    ]
-    rows = [
-        [
-            r.id, r.device_id, r.environment_label or "", r.control_epoch,
-            r.moisture, r.temperature, r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
-            r.data_quality, r.median_record_id, _iso_str(r.created_at),
-        ]
-        for r in raw_q.all()
-    ]
-    _format_excel_sheet(ws, headers, rows)
-
+    wb = Workbook(write_only=True)
     buf = io.BytesIO()
-    wb.save(buf)
+    try:
+        ws = wb.create_sheet(title="Du_lieu_tho")
+        rows = (
+            [
+                r.id, r.device_id, r.environment_label or "", r.control_epoch,
+                r.moisture, r.temperature, r.ec, r.ph, r.nitrogen, r.phosphorus, r.potassium,
+                r.data_quality, r.median_record_id, _iso_str(r.created_at),
+            ]
+            for r in raw_q.limit(limit).yield_per(500)
+        )
+        _write_excel_sheet_streaming(ws, RAW_XLSX_HEADERS, rows, RAW_XLSX_WIDTHS)
+
+        wb.save(buf)
+    finally:
+        wb.close()
     buf.seek(0)
     filename = f"soil_raw_telemetry_{device_id or 'all'}.xlsx"
     return StreamingResponse(
@@ -622,6 +714,7 @@ def export_raw_telemetry_xlsx(
     "/raw/{raw_id}",
     response_model=RawDeleteResponse,
     summary="Xóa 1 dòng dữ liệu đo thô (giữ nguyên bản ghi Trung vị đã chốt)",
+    dependencies=[Depends(require_admin_auth)],
 )
 def delete_single_raw_telemetry(
     raw_id: int,
@@ -634,6 +727,7 @@ def delete_single_raw_telemetry(
     "/raw",
     response_model=RawDeleteResponse,
     summary="Xóa dữ liệu cột thô theo phạm vi: 'unconsumed' (đang gom dở) hoặc 'all' (toàn bộ cột thô)",
+    dependencies=[Depends(require_admin_auth)],
 )
 def delete_raw_telemetry_bulk(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),

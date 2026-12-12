@@ -157,3 +157,107 @@ def test_checkin_is_one_shot_and_points_can_be_removed(client):
     assert del_bulk.status_code == 200
     assert del_bulk.json()["cleared_count"] == 1
     assert client.get("/api/v1/map/geojson?device_id=ESP32_ONESHOT").json()["point_count"] == 0
+
+
+def test_has_self_intersection_valid_concave_and_bowtie():
+    from app.modules.geo_map.geometry import has_self_intersection
+
+    # Valid square
+    square = [
+        (106.6200, 10.8200),
+        (106.6210, 10.8200),
+        (106.6210, 10.8210),
+        (106.6200, 10.8210),
+    ]
+    assert has_self_intersection(square) is False
+    # Closed ring input (duplicate closing point) must also be handled cleanly
+    assert has_self_intersection(square + [square[0]]) is False
+
+    # Valid concave L-shape
+    l_shape = [
+        (106.6200, 10.8200),
+        (106.6220, 10.8200),
+        (106.6220, 10.8210),
+        (106.6210, 10.8210),
+        (106.6210, 10.8220),
+        (106.6200, 10.8220),
+    ]
+    assert has_self_intersection(l_shape) is False
+
+    # Bowtie / figure-8 self-intersecting quad
+    bowtie = [
+        (106.6200, 10.8200),
+        (106.6210, 10.8210),
+        (106.6210, 10.8200),
+        (106.6200, 10.8210),
+    ]
+    assert has_self_intersection(bowtie) is True
+
+
+def test_geojson_excludes_faults_and_air_idle_and_emits_linestring_for_collinear(client):
+    # 3 collinear valid points along same latitude
+    for idx, lon in enumerate([106.6300, 106.6305, 106.6310], 1):
+        res = client.post("/api/v1/telemetry/", json={
+            "device_id": "ESP32_COL_01",
+            "moisture": 55.0 + idx,
+            "temperature": 27.5,
+            "ec": 720.0,
+            "ph": 6.5,
+            "nitrogen": 50.0,
+            "phosphorus": 25.0,
+            "potassium": 80.0,
+            "latitude": 10.8250,
+            "longitude": lon,
+            "sample_count": 10,
+        })
+        assert res.status_code == 201
+
+    # Add a HARDWARE_ERROR point (off-line so if NOT filtered it would turn into a polygon!)
+    res_hw = client.post("/api/v1/telemetry/", json={
+        "device_id": "ESP32_COL_01",
+        "moisture": 100.0,
+        "temperature": -40.0,
+        "ec": 20000.0,
+        "ph": 14.0,
+        "latitude": 10.8260,
+        "longitude": 106.6305,
+        "sample_count": 1,
+    })
+    assert res_hw.status_code == 201
+
+    # Add an AIR_IDLE point (moisture=0, ec=0, off-line)
+    res_air = client.post("/api/v1/telemetry/", json={
+        "device_id": "ESP32_COL_01",
+        "moisture": 0.0,
+        "temperature": 29.0,
+        "ec": 0.0,
+        "ph": 6.8,
+        "latitude": 10.8240,
+        "longitude": 106.6305,
+        "sample_count": 1,
+    })
+    assert res_air.status_code == 201
+
+    geo = client.get("/api/v1/map/geojson?device_id=ESP32_COL_01&metric=moisture")
+    assert geo.status_code == 200
+    body = geo.json()
+    # Fault & AIR_IDLE points must be excluded -> only 3 collinear valid points remain
+    assert body["point_count"] == 3
+    assert body["geometry_mode"] == "line"
+    assert body["distance_m"] > 0.0
+    assert body["idw_grid"] == []
+
+    features = body["geojson"]["features"]
+    line_features = [f for f in features if f["geometry"]["type"] == "LineString"]
+    assert len(line_features) == 1
+    assert line_features[0]["properties"]["feature_role"] == "boundary_line"
+    assert line_features[0]["properties"]["distance_m"] == body["distance_m"]
+
+    point_qualities = [
+        f["properties"]["data_quality"]
+        for f in features
+        if f["geometry"]["type"] == "Point"
+    ]
+    assert "HARDWARE_ERROR" not in point_qualities
+    assert "AIR_IDLE" not in point_qualities
+

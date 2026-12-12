@@ -76,6 +76,85 @@ def compute_polygon_area_m2(ring: List[Tuple[float, float]]) -> float:
     return compute_spherical_area_m2(ring)
 
 
+def has_self_intersection(ring: List[Tuple[float, float]]) -> bool:
+    """
+    Kiểm tra đa giác mở (danh sách đỉnh (lon, lat)) có bị tự cắt cạnh hoặc gập chồng ngược không.
+    Nếu truyền vào vòng khép kín (đỉnh cuối trùng đỉnh đầu) sẽ tự động loại bỏ đỉnh đóng trùng.
+    """
+    pts: List[Tuple[float, float]] = [(float(p[0]), float(p[1])) for p in ring]
+    while len(pts) > 1 and pts[-1] == pts[0]:
+        pts.pop()
+
+    n = len(pts)
+    if n < 3:
+        return False
+
+    def orient(p: Tuple[float, float], q: Tuple[float, float], r: Tuple[float, float]) -> int:
+        val = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        scale = max(abs(p[0]), abs(p[1]), abs(q[0]), abs(q[1]), abs(r[0]), abs(r[1]), 1.0)
+        span = abs(q[0] - p[0]) + abs(q[1] - p[1]) + abs(r[0] - p[0]) + abs(r[1] - p[1])
+        tol = 1e-12 * scale * max(span, 1e-12)
+        if abs(val) <= tol:
+            return 0
+        return 1 if val > 0 else -1
+
+    def on_segment(p: Tuple[float, float], q: Tuple[float, float], r: Tuple[float, float]) -> bool:
+        eps = 1e-12 * max(abs(p[0]), abs(p[1]), abs(q[0]), abs(q[1]), abs(r[0]), abs(r[1]), 1.0)
+        return (
+            min(p[0], r[0]) - eps <= q[0] <= max(p[0], r[0]) + eps
+            and min(p[1], r[1]) - eps <= q[1] <= max(p[1], r[1]) + eps
+        )
+
+    def segments_intersect(
+        p1: Tuple[float, float],
+        p2: Tuple[float, float],
+        p3: Tuple[float, float],
+        p4: Tuple[float, float],
+    ) -> bool:
+        o1 = orient(p1, p2, p3)
+        o2 = orient(p1, p2, p4)
+        o3 = orient(p3, p4, p1)
+        o4 = orient(p3, p4, p2)
+
+        if o1 * o2 < 0 and o3 * o4 < 0:
+            return True
+        if o1 == 0 and on_segment(p1, p3, p2):
+            return True
+        if o2 == 0 and on_segment(p1, p4, p2):
+            return True
+        if o3 == 0 and on_segment(p3, p1, p4):
+            return True
+        if o4 == 0 and on_segment(p3, p2, p4):
+            return True
+        return False
+
+    # Kiểm tra các cặp cạnh liền kề bị gập ngược chồng lên nhau (góc 0 độ / lặp đỉnh)
+    for i in range(n):
+        a = pts[i]
+        b = pts[(i + 1) % n]
+        c = pts[(i + 2) % n]
+        if a == b or b == c:
+            return True
+        if orient(a, b, c) == 0:
+            dot = (a[0] - b[0]) * (c[0] - b[0]) + (a[1] - b[1]) * (c[1] - b[1])
+            if dot > 0:
+                return True
+
+    # Kiểm tra mọi cặp cạnh không liền kề
+    for i in range(n):
+        p1 = pts[i]
+        p2 = pts[(i + 1) % n]
+        for j in range(i + 2, n):
+            if i == 0 and j == n - 1:
+                continue
+            p3 = pts[j]
+            p4 = pts[(j + 1) % n]
+            if segments_intersect(p1, p2, p3, p4):
+                return True
+
+    return False
+
+
 def point_in_polygon(lon: float, lat: float, polygon: List[Tuple[float, float]]) -> bool:
     """Kiểm tra điểm (lon, lat) có nằm trong hoặc trên biên đa giác không (ray casting)."""
     n = len(polygon)
@@ -125,6 +204,7 @@ def build_idw_grid(
     grid: List[Dict[str, Any]] = []
     step_lon = (max_lon - min_lon) / resolution
     step_lat = (max_lat - min_lat) / resolution
+    cos_lat = math.cos(math.radians((min_lat + max_lat) / 2.0))
 
     for r in range(resolution):
         cy = min_lat + (r + 0.5) * step_lat
@@ -137,7 +217,7 @@ def build_idw_grid(
             den = 0.0
             exact_val = None
             for px, py, val in valid_pts:
-                d2 = (cx - px) ** 2 + (cy - py) ** 2
+                d2 = ((cx - px) * cos_lat) ** 2 + (cy - py) ** 2
                 if d2 < 1e-14:
                     exact_val = val
                     break

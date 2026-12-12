@@ -163,6 +163,8 @@ class ZoneMapSummary {
   final String zoneName;
   final double? areaM2;
   final int pointCount;
+  final String boundarySource;
+  final bool boundaryLocked;
   final List<LatLng> boundaryPoints;
   final List<ZoneMapPoint> points;
 
@@ -171,6 +173,8 @@ class ZoneMapSummary {
     required this.zoneName,
     this.areaM2,
     required this.pointCount,
+    this.boundarySource = 'auto',
+    this.boundaryLocked = false,
     required this.boundaryPoints,
     required this.points,
   });
@@ -201,6 +205,8 @@ class ZoneMapSummary {
       zoneName: (json['zone_name'] ?? 'Khu đất').toString(),
       areaM2: (json['area_m2'] as num?)?.toDouble(),
       pointCount: (json['point_count'] as num?)?.toInt() ?? parsedPoints.length,
+      boundarySource: (json['boundary_source'] ?? 'auto').toString(),
+      boundaryLocked: json['boundary_locked'] == true,
       boundaryPoints: boundary,
       points: parsedPoints,
     );

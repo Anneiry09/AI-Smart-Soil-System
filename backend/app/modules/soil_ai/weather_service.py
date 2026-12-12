@@ -3,7 +3,7 @@ import logging
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Tuple
 
 logger = logging.getLogger(__name__)
@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_LATITUDE = 10.8231
 DEFAULT_LONGITUDE = 106.6297
 CACHE_TTL_SECONDS = 900  # 15 phút
+FALLBACK_CACHE_TTL_SECONDS = 120  # 2 phút negative cache khi Open-Meteo lỗi
 REQUEST_TIMEOUT_SECONDS = 3.0
 
 _weather_cache: Dict[Tuple[float, float], Tuple[float, Dict[str, Any]]] = {}
@@ -26,8 +27,8 @@ def get_weather_by_coords(
     now = time.time()
 
     if not force_refresh and key in _weather_cache:
-        cached_ts, cached_data = _weather_cache[key]
-        if now - cached_ts < CACHE_TTL_SECONDS:
+        expires_at, cached_data = _weather_cache[key]
+        if now < expires_at:
             return cached_data
 
     url = (
@@ -66,24 +67,26 @@ def get_weather_by_coords(
                     "precipitation_now": precip,
                     "source": "open-meteo-live",
                     "location": f"GPS ({key[0]}, {key[1]})",
-                    "fetched_at": datetime.now().isoformat(),
+                    "fetched_at": datetime.now(timezone.utc).isoformat(),
                     "cache_ttl_remaining": CACHE_TTL_SECONDS,
                 }
-                _weather_cache[key] = (now, weather_data)
+                _weather_cache[key] = (now + CACHE_TTL_SECONDS, weather_data)
                 return weather_data
     except Exception as e:
         logger.warning("Không thể lấy thời tiết Open-Meteo (%s), chuyển sang fallback.", e)
 
-    return {
+    fallback_data = {
         "temperature": 29.5,
         "humidity": 75.0,
         "rainfall": 150.0,
         "precipitation_now": 0.0,
         "source": "fallback",
         "location": f"GPS ({key[0]}, {key[1]}) - Dữ liệu mùa vụ",
-        "fetched_at": datetime.now().isoformat(),
-        "cache_ttl_remaining": 0,
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "cache_ttl_remaining": FALLBACK_CACHE_TTL_SECONDS,
     }
+    _weather_cache[key] = (now + FALLBACK_CACHE_TTL_SECONDS, fallback_data)
+    return fallback_data
 
 
 def get_hcm_weather(force_refresh: bool = False) -> Dict[str, Any]:

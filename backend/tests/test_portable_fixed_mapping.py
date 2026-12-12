@@ -221,7 +221,326 @@ def test_pin_point_1_to_1_no_30s_limit_blocks_duplicates_and_hardware_error_and_
         "latitude": 10.9530,
         "longitude": 106.8430,
         "point_label": "Gốc sầu riêng 1 (đã sửa)",
+        "environment_label": "Gốc sầu riêng bệnh vàng lá",
+        "is_field_soil": False,
     })
     assert re_pin.status_code == 201
     assert re_pin.json()["id"] == old_rec_id
     assert re_pin.json()["latitude"] == 10.9530
+    assert re_pin.json()["environment_label"] == "Gốc sầu riêng bệnh vàng lá"
+    assert re_pin.json()["is_field_soil"] is False
+
+
+def test_flat_zones_endpoint_returns_farm_name(client):
+    farm1 = client.post("/api/v1/farms/", json={"name": "Vườn Bến Tre"}).json()
+    farm2 = client.post("/api/v1/farms/", json={"name": "Vườn Đồng Nai"}).json()
+    z1 = client.post(
+        f"/api/v1/farms/{farm1['id']}/zones",
+        json={"name": "Lô A", "crop_type": "coconut", "soil_type": "alluvial", "notes": "Gần kênh"},
+    ).json()
+    z2 = client.post(
+        f"/api/v1/farms/{farm2['id']}/zones",
+        json={"name": "Lô B", "crop_type": "durian"},
+    ).json()
+
+    res = client.get("/api/v1/farms/zones")
+    assert res.status_code == 200
+    items = res.json()
+    assert len(items) == 2
+    assert [item["id"] for item in items] == [z1["id"], z2["id"]]
+    assert items[0]["farm_id"] == farm1["id"]
+    assert items[0]["farm_name"] == "Vườn Bến Tre"
+    assert items[0]["name"] == "Lô A"
+    assert items[0]["crop_type"] == "coconut"
+    assert items[0]["soil_type"] == "alluvial"
+    assert items[0]["notes"] == "Gần kênh"
+    assert "boundary_geojson" in items[0]
+    assert "area_m2" in items[0]
+    assert "created_at" in items[0]
+    assert items[1]["farm_id"] == farm2["id"]
+    assert items[1]["farm_name"] == "Vườn Đồng Nai"
+
+
+def test_map_summary_avoids_n_plus_1_queries(client, test_engine):
+    from sqlalchemy import event
+
+    farm = client.post("/api/v1/farms/", json={"name": "Vuon Batch Query"}).json()
+    zone = client.post(f"/api/v1/farms/{farm['id']}/zones", json={"name": "Lo 5 Diem"}).json()
+    zone_id = zone["id"]
+
+    # Tạo 5 điểm đã chốt (mỗi điểm có bản ghi telemetry + AI evaluation từ background task)
+    for idx in range(5):
+        ing = client.post("/api/v1/telemetry/", json={
+            "device_id": f"ESP32_BATCH_{idx}",
+            "moisture": 50.0 + idx,
+            "temperature": 27.5,
+            "ec": 750.0,
+            "ph": 6.5,
+            "nitrogen": 45.0,
+            "phosphorus": 25.0,
+            "potassium": 80.0,
+            "sample_count": 10,
+        })
+        assert ing.status_code == 201
+        rec_id = ing.json()["record_id"]
+
+        pin = client.post("/api/v1/telemetry/pin-point", json={
+            "device_id": f"ESP32_BATCH_{idx}",
+            "telemetry_record_id": rec_id,
+            "zone_id": zone_id,
+            "latitude": 10.950 + idx * 0.0002,
+            "longitude": 106.840 + idx * 0.0002,
+            "point_label": f"Điểm {idx + 1}",
+        })
+        assert pin.status_code == 201
+
+    # Thêm 2 thiết bị FIXED thuộc cùng zone
+    for idx in range(2):
+        dev_id = f"ESP32_FIX_Q_{idx}"
+        loc = client.patch(f"/api/v1/farms/devices/{dev_id}/location", json={
+            "deployment_mode": "FIXED",
+            "zone_id": zone_id,
+            "latitude": 10.960 + idx * 0.0002,
+            "longitude": 106.850 + idx * 0.0002,
+        })
+        assert loc.status_code == 200
+        for _ in range(2):
+            ing = client.post("/api/v1/telemetry/", json={
+                "device_id": dev_id,
+                "moisture": 58.0,
+                "temperature": 28.0,
+                "ec": 780.0,
+                "ph": 6.4,
+                "nitrogen": 42.0,
+                "phosphorus": 24.0,
+                "potassium": 78.0,
+                "sample_count": 10,
+            })
+            assert ing.status_code == 201
+
+    executed_sql = []
+
+    def _count_sql(conn, cursor, statement, parameters, context, executemany):
+        executed_sql.append(statement)
+
+    event.listen(test_engine, "before_cursor_execute", _count_sql)
+    try:
+        res = client.get(f"/api/v1/farms/zones/{zone_id}/map-summary")
+    finally:
+        event.remove(test_engine, "before_cursor_execute", _count_sql)
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["point_count"] == 7
+    assert all(p["ai_evaluation"] is not None for p in body["points"])
+    assert len(executed_sql) <= 7, f"Phát hiện N+1 query ({len(executed_sql)} câu SQL): {executed_sql}"
+
+
+def test_map_summary_skips_fixed_device_records_with_null_coordinates(client):
+    farm = client.post("/api/v1/farms/", json={"name": "Vuon Switch Mode"}).json()
+    zone = client.post(f"/api/v1/farms/{farm['id']}/zones", json={"name": "Lo Switch"}).json()
+    zone_id = zone["id"]
+
+    # 1. Thiết bị gửi dữ liệu ở chế độ PORTABLE (chưa có tọa độ -> latitude=None, longitude=None)
+    ing_portable = client.post("/api/v1/telemetry/", json={
+        "device_id": "ESP32_SWITCH_01",
+        "moisture": 54.0,
+        "temperature": 27.5,
+        "ec": 720.0,
+        "ph": 6.4,
+        "nitrogen": 45.0,
+        "phosphorus": 24.0,
+        "potassium": 75.0,
+        "sample_count": 10,
+    })
+    assert ing_portable.status_code == 201
+
+    # 2. Chuyển thiết bị sang FIXED và gắn vào zone (chưa gửi bản ghi mới nào sau khi chuyển)
+    loc = client.patch("/api/v1/farms/devices/ESP32_SWITCH_01/location", json={
+        "deployment_mode": "FIXED",
+        "zone_id": zone_id,
+        "latitude": 10.955,
+        "longitude": 106.845,
+    })
+    assert loc.status_code == 200
+
+    # 3. map-summary KHÔNG được trả điểm có latitude/longitude là None
+    summary = client.get(f"/api/v1/farms/zones/{zone_id}/map-summary")
+    assert summary.status_code == 200
+    body = summary.json()
+    assert body["point_count"] == 0
+    assert all(p["latitude"] is not None and p["longitude"] is not None for p in body["points"])
+
+
+def test_manual_boundary_polygon_lock_and_self_intersection_guards(client):
+    farm = client.post("/api/v1/farms/", json={"name": "Vuon Manual Poly"}).json()
+    zone = client.post(f"/api/v1/farms/{farm['id']}/zones", json={"name": "Lo Hinh L"}).json()
+    zone_id = zone["id"]
+
+    # Pin 4 points in self-intersecting bowtie order
+    bowtie_pts = [
+        (10.9500, 106.8400),
+        (10.9504, 106.8404),
+        (10.9500, 106.8404),
+        (10.9504, 106.8400),
+    ]
+    for idx, (lat, lon) in enumerate(bowtie_pts, 1):
+        ing = client.post("/api/v1/telemetry/", json={
+            "device_id": "ESP32_BOWTIE",
+            "moisture": 55.0,
+            "temperature": 27.5,
+            "ec": 720.0,
+            "ph": 6.5,
+            "nitrogen": 50.0,
+            "phosphorus": 25.0,
+            "potassium": 80.0,
+            "sample_count": 10,
+        })
+        assert ing.status_code == 201
+        pin = client.post("/api/v1/telemetry/pin-point", json={
+            "device_id": "ESP32_BOWTIE",
+            "telemetry_record_id": ing.json()["record_id"],
+            "zone_id": zone_id,
+            "latitude": lat,
+            "longitude": lon,
+            "point_label": f"Đỉnh {idx}",
+        })
+        assert pin.status_code == 201
+
+    # 1. rebuild(mode="ordered") on bowtie order -> 400
+    bad_ordered = client.post(
+        f"/api/v1/farms/zones/{zone_id}/boundary/rebuild",
+        json={"mode": "ordered"},
+    )
+    assert bad_ordered.status_code == 400
+
+    # 2. PUT /boundary with self-intersecting polygon -> 400
+    bad_manual = client.put(
+        f"/api/v1/farms/zones/{zone_id}/boundary",
+        json={
+            "coordinates": [
+                [106.8400, 10.9500],
+                [106.8404, 10.9504],
+                [106.8404, 10.9500],
+                [106.8400, 10.9504],
+            ],
+            "boundary_locked": True,
+        },
+    )
+    assert bad_manual.status_code == 400
+
+    # 3. PUT /boundary with valid L-shaped concave polygon -> 200, manual & locked
+    l_coords = [
+        [106.8400, 10.9500],
+        [106.8404, 10.9500],
+        [106.8404, 10.9502],
+        [106.8402, 10.9502],
+        [106.8402, 10.9504],
+        [106.8400, 10.9504],
+    ]
+    put_res = client.put(
+        f"/api/v1/farms/zones/{zone_id}/boundary",
+        json={"coordinates": l_coords, "boundary_locked": True},
+    )
+    assert put_res.status_code == 200
+    pdata = put_res.json()
+    assert pdata["boundary_source"] == "manual"
+    assert pdata["boundary_locked"] is True
+    assert pdata["vertex_count"] == 6
+    assert pdata["area_m2"] > 0
+    assert pdata["boundary_geojson"]["type"] == "Polygon"
+
+    summary = client.get(f"/api/v1/farms/zones/{zone_id}/map-summary").json()
+    assert summary["boundary_source"] == "manual"
+    assert summary["boundary_locked"] is True
+
+    # 4. Locked boundary refuses rebuild -> 409 Conflict
+    locked_reb = client.post(
+        f"/api/v1/farms/zones/{zone_id}/boundary/rebuild",
+        json={"mode": "convex_hull"},
+    )
+    assert locked_reb.status_code == 409
+
+    # 5. Force rebuild overrides lock -> 200, resets boundary_source="auto"
+    force_reb = client.post(
+        f"/api/v1/farms/zones/{zone_id}/boundary/rebuild",
+        json={"mode": "convex_hull", "force": True},
+    )
+    assert force_reb.status_code == 200
+    assert force_reb.json()["boundary_source"] == "auto"
+    assert force_reb.json()["boundary_locked"] is False
+
+    # 6. Lock via PATCH, verify 409, then unlock via PATCH and rebuild succeeds
+    lock_on = client.patch(
+        f"/api/v1/farms/zones/{zone_id}/boundary/lock",
+        json={"boundary_locked": True},
+    )
+    assert lock_on.status_code == 200
+    assert lock_on.json()["boundary_locked"] is True
+    assert client.post(
+        f"/api/v1/farms/zones/{zone_id}/boundary/rebuild",
+        json={"mode": "convex_hull"},
+    ).status_code == 409
+
+    lock_off = client.patch(
+        f"/api/v1/farms/zones/{zone_id}/boundary/lock",
+        json={"boundary_locked": False},
+    )
+    assert lock_off.status_code == 200
+    assert lock_off.json()["boundary_locked"] is False
+
+    reb_ok = client.post(
+        f"/api/v1/farms/zones/{zone_id}/boundary/rebuild",
+        json={"mode": "convex_hull"},
+    )
+    assert reb_ok.status_code == 200
+    assert reb_ok.json()["boundary_source"] == "auto"
+    assert reb_ok.json()["boundary_locked"] is False
+
+
+def test_manual_boundary_and_lock_enforce_admin_api_key(client, monkeypatch):
+    from app.core.config import settings
+
+    farm = client.post("/api/v1/farms/", json={"name": "Vuon Auth"}).json()
+    zone = client.post(f"/api/v1/farms/{farm['id']}/zones", json={"name": "Lo Auth"}).json()
+    zone_id = zone["id"]
+
+    monkeypatch.setattr(settings, "ADMIN_API_KEY", "boundary-admin-secret")
+    valid_poly = {
+        "coordinates": [
+            [106.8400, 10.9500],
+            [106.8404, 10.9500],
+            [106.8404, 10.9504],
+        ],
+        "boundary_locked": True,
+    }
+
+    assert client.put(f"/api/v1/farms/zones/{zone_id}/boundary", json=valid_poly).status_code == 401
+    assert client.put(
+        f"/api/v1/farms/zones/{zone_id}/boundary",
+        json=valid_poly,
+        headers={"X-Admin-Key": "wrong-key"},
+    ).status_code == 403
+
+    assert client.patch(
+        f"/api/v1/farms/zones/{zone_id}/boundary/lock",
+        json={"boundary_locked": True},
+    ).status_code == 401
+    assert client.patch(
+        f"/api/v1/farms/zones/{zone_id}/boundary/lock",
+        json={"boundary_locked": True},
+        headers={"X-Admin-Key": "wrong-key"},
+    ).status_code == 403
+
+    headers = {"X-Admin-Key": "boundary-admin-secret"}
+    assert client.put(
+        f"/api/v1/farms/zones/{zone_id}/boundary",
+        json=valid_poly,
+        headers=headers,
+    ).status_code == 200
+    assert client.patch(
+        f"/api/v1/farms/zones/{zone_id}/boundary/lock",
+        json={"boundary_locked": False},
+        headers=headers,
+    ).status_code == 200
+

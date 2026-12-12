@@ -19,6 +19,7 @@ class MapCheckinRequest(BaseModel):
         default=True,
         description="Nếu True, chỉ gắn cho đúng 1 bản ghi rồi tự hủy để tránh dính vĩnh viễn vào các bản ghi sau",
     )
+    zone_id: Optional[int] = None
 
 
 class MapCheckinResponse(BaseModel):
