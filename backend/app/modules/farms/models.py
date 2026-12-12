@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, false, func, true
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, false, func, text, true
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JSONVariant
 
@@ -35,6 +35,8 @@ class Zone(Base):
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     boundary_geojson: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONVariant, nullable=True)
     area_m2: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    boundary_source: Mapped[str] = mapped_column(String(20), nullable=False, default="auto", server_default="auto")
+    boundary_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
 
 
@@ -63,6 +65,39 @@ class Device(Base):
     )
     current_environment_label: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     is_field_soil: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    wifi_status: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONVariant, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
+
+
+class DeviceWifiCommand(Base):
+    __tablename__ = "device_wifi_commands"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    device_id: Mapped[str] = mapped_column(
+        String(50),
+        ForeignKey("devices.device_id", onupdate="CASCADE", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    action: Mapped[str] = mapped_column(String(20), nullable=False)
+    ssid: Mapped[str] = mapped_column(String(64), nullable=False)
+    password: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    confirm_disconnect: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", server_default="pending")
+    error_code: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    acked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_one_active_wifi_switch_per_device",
+            "device_id",
+            unique=True,
+            postgresql_where=text("action = 'switch' AND status IN ('pending', 'in_progress')"),
+        ),
+        Index("idx_wifi_cmd_device_status", "device_id", "status", "expires_at"),
+    )

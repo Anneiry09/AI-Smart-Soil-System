@@ -55,6 +55,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   int? _selectedMedianId;
   DeviceControlState? _esp32Control;
   Timer? _batchPollTimer;
+  bool _isBatchPolling = false;
   bool _isLoadingMap = false;
   bool _isSubmitting = false;
 
@@ -191,11 +192,25 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         _showSnack('Đã bật đo 1 lô 10 mẫu. Chờ ~10 giây sẽ tự tắt và sẵn sàng chốt điểm!');
       }
       _batchPollTimer?.cancel();
+      _isBatchPolling = false;
+      int ticks = 0;
+      const int maxTicks = 25;
       _batchPollTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) async {
         if (!mounted) {
           timer.cancel();
           return;
         }
+        if (_isBatchPolling) return;
+        ticks++;
+        if (ticks >= maxTicks) {
+          timer.cancel();
+          _showSnack(
+            'Quá thời gian chờ lô 10 mẫu — kiểm tra kết nối ESP32',
+            isError: true,
+          );
+          return;
+        }
+        _isBatchPolling = true;
         try {
           final ctrl = await ApiService.fetchDeviceControl(deviceId: widget.deviceId);
           if (!mounted) return;
@@ -207,7 +222,11 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
               _showSnack('Đã đo xong lô 10 mẫu (TV #$_selectedMedianId) — sẵn sàng chốt điểm!');
             }
           }
-        } catch (_) {}
+        } catch (_) {
+          // Bỏ qua lỗi mạng tạm thời, tiếp tục thử đến hết maxTicks
+        } finally {
+          _isBatchPolling = false;
+        }
       });
     } catch (e) {
       _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
@@ -395,8 +414,16 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   }
 
   Future<void> _rebuildBoundary() async {
+    if (_isSubmitting) return;
     if (_selectedZoneId == null) {
       _showSnack('Hãy chọn hoặc tạo một lô trồng trước khi dựng diện tích.', isError: true);
+      return;
+    }
+    if (_mapSummary?.boundaryLocked == true) {
+      _showSnack(
+        'Ranh giới đang bị khóa. Hãy tắt "Khóa ranh giới" trong Tùy chọn trước khi dựng lại.',
+        isError: true,
+      );
       return;
     }
     setState(() => _isSubmitting = true);
@@ -411,6 +438,44 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       await _refreshZoneSummary();
     } catch (e) {
       _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  Future<bool> _setBoundaryLock(bool locked) async {
+    if (_selectedZoneId == null || _isSubmitting) return false;
+    setState(() => _isSubmitting = true);
+    try {
+      final res = await ApiService.setZoneBoundaryLock(
+        zoneId: _selectedZoneId!,
+        locked: locked,
+      );
+      final current = _mapSummary;
+      if (mounted && current != null) {
+        setState(() {
+          _mapSummary = ZoneMapSummary(
+            zoneId: current.zoneId,
+            zoneName: current.zoneName,
+            areaM2: current.areaM2,
+            pointCount: current.pointCount,
+            boundarySource: (res['boundary_source'] ?? current.boundarySource).toString(),
+            boundaryLocked: res['boundary_locked'] == true,
+            boundaryPoints: current.boundaryPoints,
+            points: current.points,
+          );
+        });
+      }
+      await _refreshZoneSummary();
+      _showSnack(
+        locked
+            ? 'Đã khóa ranh giới vùng (chống ghi đè khi dựng tự động).'
+            : 'Đã mở khóa ranh giới vùng.',
+      );
+      return true;
+    } catch (e) {
+      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+      return false;
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
@@ -548,6 +613,38 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Khóa ranh giới (chống ghi đè)',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.inkPrimary,
+                        ),
+                      ),
+                      subtitle: Text(
+                        (_mapSummary?.boundarySource == 'manual')
+                            ? 'Nguồn: Vẽ thủ công'
+                            : 'Nguồn: Dựng tự động',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.inkSecondary,
+                        ),
+                      ),
+                      value: _mapSummary?.boundaryLocked == true,
+                      onChanged: (_selectedZoneId == null || _isSubmitting)
+                          ? null
+                          : (val) async {
+                              final future = _setBoundaryLock(val);
+                              setSheetState(() {});
+                              await future;
+                              if (sheetCtx.mounted) {
+                                setSheetState(() {});
+                              }
+                            },
+                    ),
+                    const SizedBox(height: 6),
                     DropdownButtonFormField<String>(
                       key: ValueKey<String>(_boundaryMode),
                       initialValue: _boundaryMode,
@@ -564,9 +661,20 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                         }
                       },
                     ),
+                    if (_mapSummary?.boundaryLocked == true) ...[
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Ranh giới đang bị khóa — mở khóa trước khi dựng lại tự động.',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.warningInk,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     OutlinedButton.icon(
-                      onPressed: _isSubmitting
+                      onPressed: (_isSubmitting || _mapSummary?.boundaryLocked == true)
                           ? null
                           : () {
                               Navigator.pop(sheetCtx);
@@ -853,15 +961,30 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Expanded(
-                    child: Text(
-                      'Diện tích: ${_formatArea(_mapSummary?.areaM2)}',
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.inkPrimary,
-                        fontFeatures: AppTheme.tabularFigures,
-                      ),
+                    child: Row(
+                      children: [
+                        if (_mapSummary?.boundaryLocked == true) ...[
+                          const Icon(
+                            Icons.lock_outline_rounded,
+                            size: 14,
+                            color: AppColors.warningInk,
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Flexible(
+                          child: Text(
+                            'Diện tích: ${_formatArea(_mapSummary?.areaM2)}'
+                            '${_mapSummary?.boundaryLocked == true ? " (Đã khóa)" : ""}',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.inkPrimary,
+                              fontFeatures: AppTheme.tabularFigures,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 8),

@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from fastapi import BackgroundTasks, HTTPException, status
@@ -21,6 +21,7 @@ from app.modules.telemetry.quality import (
 from app.modules.telemetry.schemas import (
     DeviceControlCommand,
     DeviceControlState,
+    PendingWifiCommandPayload,
     RawDeleteResponse,
     RawIngestionResponse,
     RawTelemetryCreate,
@@ -30,6 +31,7 @@ from app.modules.telemetry.session_models import MeasurementSession
 DEFAULT_BATCH_SIZE = 10
 DEFAULT_POLL_INTERVAL_MS = 2000
 ONLINE_THRESHOLD_SECONDS = 15.0
+LAST_SEEN_WRITE_THROTTLE_SECONDS = 5.0
 
 _BUILTIN_DEFAULT_LABELS = set(ENVIRONMENT_DEFAULT_LABELS.values()) | {
     "Đất trồng thực tế",
@@ -98,7 +100,11 @@ def _ensure_device(
     return device
 
 
-def _serialize_control_state(device: Device, now: datetime) -> DeviceControlState:
+def _serialize_control_state(
+    device: Device,
+    now: datetime,
+    pending_wifi_command: Optional[Dict[str, Any]] = None,
+) -> DeviceControlState:
     if not device.is_measuring:
         mode = "OFF"
     elif device.target_sample_count is not None:
@@ -137,6 +143,9 @@ def _serialize_control_state(device: Device, now: datetime) -> DeviceControlStat
         is_field_soil=is_field,
         last_seen_at=device.last_seen_at,
         is_online=is_online,
+        pending_wifi_command=(
+            PendingWifiCommandPayload(**pending_wifi_command) if pending_wifi_command else None
+        ),
     )
 
 
@@ -148,16 +157,37 @@ def get_device_control_state(
 ) -> DeviceControlState:
     now = datetime.now(timezone.utc)
     if touch_last_seen:
+        from app.modules.farms.wifi_service import claim_pending_wifi_command_for_device
+
         device = _ensure_device(
             db,
             device_id,
             x_device_key=x_device_key,
             enforce_key=True,
         )
-        device.last_seen_at = now
-        db.commit()
-        db.refresh(device)
-        return _serialize_control_state(device, now)
+        should_write_last_seen = False
+        if device.last_seen_at is None:
+            should_write_last_seen = True
+        else:
+            last_seen_utc = device.last_seen_at
+            if last_seen_utc.tzinfo is None:
+                last_seen_utc = last_seen_utc.replace(tzinfo=timezone.utc)
+            if (now - last_seen_utc).total_seconds() >= LAST_SEEN_WRITE_THROTTLE_SECONDS:
+                should_write_last_seen = True
+
+        if should_write_last_seen:
+            device.last_seen_at = now
+            db.flush()
+
+        pending_wifi_command, wifi_mutated = claim_pending_wifi_command_for_device(db, device_id, now)
+
+        if should_write_last_seen or wifi_mutated or db.dirty or db.new:
+            db.commit()
+            db.refresh(device)
+
+        state = _serialize_control_state(device, now, pending_wifi_command=pending_wifi_command)
+        state.is_online = True
+        return state
 
     device = db.query(Device).filter(Device.device_id == device_id).first()
     if not device:
@@ -176,8 +206,9 @@ def get_device_control_state(
             is_field_soil=True,
             last_seen_at=None,
             is_online=False,
+            pending_wifi_command=None,
         )
-    return _serialize_control_state(device, now)
+    return _serialize_control_state(device, now, pending_wifi_command=None)
 
 
 def apply_device_control_command(

@@ -5,6 +5,7 @@ import 'package:smart_soil_app/models/ai_recommendation.dart';
 import 'package:smart_soil_app/models/device_control.dart';
 import 'package:smart_soil_app/models/measurement_session.dart';
 import 'package:smart_soil_app/models/soil_data.dart';
+import 'package:smart_soil_app/models/wifi_management.dart';
 import 'package:smart_soil_app/models/zone_map_summary.dart';
 import 'package:smart_soil_app/screens/app_shell_screen.dart';
 import 'package:smart_soil_app/screens/control_tab.dart';
@@ -13,6 +14,8 @@ import 'package:smart_soil_app/screens/overview_tab.dart';
 import 'package:smart_soil_app/screens/soil_map_screen.dart';
 import 'package:smart_soil_app/services/api_service.dart';
 import 'package:smart_soil_app/theme/app_theme.dart';
+import 'package:smart_soil_app/utils/qr_matrix.dart';
+import 'package:smart_soil_app/widgets/wifi_control_card.dart';
 
 void main() {
   testWidgets('App smoke test', (WidgetTester tester) async {
@@ -98,12 +101,14 @@ void main() {
     expect(res.medianAccuracyM, closeTo(5.0, 1e-6));
   });
 
-  test('ZoneMapSummary.fromJson parses polygon boundary, points, and AI score', () {
+  test('ZoneMapSummary.fromJson parses polygon boundary, points, AI score, and boundary lock metadata', () {
     final summary = ZoneMapSummary.fromJson({
       'zone_id': 3,
       'zone_name': 'Lô Sầu Riêng A',
       'area_m2': 1250.5,
       'point_count': 1,
+      'boundary_source': 'manual',
+      'boundary_locked': true,
       'boundary_geojson': {
         'type': 'Polygon',
         'coordinates': [
@@ -142,10 +147,21 @@ void main() {
     });
     expect(summary.zoneId, 3);
     expect(summary.areaM2, 1250.5);
+    expect(summary.boundarySource, 'manual');
+    expect(summary.boundaryLocked, true);
     expect(summary.boundaryPoints.length, 4);
     expect(summary.points.length, 1);
     expect(summary.points.first.healthScore, 84.0);
     expect(summary.points.first.pointLabel, 'Góc 1');
+
+    final defaultSummary = ZoneMapSummary.fromJson({
+      'zone_id': 4,
+      'zone_name': 'Lô mặc định',
+      'point_count': 0,
+      'points': const [],
+    });
+    expect(defaultSummary.boundarySource, 'auto');
+    expect(defaultSummary.boundaryLocked, false);
   });
 
   test('DeviceControlState.fromJson parses OFF, CONTINUOUS, and SINGLE_BATCH', () {
@@ -741,5 +757,186 @@ void main() {
     expect(parsed, isNotNull);
     expect(parsed!.id, 12);
     expect(parsed.moisture, 58.0);
+  });
+
+  test('QrMatrix.encode and buildWifiQrString generate valid QR matrix with finder patterns', () {
+    final payload = buildWifiQrString('SmartSoil-Setup-A1B2', 'SmartSoil2026');
+    expect(payload, 'WIFI:T:WPA;S:SmartSoil-Setup-A1B2;P:SmartSoil2026;;');
+
+    final escaped = buildWifiQrString('Farm;A:1,2\\3', 'p;a:s,s\\w');
+    expect(escaped, r'WIFI:T:WPA;S:Farm\;A\:1\,2\\3;P:p\;a\:s\,s\\w;;');
+
+    final openNet = buildWifiQrString('OpenFarm', '');
+    expect(openNet, 'WIFI:T:nopass;S:OpenFarm;;');
+
+    final qr = QrMatrix.encode(payload);
+    expect(qr.size, greaterThanOrEqualTo(21));
+    expect(qr.modules.length, qr.size);
+    for (final row in qr.modules) {
+      expect(row.length, qr.size);
+    }
+
+    // Kiểm tra 3 góc finder pattern 7x7 (viền ngoài đậm, tâm 3x3 đậm, rãnh trắng ở khoảng cách 1)
+    void expectFinderAt(int top, int left) {
+      for (int dr = 0; dr < 7; dr++) {
+        for (int dc = 0; dc < 7; dc++) {
+          final isOuter = dr == 0 || dr == 6 || dc == 0 || dc == 6;
+          final isCenter = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+          expect(qr.isDark(top + dr, left + dc), isOuter || isCenter);
+        }
+      }
+    }
+
+    expectFinderAt(0, 0);
+    expectFinderAt(0, qr.size - 7);
+    expectFinderAt(qr.size - 7, 0);
+
+    // Payload tối đa 32-byte SSID + 63-byte pass (113 byte) vẫn mã hóa được qua V6-L
+    final longPayload = buildWifiQrString('S' * 32, 'P' * 63);
+    final longQr = QrMatrix.encode(longPayload);
+    expect(longQr.size, 41);
+    expect(longQr.version, 6);
+  });
+
+  test('WifiOverview.fromJson parses saved networks, RSSI, commands, and +00:00 UTC timestamps', () {
+    final overview = WifiOverview.fromJson({
+      'device_id': 'ESP32_SOIL_01',
+      'wifi_status': {
+        'connected_ssid': 'Farm_2.4G',
+        'rssi': -58,
+        'ap_ssid': 'SmartSoil-Setup-A1B2',
+        'updated_at': '2026-12-11T08:00:00+00:00',
+        'saved_networks': [
+          {'ssid': 'Farm_2.4G', 'rssi': -58, 'is_connected': true},
+          {'ssid': 'Backup_WiFi', 'rssi': -72, 'is_connected': false},
+        ],
+      },
+      'active_command': {
+        'id': 14,
+        'device_id': 'ESP32_SOIL_01',
+        'action': 'switch',
+        'ssid': 'NewFarm_2.4G',
+        'confirm_disconnect': false,
+        'status': 'in_progress',
+        'created_at': '2026-12-11T08:01:00+00:00',
+        'expires_at': '2026-12-11T08:11:00Z',
+        'acked_at': null,
+      },
+      'recent_commands': [
+        {
+          'id': 13,
+          'device_id': 'ESP32_SOIL_01',
+          'action': 'switch',
+          'ssid': 'WrongPass_Net',
+          'status': 'failed',
+          'error_code': 'auth_fail',
+          'created_at': '2026-12-11T07:50:00+00:00',
+          'expires_at': '2026-12-11T08:00:00+00:00',
+          'acked_at': '2026-12-11T07:50:20+00:00',
+        },
+      ],
+    });
+
+    expect(overview.deviceId, 'ESP32_SOIL_01');
+    expect(overview.wifiStatus?.connectedSsid, 'Farm_2.4G');
+    expect(overview.wifiStatus?.rssi, -58);
+    expect(overview.wifiStatus?.apSsid, 'SmartSoil-Setup-A1B2');
+    expect(overview.wifiStatus?.savedNetworks.length, 2);
+    expect(overview.wifiStatus?.savedNetworks.first.isConnected, isTrue);
+    expect(
+      overview.wifiStatus?.updatedAt,
+      DateTime.utc(2026, 12, 11, 8, 0, 0).toLocal(),
+    );
+    expect(overview.activeCommand?.id, 14);
+    expect(overview.activeCommand?.status, 'in_progress');
+    expect(
+      overview.activeCommand?.createdAt,
+      DateTime.utc(2026, 12, 11, 8, 1, 0).toLocal(),
+    );
+    expect(
+      overview.activeCommand?.expiresAt,
+      DateTime.utc(2026, 12, 11, 8, 11, 0).toLocal(),
+    );
+    expect(overview.recentCommands.first.friendlyErrorVi, contains('Sai mật khẩu'));
+  });
+
+  testWidgets('ControlTab renders WifiControlCard cleanly on 360x640 without overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final wifiOverview = WifiOverview.fromJson({
+      'device_id': 'ESP32_SOIL_01',
+      'wifi_status': {
+        'connected_ssid': 'VuonSauRieng_2.4G',
+        'rssi': -61,
+        'ap_ssid': 'SmartSoil-Setup-9F2A',
+        'saved_networks': [
+          {'ssid': 'VuonSauRieng_2.4G', 'rssi': -61, 'is_connected': true},
+        ],
+      },
+      'recent_commands': const [],
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: ControlTab(
+            controlState: null,
+            isControlBusy: false,
+            activeSession: null,
+            isSessionBusy: false,
+            wifiOverview: wifiOverview,
+            isWifiBusy: false,
+            onDeviceCommand: (String _, int? _, bool _, String _) async {},
+            onStartSession: (String _, bool _) async => true,
+            onStopSession: (_) async {},
+            onWifiCommand: (String _, String _, String? _, bool _) async => true,
+            onRefresh: () async {},
+          ),
+        ),
+      ),
+    );
+
+    await tester.scrollUntilVisible(
+      find.text('Quản lý Wi-Fi ESP32'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.byType(WifiControlCard), findsOneWidget);
+    expect(find.textContaining('VuonSauRieng_2.4G'), findsOneWidget);
+
+    await tester.tap(find.text('Quản lý Wi-Fi ESP32'));
+    await tester.pumpAndSettle();
+
+    final qrBtn = find.text('Cài đặt Wi-Fi khi ESP32 ngoại tuyến (QR)');
+    await tester.ensureVisible(qrBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Thêm sẵn'), findsOneWidget);
+    expect(find.text('Đổi ngay'), findsOneWidget);
+    expect(find.text('Quên'), findsOneWidget);
+
+    await tester.tap(qrBtn);
+    await tester.pumpAndSettle();
+    expect(find.byType(QrCodeView), findsOneWidget);
+    expect(find.text('Mở Cài đặt Wi-Fi'), findsOneWidget);
+  });
+
+  testWidgets('QrCodeView shows safe fallback instead of throwing on >134 byte input',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: QrCodeView(data: 'A' * 200, size: 180),
+        ),
+      ),
+    );
+    expect(find.text('Chuỗi QR quá dài'), findsOneWidget);
   });
 }

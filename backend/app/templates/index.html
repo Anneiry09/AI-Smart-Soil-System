@@ -652,6 +652,10 @@
 
             <div class="map-control-group">
               <div class="map-group-title">3. Ranh giới vùng và dọn điểm</div>
+              <div class="btn-row" style="align-items: center; justify-content: space-between;">
+                <span class="field-label" style="margin-bottom: 0;">Trạng thái ranh giới</span>
+                <span class="metric-badge badge-neutral" id="geo-boundary-status">Chưa chọn lô</span>
+              </div>
               <div>
                 <label class="field-label" for="geo-boundary-mode">Thuật toán dựng đa giác</label>
                 <select id="geo-boundary-mode" class="geo-select">
@@ -659,9 +663,32 @@
                   <option value="ordered">Theo thứ tự chốt điểm</option>
                 </select>
               </div>
-              <button type="button" class="btn btn-secondary btn-block" onclick="rebuildZoneBoundaryAction()">
+              <button type="button" class="btn btn-secondary btn-block" id="btn-rebuild-boundary" onclick="rebuildZoneBoundaryAction()">
                 <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i> Dựng ranh giới vùng
               </button>
+              <button type="button" class="btn btn-secondary btn-block" id="btn-toggle-boundary-lock" onclick="toggleBoundaryLockAction()" disabled>
+                <i class="fa-solid fa-lock" aria-hidden="true"></i> Khóa ranh giới
+              </button>
+              <button type="button" class="btn btn-secondary btn-block" id="btn-draw-boundary" onclick="toggleManualBoundaryMode()">
+                <i class="fa-solid fa-pen-ruler" aria-hidden="true"></i> Vẽ ranh giới thủ công
+              </button>
+              <div id="geo-draw-actions" class="status-feedback" style="display: none;">
+                <div class="btn-row" style="justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                  <strong>Chế độ vẽ thủ công</strong>
+                  <span class="mono-code" id="geo-draw-count">0 đỉnh</span>
+                </div>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="undoManualBoundaryVertex()">
+                    <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Hoàn tác đỉnh
+                  </button>
+                  <button type="button" class="btn btn-primary btn-sm" onclick="saveManualBoundaryAction()">
+                    <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Lưu đa giác
+                  </button>
+                  <button type="button" class="btn btn-danger-outline btn-sm" onclick="cancelManualBoundaryMode()">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i> Hủy vẽ
+                  </button>
+                </div>
+              </div>
               <button type="button" class="btn btn-danger-outline btn-block" onclick="clearManualPins()">
                 <i class="fa-solid fa-trash-can" aria-hidden="true"></i> Gỡ điểm chấm tay
               </button>
@@ -679,6 +706,117 @@
          =================================================================== -->
     <section id="panel-system" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-system" hidden>
       <div class="tab-stack">
+        <!-- QUẢN LÝ WI-FI ESP32 (ONLINE + OFFLINE QR SETUP) -->
+        <article class="surface-card" id="wifi-management-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-wifi" style="color: var(--accent-botanical);" aria-hidden="true"></i> Quản lý Wi-Fi ESP32 (Hybrid)</h2>
+              <p class="section-subtitle prose-limit">Quản lý mạng Wi-Fi đã lưu trong bộ nhớ NVS từ xa (có tự động rollback nếu mất kết nối máy chủ) và hướng dẫn cài đặt ngoại tuyến qua mã QR.</p>
+            </div>
+            <div class="wifi-status-chips">
+              <span class="ai-chip ai-chip-live">
+                <i class="fa-solid fa-signal" aria-hidden="true"></i>
+                <span>Đang dùng: <strong class="mono-code" id="wifi-connected-ssid">Chưa đồng bộ</strong></span>
+              </span>
+              <span class="metric-badge badge-neutral" id="wifi-connected-rssi">-- dBm</span>
+              <span class="ai-chip">
+                <i class="fa-solid fa-tower-broadcast" aria-hidden="true"></i>
+                <span>AP: <strong class="mono-code" id="wifi-ap-ssid-badge">SmartSoil-Setup-XXXX</strong></span>
+              </span>
+            </div>
+          </div>
+
+          <div class="wifi-grid">
+            <!-- Cột trái: Quản lý từ xa khi ESP32 Online -->
+            <div class="wifi-panel">
+              <h3 class="wifi-panel-title">
+                <i class="fa-solid fa-cloud-arrow-up" style="color: var(--accent-water);" aria-hidden="true"></i>
+                <span>Quản lý từ xa (ESP32 trực tuyến)</span>
+              </h3>
+
+              <div id="wifi-cmd-status" class="wifi-cmd-banner" style="display: none;"></div>
+
+              <div class="wifi-form">
+                <div>
+                  <label class="field-label" for="wifi-ssid-input">Tên mạng Wi-Fi 2.4 GHz (SSID)</label>
+                  <input type="text" id="wifi-ssid-input" class="geo-input" maxlength="32" placeholder="Ví dụ: VuonSauRieng_2.4G" autocomplete="off" />
+                </div>
+                <div>
+                  <label class="field-label" for="wifi-password-input">Mật khẩu Wi-Fi (để trống nếu mạng mở, hoặc 8–63 ký tự)</label>
+                  <div class="wifi-pass-wrap">
+                    <input type="password" id="wifi-password-input" class="geo-input" maxlength="63" placeholder="Nhập mật khẩu Wi-Fi" autocomplete="new-password" />
+                    <button type="button" class="btn btn-secondary btn-icon" onclick="toggleWifiPasswordVisibility()" title="Hiện hoặc ẩn mật khẩu" aria-label="Hiện hoặc ẩn mật khẩu">
+                      <i class="fa-solid fa-eye" id="wifi-password-eye-icon" aria-hidden="true"></i>
+                    </button>
+                  </div>
+                </div>
+                <div class="wifi-form-actions">
+                  <button type="button" class="btn btn-secondary" onclick="submitWifiCommand('add')">
+                    <i class="fa-solid fa-bookmark" aria-hidden="true"></i>
+                    <span>Thêm sẵn (Pre-save)</span>
+                  </button>
+                  <button type="button" class="btn btn-primary" onclick="submitWifiCommand('switch')">
+                    <i class="fa-solid fa-right-left" aria-hidden="true"></i>
+                    <span>Đổi Wi-Fi ngay (Switch + Rollback)</span>
+                  </button>
+                </div>
+                <div id="wifi-form-feedback" class="wifi-feedback" role="status"></div>
+              </div>
+
+              <div class="wifi-saved-section">
+                <div class="wifi-saved-head">
+                  <span>Mạng Wi-Fi đã lưu trên ESP32 (NVS)</span>
+                </div>
+                <div id="wifi-saved-list" class="wifi-saved-list">
+                  <div class="wifi-empty-note">Đang tải danh sách Wi-Fi đã lưu từ máy chủ...</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Cột phải: Cài đặt ngoại tuyến qua Captive Portal & QR -->
+            <div class="wifi-panel wifi-panel-offline">
+              <h3 class="wifi-panel-title">
+                <i class="fa-solid fa-qrcode" style="color: var(--accent-botanical);" aria-hidden="true"></i>
+                <span>Cài đặt ngoại tuyến (Captive Portal &amp; QR)</span>
+              </h3>
+
+              <ol class="wifi-offline-steps">
+                <li>Giữ nút <strong class="mono-code">BOOT</strong> trên mạch ESP32 trong <strong>3 giây</strong> để mở trạm phát cấu hình <em>(giữ <strong>10 giây</strong> để xóa sạch Wi-Fi cũ về mặc định)</em>.</li>
+                <li>Quét mã QR bên dưới bằng camera điện thoại để nối vào AP của ESP32. Khi điện thoại báo <strong>“Không có Internet”</strong>, hãy chọn <strong>“Giữ kết nối Wi-Fi này”</strong>.</li>
+                <li>Mở trang cấu hình <strong class="mono-code">192.168.4.1</strong> để chọn Wi-Fi 2.4 GHz mới. <em>(AP tự đóng sau 3 phút không có thao tác)</em>.</li>
+              </ol>
+
+              <div class="wifi-qr-layout">
+                <div class="wifi-qr-box">
+                  <div id="wifi-qr-container" class="wifi-qr-svg-wrap"></div>
+                  <div id="wifi-qr-caption" class="wifi-qr-caption mono-code">AP: SmartSoil-Setup-XXXX</div>
+                </div>
+
+                <div class="wifi-qr-fields">
+                  <div>
+                    <label class="field-label" for="wifi-ap-ssid-input">Tên AP của ESP32</label>
+                    <input type="text" id="wifi-ap-ssid-input" class="geo-input mono-code" value="SmartSoil-Setup-XXXX" placeholder="SmartSoil-Setup-XXXX" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="wifi-ap-pass-input">Mật khẩu AP cấu hình</label>
+                    <input type="text" id="wifi-ap-pass-input" class="geo-input mono-code" value="SmartSoil2026" placeholder="SmartSoil2026" />
+                  </div>
+                  <div class="wifi-qr-actions">
+                    <button type="button" class="btn btn-secondary btn-block" onclick="copyApPassword()">
+                      <i class="fa-solid fa-copy" aria-hidden="true"></i>
+                      <span id="wifi-copy-ap-label">Sao chép mật khẩu AP</span>
+                    </button>
+                    <a href="http://192.168.4.1" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-block">
+                      <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                      <span>Mở trang cấu hình (192.168.4.1)</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>
+
         <article class="surface-card">
           <div class="section-head">
             <div>
@@ -764,5 +902,6 @@
   <script src="/static/js/telemetry.js"></script>
   <script src="/static/js/ai.js"></script>
   <script src="/static/js/map.js"></script>
+  <script src="/static/js/wifi.js"></script>
 </body>
 </html>

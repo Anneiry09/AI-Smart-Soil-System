@@ -1,6 +1,7 @@
+import math
 from datetime import datetime
-from typing import Any, Dict, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class FarmCreate(BaseModel):
@@ -41,6 +42,8 @@ class ZoneResponse(BaseModel):
     notes: Optional[str]
     boundary_geojson: Optional[Dict[str, Any]] = None
     area_m2: Optional[float] = None
+    boundary_source: str = "auto"
+    boundary_locked: bool = False
     created_at: datetime
 
 
@@ -91,3 +94,90 @@ class DeviceLocationUpdate(BaseModel):
 
 class BoundaryRebuildRequest(BaseModel):
     mode: Literal["ordered", "convex_hull"] = "ordered"
+    force: bool = False
+
+
+class ManualBoundaryUpdate(BaseModel):
+    coordinates: List[List[float]] = Field(..., min_length=3)
+    boundary_locked: bool = True
+
+    @field_validator("coordinates")
+    @classmethod
+    def validate_coordinates(cls, coords: List[List[float]]) -> List[List[float]]:
+        validated: List[List[float]] = []
+        for idx, pt in enumerate(coords):
+            if not isinstance(pt, list) or len(pt) != 2:
+                raise ValueError(f"Đỉnh #{idx + 1} phải có dạng [lon, lat].")
+            lon = float(pt[0])
+            lat = float(pt[1])
+            if not (math.isfinite(lon) and math.isfinite(lat)):
+                raise ValueError(f"Tọa độ tại đỉnh #{idx + 1} không hợp lệ.")
+            if not (-180.0 <= lon <= 180.0):
+                raise ValueError(f"Kinh độ (lon) tại đỉnh #{idx + 1} phải trong [-180, 180].")
+            if not (-90.0 <= lat <= 90.0):
+                raise ValueError(f"Vĩ độ (lat) tại đỉnh #{idx + 1} phải trong [-90, 90].")
+            validated.append([lon, lat])
+        return validated
+
+
+class BoundaryLockUpdate(BaseModel):
+    boundary_locked: bool
+
+
+class WifiSavedNetworkItem(BaseModel):
+    ssid: str = Field(..., min_length=1, max_length=64)
+    rssi: Optional[int] = None
+    is_connected: bool = False
+
+
+class WifiStatusPayload(BaseModel):
+    connected_ssid: Optional[str] = Field(None, max_length=64)
+    rssi: Optional[int] = None
+    ap_ssid: Optional[str] = Field(None, max_length=64)
+    saved_networks: List[WifiSavedNetworkItem] = Field(default_factory=list)
+    updated_at: Optional[str] = None
+
+
+class WifiSyncRequest(BaseModel):
+    connected_ssid: Optional[str] = Field(None, max_length=64)
+    rssi: Optional[int] = None
+    ap_ssid: Optional[str] = Field(None, max_length=64)
+    saved_networks: List[WifiSavedNetworkItem] = Field(default_factory=list)
+
+
+class WifiCommandCreate(BaseModel):
+    action: Literal["add", "switch", "forget"]
+    ssid: str = Field(..., min_length=1, max_length=64)
+    password: Optional[str] = None
+    confirm_disconnect: bool = False
+    ttl_seconds: int = Field(default=600, ge=300, le=600)
+
+
+class WifiCommandAckRequest(BaseModel):
+    success: bool
+    error_code: Optional[str] = Field(None, max_length=40)
+    error_message: Optional[str] = Field(None, max_length=255)
+    wifi_status: Optional[WifiSyncRequest] = None
+
+
+class WifiCommandResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    device_id: str
+    action: str
+    ssid: str
+    confirm_disconnect: bool = False
+    status: str
+    error_code: Optional[str] = None
+    error_message: Optional[str] = None
+    created_at: datetime
+    expires_at: datetime
+    acked_at: Optional[datetime] = None
+
+
+class WifiOverviewResponse(BaseModel):
+    device_id: str
+    wifi_status: Optional[WifiStatusPayload] = None
+    active_command: Optional[WifiCommandResponse] = None
+    recent_commands: List[WifiCommandResponse] = Field(default_factory=list)

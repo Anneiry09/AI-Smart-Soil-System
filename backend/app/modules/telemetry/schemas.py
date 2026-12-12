@@ -167,6 +167,15 @@ class DeviceControlCommand(BaseModel):
     is_field_soil: Optional[bool] = Field(default=None, description="Đất thực địa chạy AI (True) hay mẫu thử nghiệm (False)")
 
 
+class PendingWifiCommandPayload(BaseModel):
+    id: int
+    action: Literal["add", "switch", "forget"]
+    ssid: str
+    password: Optional[str] = None
+    confirm_disconnect: bool = False
+    expires_at: datetime
+
+
 class DeviceControlState(BaseModel):
     device_id: str
     is_measuring: bool
@@ -182,6 +191,7 @@ class DeviceControlState(BaseModel):
     is_field_soil: bool = True
     last_seen_at: Optional[datetime] = None
     is_online: bool = False
+    pending_wifi_command: Optional[PendingWifiCommandPayload] = None
 
 
 class RawDeleteResponse(BaseModel):

@@ -344,6 +344,25 @@
     const noteEl = document.getElementById('esp32-ctrl-note');
     if (!ctrl) return;
 
+    if (typeof SD.setDeviceMeasuring === 'function') {
+      SD.setDeviceMeasuring(Boolean(ctrl.is_measuring));
+    }
+
+    const pill = document.getElementById('device-pill');
+    const dot = document.getElementById('pill-dot');
+    const pillText = document.getElementById('pill-text');
+    if (typeof ctrl.is_online === 'boolean') {
+      if (ctrl.is_online) {
+        if (pill) pill.className = 'status-pill pill-online';
+        if (dot) dot.className = 'status-dot dot-green';
+        if (pillText) pillText.textContent = 'Trực tuyến: ESP32';
+      } else if (SD.getActiveTab && SD.getActiveTab() !== 'overview' && SD.getActiveTab() !== 'analytics') {
+        if (pill) pill.className = 'status-pill pill-offline';
+        if (dot) dot.className = 'status-dot dot-red';
+        if (pillText) pillText.textContent = 'Ngoại tuyến (ESP32)';
+      }
+    }
+
     const batchSize = ctrl.batch_size || 10;
     const collected = ctrl.collected_in_batch || 0;
     const pct = Math.min(100, Math.round((collected / batchSize) * 100));

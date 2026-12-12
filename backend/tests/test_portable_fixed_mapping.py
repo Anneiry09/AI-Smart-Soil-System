@@ -370,3 +370,177 @@ def test_map_summary_skips_fixed_device_records_with_null_coordinates(client):
     body = summary.json()
     assert body["point_count"] == 0
     assert all(p["latitude"] is not None and p["longitude"] is not None for p in body["points"])
+
+
+def test_manual_boundary_polygon_lock_and_self_intersection_guards(client):
+    farm = client.post("/api/v1/farms/", json={"name": "Vuon Manual Poly"}).json()
+    zone = client.post(f"/api/v1/farms/{farm['id']}/zones", json={"name": "Lo Hinh L"}).json()
+    zone_id = zone["id"]
+
+    # Pin 4 points in self-intersecting bowtie order
+    bowtie_pts = [
+        (10.9500, 106.8400),
+        (10.9504, 106.8404),
+        (10.9500, 106.8404),
+        (10.9504, 106.8400),
+    ]
+    for idx, (lat, lon) in enumerate(bowtie_pts, 1):
+        ing = client.post("/api/v1/telemetry/", json={
+            "device_id": "ESP32_BOWTIE",
+            "moisture": 55.0,
+            "temperature": 27.5,
+            "ec": 720.0,
+            "ph": 6.5,
+            "nitrogen": 50.0,
+            "phosphorus": 25.0,
+            "potassium": 80.0,
+            "sample_count": 10,
+        })
+        assert ing.status_code == 201
+        pin = client.post("/api/v1/telemetry/pin-point", json={
+            "device_id": "ESP32_BOWTIE",
+            "telemetry_record_id": ing.json()["record_id"],
+            "zone_id": zone_id,
+            "latitude": lat,
+            "longitude": lon,
+            "point_label": f"Đỉnh {idx}",
+        })
+        assert pin.status_code == 201
+
+    # 1. rebuild(mode="ordered") on bowtie order -> 400
+    bad_ordered = client.post(
+        f"/api/v1/farms/zones/{zone_id}/boundary/rebuild",
+        json={"mode": "ordered"},
+    )
+    assert bad_ordered.status_code == 400
+
+    # 2. PUT /boundary with self-intersecting polygon -> 400
+    bad_manual = client.put(
+        f"/api/v1/farms/zones/{zone_id}/boundary",
+        json={
+            "coordinates": [
+                [106.8400, 10.9500],
+                [106.8404, 10.9504],
+                [106.8404, 10.9500],
+                [106.8400, 10.9504],
+            ],
+            "boundary_locked": True,
+        },
+    )
+    assert bad_manual.status_code == 400
+
+    # 3. PUT /boundary with valid L-shaped concave polygon -> 200, manual & locked
+    l_coords = [
+        [106.8400, 10.9500],
+        [106.8404, 10.9500],
+        [106.8404, 10.9502],
+        [106.8402, 10.9502],
+        [106.8402, 10.9504],
+        [106.8400, 10.9504],
+    ]
+    put_res = client.put(
+        f"/api/v1/farms/zones/{zone_id}/boundary",
+        json={"coordinates": l_coords, "boundary_locked": True},
+    )
+    assert put_res.status_code == 200
+    pdata = put_res.json()
+    assert pdata["boundary_source"] == "manual"
+    assert pdata["boundary_locked"] is True
+    assert pdata["vertex_count"] == 6
+    assert pdata["area_m2"] > 0
+    assert pdata["boundary_geojson"]["type"] == "Polygon"
+
+    summary = client.get(f"/api/v1/farms/zones/{zone_id}/map-summary").json()
+    assert summary["boundary_source"] == "manual"
+    assert summary["boundary_locked"] is True
+
+    # 4. Locked boundary refuses rebuild -> 409 Conflict
+    locked_reb = client.post(
+        f"/api/v1/farms/zones/{zone_id}/boundary/rebuild",
+        json={"mode": "convex_hull"},
+    )
+    assert locked_reb.status_code == 409
+
+    # 5. Force rebuild overrides lock -> 200, resets boundary_source="auto"
+    force_reb = client.post(
+        f"/api/v1/farms/zones/{zone_id}/boundary/rebuild",
+        json={"mode": "convex_hull", "force": True},
+    )
+    assert force_reb.status_code == 200
+    assert force_reb.json()["boundary_source"] == "auto"
+    assert force_reb.json()["boundary_locked"] is False
+
+    # 6. Lock via PATCH, verify 409, then unlock via PATCH and rebuild succeeds
+    lock_on = client.patch(
+        f"/api/v1/farms/zones/{zone_id}/boundary/lock",
+        json={"boundary_locked": True},
+    )
+    assert lock_on.status_code == 200
+    assert lock_on.json()["boundary_locked"] is True
+    assert client.post(
+        f"/api/v1/farms/zones/{zone_id}/boundary/rebuild",
+        json={"mode": "convex_hull"},
+    ).status_code == 409
+
+    lock_off = client.patch(
+        f"/api/v1/farms/zones/{zone_id}/boundary/lock",
+        json={"boundary_locked": False},
+    )
+    assert lock_off.status_code == 200
+    assert lock_off.json()["boundary_locked"] is False
+
+    reb_ok = client.post(
+        f"/api/v1/farms/zones/{zone_id}/boundary/rebuild",
+        json={"mode": "convex_hull"},
+    )
+    assert reb_ok.status_code == 200
+    assert reb_ok.json()["boundary_source"] == "auto"
+    assert reb_ok.json()["boundary_locked"] is False
+
+
+def test_manual_boundary_and_lock_enforce_admin_api_key(client, monkeypatch):
+    from app.core.config import settings
+
+    farm = client.post("/api/v1/farms/", json={"name": "Vuon Auth"}).json()
+    zone = client.post(f"/api/v1/farms/{farm['id']}/zones", json={"name": "Lo Auth"}).json()
+    zone_id = zone["id"]
+
+    monkeypatch.setattr(settings, "ADMIN_API_KEY", "boundary-admin-secret")
+    valid_poly = {
+        "coordinates": [
+            [106.8400, 10.9500],
+            [106.8404, 10.9500],
+            [106.8404, 10.9504],
+        ],
+        "boundary_locked": True,
+    }
+
+    assert client.put(f"/api/v1/farms/zones/{zone_id}/boundary", json=valid_poly).status_code == 401
+    assert client.put(
+        f"/api/v1/farms/zones/{zone_id}/boundary",
+        json=valid_poly,
+        headers={"X-Admin-Key": "wrong-key"},
+    ).status_code == 403
+
+    assert client.patch(
+        f"/api/v1/farms/zones/{zone_id}/boundary/lock",
+        json={"boundary_locked": True},
+    ).status_code == 401
+    assert client.patch(
+        f"/api/v1/farms/zones/{zone_id}/boundary/lock",
+        json={"boundary_locked": True},
+        headers={"X-Admin-Key": "wrong-key"},
+    ).status_code == 403
+
+    headers = {"X-Admin-Key": "boundary-admin-secret"}
+    assert client.put(
+        f"/api/v1/farms/zones/{zone_id}/boundary",
+        json=valid_poly,
+        headers=headers,
+    ).status_code == 200
+    assert client.patch(
+        f"/api/v1/farms/zones/{zone_id}/boundary/lock",
+        json={"boundary_locked": False},
+        headers=headers,
+    ).status_code == 200
+

@@ -4,6 +4,7 @@ import '../models/ai_recommendation.dart';
 import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
+import '../models/wifi_management.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import 'control_tab.dart';
@@ -17,6 +18,7 @@ class AppShellScreen extends StatefulWidget {
   final AiRecommendation? initialAi;
   final DeviceControlState? initialControl;
   final MeasurementSession? initialSession;
+  final WifiOverview? initialWifiOverview;
   final List<SoilData>? initialHistory;
   final List<RawSoilData>? initialRawHistory;
 
@@ -27,6 +29,7 @@ class AppShellScreen extends StatefulWidget {
     this.initialAi,
     this.initialControl,
     this.initialSession,
+    this.initialWifiOverview,
     this.initialHistory,
     this.initialRawHistory,
   });
@@ -35,7 +38,7 @@ class AppShellScreen extends StatefulWidget {
   State<AppShellScreen> createState() => _AppShellScreenState();
 }
 
-class _AppShellScreenState extends State<AppShellScreen> {
+class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObserver {
   int _selectedTabIndex = 0;
   bool _hasOpenedMapTab = false;
   int _mapRefreshToken = 0;
@@ -47,8 +50,11 @@ class _AppShellScreenState extends State<AppShellScreen> {
   AiRecommendation? _aiRecommendation;
   MeasurementSession? _activeSession;
   bool _isSessionBusy = false;
+  WifiOverview? _wifiOverview;
+  bool _isWifiBusy = false;
   bool _isLoading = false;
   bool _isFetching = false;
+  bool _isAppForeground = true;
   String? _errorMessage;
   Timer? _autoRefreshTimer;
   bool _isAutoRefresh = true;
@@ -57,30 +63,55 @@ class _AppShellScreenState extends State<AppShellScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _latestData = widget.initialLatest;
     _aiRecommendation = widget.initialAi;
     _controlState = widget.initialControl;
     _activeSession = widget.initialSession;
+    _wifiOverview = widget.initialWifiOverview;
     _history = List<SoilData>.from(widget.initialHistory ?? const []);
     _rawHistory = List<RawSoilData>.from(widget.initialRawHistory ?? const []);
     _isLoading = widget.enableAutoFetch && _latestData == null;
 
     if (widget.enableAutoFetch) {
       _loadData();
-      _startTimer();
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = null;
     super.dispose();
   }
 
-  void _startTimer() {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      _isAppForeground = false;
+      _autoRefreshTimer?.cancel();
+      _autoRefreshTimer = null;
+    } else if (state == AppLifecycleState.resumed) {
+      _isAppForeground = true;
+      if (_isAutoRefresh && widget.enableAutoFetch) {
+        _loadData(silent: true);
+      }
+    }
+  }
+
+  Duration get _currentPollInterval => (_controlState?.isMeasuring == true)
+      ? const Duration(seconds: 5)
+      : const Duration(seconds: 15);
+
+  void _scheduleNextRefresh() {
     _autoRefreshTimer?.cancel();
-    if (_isAutoRefresh && widget.enableAutoFetch) {
-      _autoRefreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+    _autoRefreshTimer = null;
+    if (_isAutoRefresh && widget.enableAutoFetch && _isAppForeground && mounted) {
+      _autoRefreshTimer = Timer(_currentPollInterval, () {
         _loadData(silent: true);
       });
     }
@@ -89,19 +120,38 @@ class _AppShellScreenState extends State<AppShellScreen> {
   void _toggleAutoRefresh() {
     setState(() {
       _isAutoRefresh = !_isAutoRefresh;
-      _startTimer();
+      if (_isAutoRefresh) {
+        _scheduleNextRefresh();
+      } else {
+        _autoRefreshTimer?.cancel();
+        _autoRefreshTimer = null;
+      }
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(_isAutoRefresh ? 'Đã bật tự làm mới mỗi 5 giây' : 'Đã tắt tự làm mới'),
+        content: Text(
+          _isAutoRefresh
+              ? 'Đã bật tự làm mới (5s khi đo / 15s khi chờ)'
+              : 'Đã tắt tự làm mới',
+        ),
         duration: const Duration(seconds: 1),
       ),
     );
   }
 
+  Future<T?> _safeFetch<T>(Future<T> Function() fn, T? fallback) async {
+    try {
+      return await fn();
+    } catch (_) {
+      return fallback;
+    }
+  }
+
   Future<void> _loadData({bool silent = false}) async {
     if (_isFetching) return;
     _isFetching = true;
+    _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = null;
 
     if (!silent && mounted) {
       setState(() {
@@ -110,23 +160,70 @@ class _AppShellScreenState extends State<AppShellScreen> {
       });
     }
 
+    final deviceId = _latestData?.deviceId ?? 'ESP32_SOIL_01';
+    final bool isFullLoad = !silent || _latestData == null;
+
     try {
-      final SoilData? latest = await ApiService.fetchLatestTelemetry();
-      final history = await ApiService.fetchTelemetryHistory(limit: 12);
-      final aiRec = await ApiService.fetchAiRecommendation();
+      SoilData? latest = _latestData;
+      List<SoilData> history = _history;
+      List<RawSoilData> rawList = _rawHistory;
+      AiRecommendation? aiRec = _aiRecommendation;
       MeasurementSession? activeSess = _activeSession;
       DeviceControlState? ctrlState = _controlState;
-      List<RawSoilData> rawList = _rawHistory;
-      try {
-        final sessions = await ApiService.fetchSessions();
-        activeSess = sessions.where((s) => s.isActive).firstOrNull;
-      } catch (_) {}
-      try {
-        ctrlState = await ApiService.fetchDeviceControl();
-      } catch (_) {}
-      try {
-        rawList = await ApiService.fetchRawTelemetryHistory(limit: 25);
-      } catch (_) {}
+      WifiOverview? wifiOver = _wifiOverview;
+
+      if (isFullLoad) {
+        final results = await Future.wait<dynamic>([
+          ApiService.fetchLatestTelemetry(deviceId: deviceId),
+          _safeFetch(() => ApiService.fetchTelemetryHistory(deviceId: deviceId, limit: 12), _history),
+          _safeFetch(() => ApiService.fetchAiRecommendation(deviceId: deviceId), _aiRecommendation),
+          _safeFetch(() async {
+            final sessions = await ApiService.fetchSessions(deviceId: deviceId);
+            return sessions.where((s) => s.isActive).firstOrNull;
+          }, _activeSession),
+          _safeFetch(() => ApiService.fetchDeviceControl(deviceId: deviceId), _controlState),
+          _safeFetch(() => ApiService.fetchRawTelemetryHistory(deviceId: deviceId, limit: 25), _rawHistory),
+          _safeFetch(() => ApiService.fetchDeviceWifiOverview(deviceId: deviceId), _wifiOverview),
+        ]);
+        latest = results[0] as SoilData?;
+        history = (results[1] as List<SoilData>?) ?? _history;
+        aiRec = results[2] as AiRecommendation?;
+        activeSess = results[3] as MeasurementSession?;
+        ctrlState = results[4] as DeviceControlState?;
+        rawList = (results[5] as List<RawSoilData>?) ?? _rawHistory;
+        wifiOver = results[6] as WifiOverview?;
+      } else {
+        final futures = <Future<void>>[
+          _safeFetch(() => ApiService.fetchDeviceControl(deviceId: deviceId), _controlState)
+              .then((v) => ctrlState = v),
+        ];
+
+        if (_selectedTabIndex == 0) {
+          futures.addAll([
+            ApiService.fetchLatestTelemetry(deviceId: deviceId).then((v) => latest = v),
+            _safeFetch(() => ApiService.fetchAiRecommendation(deviceId: deviceId), _aiRecommendation)
+                .then((v) => aiRec = v),
+          ]);
+        } else if (_selectedTabIndex == 1) {
+          futures.addAll([
+            _safeFetch(() async {
+              final sessions = await ApiService.fetchSessions(deviceId: deviceId);
+              return sessions.where((s) => s.isActive).firstOrNull;
+            }, _activeSession).then((v) => activeSess = v),
+            _safeFetch(() => ApiService.fetchDeviceWifiOverview(deviceId: deviceId), _wifiOverview)
+                .then((v) => wifiOver = v),
+          ]);
+        } else if (_selectedTabIndex == 3) {
+          futures.addAll([
+            _safeFetch(() => ApiService.fetchTelemetryHistory(deviceId: deviceId, limit: 12), _history)
+                .then((v) => history = v ?? _history),
+            _safeFetch(() => ApiService.fetchRawTelemetryHistory(deviceId: deviceId, limit: 25), _rawHistory)
+                .then((v) => rawList = v ?? _rawHistory),
+          ]);
+        }
+
+        await Future.wait(futures);
+      }
 
       if (mounted) {
         setState(() {
@@ -136,6 +233,7 @@ class _AppShellScreenState extends State<AppShellScreen> {
           _controlState = ctrlState;
           _aiRecommendation = aiRec;
           _activeSession = activeSess;
+          _wifiOverview = wifiOver;
           _isLoading = false;
           _errorMessage = null;
         });
@@ -151,6 +249,7 @@ class _AppShellScreenState extends State<AppShellScreen> {
       }
     } finally {
       _isFetching = false;
+      _scheduleNextRefresh();
     }
   }
 
@@ -232,6 +331,46 @@ class _AppShellScreenState extends State<AppShellScreen> {
       }
     } finally {
       if (mounted) setState(() => _isSessionBusy = false);
+    }
+  }
+
+  Future<bool> _handleWifiCommand(
+    String action,
+    String ssid,
+    String? password,
+    bool confirmDisconnect,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _isWifiBusy = true);
+    try {
+      final cmd = await ApiService.sendDeviceWifiCommand(
+        deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+        action: action,
+        ssid: ssid,
+        password: password,
+        confirmDisconnect: confirmDisconnect,
+      );
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Đã gửi lệnh ${cmd.actionLabelVi} "${cmd.ssid}" (#${cmd.id})'),
+          ),
+        );
+        _loadData(silent: true);
+      }
+      return true;
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceAll('Exception: ', '')),
+            backgroundColor: AppColors.dangerDot,
+          ),
+        );
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _isWifiBusy = false);
     }
   }
 
@@ -374,7 +513,9 @@ class _AppShellScreenState extends State<AppShellScreen> {
                 showDot: true,
               ),
               IconButton(
-                tooltip: _isAutoRefresh ? 'Đang tự làm mới (5s)' : 'Tự làm mới đang tắt',
+                tooltip: _isAutoRefresh
+                    ? 'Đang tự làm mới (${_currentPollInterval.inSeconds}s)'
+                    : 'Tự làm mới đang tắt',
                 icon: Icon(
                   _isAutoRefresh ? Icons.sync_rounded : Icons.sync_disabled_rounded,
                   color: _isAutoRefresh ? AppColors.botanical : AppColors.inkMuted,
@@ -415,9 +556,12 @@ class _AppShellScreenState extends State<AppShellScreen> {
             isControlBusy: _isControlBusy,
             activeSession: _activeSession,
             isSessionBusy: _isSessionBusy,
+            wifiOverview: _wifiOverview,
+            isWifiBusy: _isWifiBusy,
             onDeviceCommand: _handleDeviceCommand,
             onStartSession: _handleStartSession,
             onStopSession: _handleStopSession,
+            onWifiCommand: _handleWifiCommand,
             onRefresh: () => _loadData(),
           ),
           _hasOpenedMapTab
@@ -444,10 +588,15 @@ class _AppShellScreenState extends State<AppShellScreen> {
         ),
         child: NavigationBar(
           selectedIndex: _selectedTabIndex,
-          onDestinationSelected: (idx) => setState(() {
-            _selectedTabIndex = idx;
-            if (idx == 2) _hasOpenedMapTab = true;
-          }),
+          onDestinationSelected: (idx) {
+            setState(() {
+              _selectedTabIndex = idx;
+              if (idx == 2) _hasOpenedMapTab = true;
+            });
+            if (widget.enableAutoFetch) {
+              _loadData(silent: true);
+            }
+          },
           destinations: const [
             NavigationDestination(
               icon: Icon(Icons.dashboard_outlined),

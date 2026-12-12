@@ -11,6 +11,11 @@
   let cachedZones = [];
   let cachedUnpinnedMedians = [];
   let isPinSubmitting = false;
+  let isDrawingBoundary = false;
+  let manualBoundaryLatLngs = [];
+  let manualDrawLayer = null;
+  let currentZoneBoundaryLocked = false;
+  let currentZoneBoundarySource = 'auto';
 
   function setStatusMessage(htmlContent, level) {
     const statusEl = document.getElementById('geo-checkin-status');
@@ -160,8 +165,13 @@
     });
     L.control.layers({ 'Ảnh vệ tinh (Esri)': sat, 'Bản đồ đường (OSM)': osm }).addTo(soilMap);
     mapLayerGroup = L.layerGroup().addTo(soilMap);
+    manualDrawLayer = L.layerGroup().addTo(soilMap);
 
     soilMap.on('click', (e) => {
+      if (isDrawingBoundary) {
+        addManualBoundaryVertex(e.latlng.lat, e.latlng.lng);
+        return;
+      }
       placeOrMoveDraggablePin(e.latlng.lat, e.latlng.lng, false);
       setStatusMessage(
         `Đã đặt ghim tại (${e.latlng.lat.toFixed(6)}, ${e.latlng.lng.toFixed(
@@ -270,6 +280,9 @@
   }
 
   function onZoneSelectionChange() {
+    if (isDrawingBoundary) {
+      cancelManualBoundaryMode(true);
+    }
     mapInitializedBounds = false;
     pendingBounds = null;
     refreshSoilMap();
@@ -330,6 +343,9 @@
       await loadZonesDropdown();
       const sel = document.getElementById('geo-zone-select');
       if (sel) sel.value = String(createdZone.id);
+      if (isDrawingBoundary) {
+        cancelManualBoundaryMode(true);
+      }
       setStatusMessage(
         `Đã tạo vùng "${SD.escapeHtml(createdZone.name)}" (#${createdZone.id}).`,
         'ok'
@@ -477,11 +493,251 @@
     }
   }
 
+  function renderBoundaryControlsState(hasZoneSelected) {
+    const statusBadge = document.getElementById('geo-boundary-status');
+    const lockBtn = document.getElementById('btn-toggle-boundary-lock');
+    const rebuildBtn = document.getElementById('btn-rebuild-boundary');
+    const drawBtn = document.getElementById('btn-draw-boundary');
+
+    if (!hasZoneSelected) {
+      if (statusBadge) {
+        statusBadge.className = 'metric-badge badge-neutral';
+        statusBadge.textContent = 'Chưa chọn lô';
+      }
+      if (lockBtn) {
+        lockBtn.disabled = true;
+        lockBtn.innerHTML = '<i class="fa-solid fa-lock" aria-hidden="true"></i> Khóa ranh giới';
+      }
+      if (rebuildBtn) {
+        rebuildBtn.disabled = false;
+        rebuildBtn.title = '';
+      }
+      if (drawBtn) {
+        drawBtn.disabled = false;
+      }
+      return;
+    }
+
+    const srcLabel = currentZoneBoundarySource === 'manual' ? 'Thủ công' : 'Tự động';
+    if (statusBadge) {
+      if (currentZoneBoundaryLocked) {
+        statusBadge.className = 'metric-badge badge-warning';
+        statusBadge.textContent = `${srcLabel} • Đã khóa`;
+      } else {
+        statusBadge.className = 'metric-badge badge-optimal';
+        statusBadge.textContent = srcLabel;
+      }
+    }
+
+    if (lockBtn) {
+      lockBtn.disabled = false;
+      lockBtn.innerHTML = currentZoneBoundaryLocked
+        ? '<i class="fa-solid fa-lock-open" aria-hidden="true"></i> Mở khóa ranh giới'
+        : '<i class="fa-solid fa-lock" aria-hidden="true"></i> Khóa ranh giới';
+    }
+
+    if (rebuildBtn) {
+      rebuildBtn.disabled = currentZoneBoundaryLocked;
+      rebuildBtn.title = currentZoneBoundaryLocked
+        ? 'Ranh giới đang bị khóa — hãy mở khóa trước khi dựng lại'
+        : 'Dựng lại ranh giới từ các điểm đo trong lô';
+    }
+  }
+
+  function renderManualBoundaryPreview() {
+    if (!manualDrawLayer) return;
+    manualDrawLayer.clearLayers();
+
+    const countEl = document.getElementById('geo-draw-count');
+    if (countEl) {
+      countEl.textContent = `${manualBoundaryLatLngs.length} đỉnh`;
+    }
+
+    if (manualBoundaryLatLngs.length >= 3) {
+      L.polygon(manualBoundaryLatLngs, {
+        color: '#157347',
+        weight: 2.5,
+        dashArray: '6, 4',
+        fillColor: '#157347',
+        fillOpacity: 0.16,
+      }).addTo(manualDrawLayer);
+    } else if (manualBoundaryLatLngs.length === 2) {
+      L.polyline(manualBoundaryLatLngs, {
+        color: '#157347',
+        weight: 2.5,
+        dashArray: '6, 4',
+      }).addTo(manualDrawLayer);
+    }
+
+    manualBoundaryLatLngs.forEach((ll, idx) => {
+      L.circleMarker(ll, {
+        radius: 6,
+        color: '#FFFFFF',
+        weight: 2,
+        fillColor: '#157347',
+        fillOpacity: 1,
+      })
+        .bindTooltip(`Đỉnh ${idx + 1}`, { direction: 'top', offset: [0, -6] })
+        .addTo(manualDrawLayer);
+    });
+  }
+
+  function addManualBoundaryVertex(lat, lon) {
+    manualBoundaryLatLngs.push([lat, lon]);
+    renderManualBoundaryPreview();
+    setStatusMessage(
+      `Đã thêm đỉnh #${manualBoundaryLatLngs.length} (${lat.toFixed(6)}, ${lon.toFixed(
+        6
+      )}). Cần tối thiểu 3 đỉnh rồi bấm "Lưu đa giác".`,
+      'ok'
+    );
+  }
+
+  function setManualDrawUiActive(active) {
+    isDrawingBoundary = active;
+    const drawToolbar = document.getElementById('geo-draw-actions');
+    const drawBtn = document.getElementById('btn-draw-boundary');
+    const mapBox = document.getElementById('soil-leaflet-map');
+    if (drawToolbar) {
+      drawToolbar.style.display = active ? '' : 'none';
+    }
+    if (drawBtn) {
+      drawBtn.innerHTML = active
+        ? '<i class="fa-solid fa-pen-ruler" aria-hidden="true"></i> Đang vẽ ranh giới...'
+        : '<i class="fa-solid fa-pen-ruler" aria-hidden="true"></i> Vẽ ranh giới thủ công';
+    }
+    if (mapBox) {
+      mapBox.style.cursor = active ? 'crosshair' : '';
+    }
+  }
+
+  function toggleManualBoundaryMode() {
+    if (isDrawingBoundary) {
+      cancelManualBoundaryMode();
+      return;
+    }
+    const zoneIdRaw = document.getElementById('geo-zone-select')?.value;
+    if (!zoneIdRaw) {
+      setStatusMessage(
+        'Hãy chọn một lô hoặc vùng cụ thể (hoặc bấm Tạo lô mới) trước khi vẽ ranh giới thủ công.',
+        'warn'
+      );
+      return;
+    }
+    initSoilMap();
+    manualBoundaryLatLngs = [];
+    setManualDrawUiActive(true);
+    renderManualBoundaryPreview();
+    setStatusMessage(
+      'Chế độ vẽ ranh giới thủ công: click lần lượt các góc khu đất trên bản đồ (tối thiểu 3 đỉnh), sau đó bấm "Lưu đa giác".',
+      'warn'
+    );
+  }
+
+  function undoManualBoundaryVertex() {
+    if (!isDrawingBoundary || manualBoundaryLatLngs.length === 0) return;
+    manualBoundaryLatLngs.pop();
+    renderManualBoundaryPreview();
+    setStatusMessage(
+      `Đã hoàn tác đỉnh cuối (còn ${manualBoundaryLatLngs.length} đỉnh).`,
+      'warn'
+    );
+  }
+
+  function cancelManualBoundaryMode(silent = false) {
+    manualBoundaryLatLngs = [];
+    setManualDrawUiActive(false);
+    if (manualDrawLayer) {
+      manualDrawLayer.clearLayers();
+    }
+    const countEl = document.getElementById('geo-draw-count');
+    if (countEl) countEl.textContent = '0 đỉnh';
+    if (!silent) {
+      setStatusMessage('Đã hủy chế độ vẽ ranh giới thủ công.', '');
+    }
+  }
+
+  async function saveManualBoundaryAction() {
+    const zoneIdRaw = document.getElementById('geo-zone-select')?.value;
+    if (!zoneIdRaw) {
+      setStatusMessage('Vui lòng chọn lô trồng trước khi lưu đa giác ranh giới.', 'warn');
+      return;
+    }
+    if (manualBoundaryLatLngs.length < 3) {
+      setStatusMessage(
+        `Cần tối thiểu 3 đỉnh để lưu đa giác (hiện có ${manualBoundaryLatLngs.length} đỉnh).`,
+        'warn'
+      );
+      return;
+    }
+    try {
+      const res = await SD.adminFetch(`/api/v1/farms/zones/${zoneIdRaw}/boundary`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          coordinates: manualBoundaryLatLngs.map(([lat, lon]) => [lon, lat]),
+          boundary_locked: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      cancelManualBoundaryMode(true);
+      setStatusMessage(
+        `Đã lưu ranh giới thủ công (${data.vertex_count} đỉnh, ${formatAreaDisplay(
+          data.area_m2
+        )}) và tự động khóa chống ghi đè.`,
+        'ok'
+      );
+      mapInitializedBounds = false;
+      pendingBounds = null;
+      await refreshSoilMap();
+    } catch (err) {
+      setStatusMessage(SD.escapeHtml(err.message), 'err');
+    }
+  }
+
+  async function toggleBoundaryLockAction() {
+    const zoneIdRaw = document.getElementById('geo-zone-select')?.value;
+    if (!zoneIdRaw) {
+      setStatusMessage('Hãy chọn một lô trồng trước khi khóa/mở khóa ranh giới.', 'warn');
+      return;
+    }
+    const nextLocked = !currentZoneBoundaryLocked;
+    try {
+      const res = await SD.adminFetch(`/api/v1/farms/zones/${zoneIdRaw}/boundary/lock`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ boundary_locked: nextLocked }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      currentZoneBoundaryLocked = Boolean(data.boundary_locked);
+      currentZoneBoundarySource = data.boundary_source || currentZoneBoundarySource;
+      renderBoundaryControlsState(true);
+      setStatusMessage(
+        currentZoneBoundaryLocked
+          ? 'Đã khóa ranh giới khu đất (chống ghi đè khi dựng lại tự động).'
+          : 'Đã mở khóa ranh giới khu đất — có thể dựng lại tự động.',
+        'ok'
+      );
+      await refreshSoilMap();
+    } catch (err) {
+      setStatusMessage(SD.escapeHtml(err.message), 'err');
+    }
+  }
+
   async function rebuildZoneBoundaryAction() {
     const zoneIdRaw = document.getElementById('geo-zone-select')?.value;
     if (!zoneIdRaw) {
       setStatusMessage(
         'Hãy chọn một lô hoặc vùng cụ thể (hoặc bấm Tạo lô mới) để dựng ranh giới diện tích.',
+        'warn'
+      );
+      return;
+    }
+    if (currentZoneBoundaryLocked) {
+      setStatusMessage(
+        'Ranh giới khu đất đang bị khóa. Hãy bấm "Mở khóa ranh giới" trước khi dựng lại.',
         'warn'
       );
       return;
@@ -576,12 +832,16 @@
         const res = await fetch(`/api/v1/farms/zones/${zoneIdRaw}/map-summary`);
         if (!res.ok) return;
         const summary = await res.json();
+        currentZoneBoundaryLocked = Boolean(summary.boundary_locked);
+        currentZoneBoundarySource = summary.boundary_source || 'auto';
+        renderBoundaryControlsState(true);
 
         if (areaEl) {
           const areaTxt = summary.area_m2
             ? formatAreaDisplay(summary.area_m2)
             : 'Chưa dựng đa giác';
-          areaEl.textContent = `${summary.point_count} điểm — ${areaTxt}`;
+          const lockSuffix = currentZoneBoundaryLocked ? ' • Đã khóa' : '';
+          areaEl.textContent = `${summary.point_count} điểm — ${areaTxt}${lockSuffix}`;
         }
 
         if (summary.boundary_geojson && summary.boundary_geojson.type === 'Polygon') {
@@ -653,6 +913,9 @@
           `);
         });
       } else {
+        currentZoneBoundaryLocked = false;
+        currentZoneBoundarySource = 'auto';
+        renderBoundaryControlsState(false);
         const mapMetric = metric === 'health_score' ? 'moisture' : metric;
         const res = await fetch(`/api/v1/map/geojson?metric=${encodeURIComponent(mapMetric)}`);
         if (!res.ok) return;
@@ -664,7 +927,7 @@
               payload.area_m2
             )}`;
           } else if (payload.geometry_mode === 'line') {
-            areaEl.textContent = `2 điểm — Cách nhau ${payload.distance_m} m`;
+            areaEl.textContent = `${payload.point_count} điểm — Cách nhau ${payload.distance_m} m`;
           } else {
             areaEl.textContent = `${payload.point_count} điểm`;
           }
@@ -778,6 +1041,11 @@
     confirmPinAction,
     panToBrowserHint,
     rebuildZoneBoundaryAction,
+    toggleBoundaryLockAction,
+    toggleManualBoundaryMode,
+    undoManualBoundaryVertex,
+    saveManualBoundaryAction,
+    cancelManualBoundaryMode,
     quickCreateZonePrompt,
     clearManualPins,
     removeSingleMapPoint,
@@ -798,6 +1066,11 @@
   window.confirmPinAction = confirmPinAction;
   window.panToBrowserHint = panToBrowserHint;
   window.rebuildZoneBoundaryAction = rebuildZoneBoundaryAction;
+  window.toggleBoundaryLockAction = toggleBoundaryLockAction;
+  window.toggleManualBoundaryMode = toggleManualBoundaryMode;
+  window.undoManualBoundaryVertex = undoManualBoundaryVertex;
+  window.saveManualBoundaryAction = saveManualBoundaryAction;
+  window.cancelManualBoundaryMode = cancelManualBoundaryMode;
   window.quickCreateZonePrompt = quickCreateZonePrompt;
   window.clearManualPins = clearManualPins;
   window.removeSingleMapPoint = removeSingleMapPoint;

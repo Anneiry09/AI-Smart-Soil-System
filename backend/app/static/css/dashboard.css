@@ -2041,3 +2041,280 @@ table.data-table tbody tr:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   HYBRID ESP32 WI-FI MANAGEMENT & OFFLINE QR GUIDE (TAB 4)
+   ========================================================================== */
+
+.wifi-status-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wifi-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.wifi-panel {
+  background: var(--surface-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wifi-panel-title {
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wifi-cmd-banner {
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 0.83rem;
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-elevated);
+}
+
+.wifi-cmd-pending {
+  background: #EDF6FB;
+  border-color: #C7E3F4;
+  color: #075985;
+}
+
+.wifi-cmd-ok {
+  background: var(--status-optimal-bg);
+  border-color: var(--status-optimal-border);
+  color: var(--status-optimal-ink);
+}
+
+.wifi-cmd-warn {
+  background: var(--status-warning-bg);
+  border-color: var(--status-warning-border);
+  color: var(--status-warning-ink);
+}
+
+.wifi-cmd-err {
+  background: var(--status-danger-bg);
+  border-color: var(--status-danger-border);
+  color: var(--status-danger-ink);
+}
+
+.wifi-cmd-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wifi-cmd-state {
+  font-weight: 700;
+  font-size: 0.78rem;
+}
+
+.wifi-cmd-detail {
+  margin-top: 4px;
+  line-height: 1.45;
+}
+
+.wifi-cmd-time {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  opacity: 0.85;
+}
+
+.wifi-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wifi-pass-wrap {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.wifi-pass-wrap .geo-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.wifi-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.wifi-feedback {
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+  min-height: 18px;
+}
+
+.wifi-feedback-ok {
+  color: var(--status-optimal-ink);
+}
+
+.wifi-feedback-warn {
+  color: var(--status-warning-ink);
+}
+
+.wifi-feedback-err {
+  color: var(--status-danger-ink);
+}
+
+.wifi-saved-section {
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wifi-saved-head {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.wifi-saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wifi-network-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.wifi-network-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wifi-network-ssid {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  word-break: break-word;
+}
+
+.wifi-network-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wifi-empty-note {
+  font-size: 0.83rem;
+  color: var(--ink-secondary);
+  background: var(--surface-elevated);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  line-height: 1.5;
+}
+
+.wifi-offline-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.85rem;
+  color: var(--ink-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  line-height: 1.5;
+}
+
+.wifi-offline-steps strong {
+  color: var(--ink-primary);
+}
+
+.wifi-qr-layout {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.wifi-qr-box {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.wifi-qr-svg-wrap {
+  line-height: 0;
+}
+
+.wifi-qr-svg-wrap svg {
+  display: block;
+  border-radius: 6px;
+}
+
+.wifi-qr-caption {
+  font-size: 0.72rem;
+  color: var(--ink-secondary);
+  text-align: center;
+  max-width: 188px;
+  word-break: break-word;
+}
+
+.wifi-qr-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wifi-qr-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+@media (max-width: 1024px) {
+  .wifi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .wifi-qr-layout {
+    grid-template-columns: 1fr;
+    justify-items: stretch;
+  }
+
+  .wifi-qr-box {
+    justify-self: center;
+  }
+}

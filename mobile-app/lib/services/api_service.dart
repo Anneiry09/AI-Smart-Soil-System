@@ -4,6 +4,7 @@ import '../models/ai_recommendation.dart';
 import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
+import '../models/wifi_management.dart';
 import '../models/zone_map_summary.dart';
 
 class ApiService {
@@ -336,6 +337,23 @@ class ApiService {
     throw Exception(_extractError(res, 'Không thể dựng bản đồ diện tích'));
   }
 
+  static Future<Map<String, dynamic>> setZoneBoundaryLock({
+    required int zoneId,
+    required bool locked,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.patch(
+        Uri.parse('$root/farms/zones/$zoneId/boundary/lock'),
+        headers: _adminHeaders(jsonContent: true),
+        body: json.encode({'boundary_locked': locked}),
+      ),
+    );
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(_decodeBody(res));
+    }
+    throw Exception(_extractError(res, 'Không thể cập nhật trạng thái khóa ranh giới'));
+  }
+
   static Future<ZoneMapSummary> fetchZoneMapSummary(int zoneId) async {
     final res = await _requestWithFallback(
       (root) => http.get(Uri.parse('$root/farms/zones/$zoneId/map-summary')),
@@ -435,5 +453,45 @@ class ApiService {
       return (map['deleted_count'] as num?)?.toInt() ?? 0;
     }
     throw Exception(_extractError(res, 'Không thể xóa dữ liệu thô'));
+  }
+
+  static Future<WifiOverview> fetchDeviceWifiOverview({
+    String deviceId = 'ESP32_SOIL_01',
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.get(Uri.parse('$root/farms/devices/$deviceId/wifi')),
+    );
+    if (res.statusCode == 200) {
+      return WifiOverview.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+    }
+    throw Exception(_extractError(res, 'Không thể tải trạng thái Wi-Fi ESP32'));
+  }
+
+  static Future<WifiCommandItem> sendDeviceWifiCommand({
+    required String deviceId,
+    required String action,
+    required String ssid,
+    String? password,
+    bool confirmDisconnect = false,
+  }) async {
+    final payload = <String, dynamic>{
+      'action': action,
+      'ssid': ssid.trim(),
+      'confirm_disconnect': confirmDisconnect,
+    };
+    if (action != 'forget') {
+      payload['password'] = password ?? '';
+    }
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/farms/devices/$deviceId/wifi/commands'),
+        headers: _adminHeaders(jsonContent: true),
+        body: json.encode(payload),
+      ),
+    );
+    if (res.statusCode == 201 || res.statusCode == 200) {
+      return WifiCommandItem.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+    }
+    throw Exception(_extractError(res, 'Không thể gửi lệnh Wi-Fi cho ESP32'));
   }
 }

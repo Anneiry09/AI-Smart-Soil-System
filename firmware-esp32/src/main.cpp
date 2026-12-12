@@ -4,56 +4,115 @@
 #include <ArduinoJson.h>
 #include <ModbusMaster.h>
 #include <algorithm>
-#include "config.h"
+#include <cstring>
 
-// Khởi tạo đối tượng ModbusMaster
+#include "config.h"
+#include "sample_buffer.h"
+#include "wifi_store.h"
+#include "portal_provisioner.h"
+#include "remote_provisioner.h"
+
+#ifndef PORTAL_AP_PASSWORD
+#define PORTAL_AP_PASSWORD "SmartSoil2026"
+#endif
+
+#ifndef BOOT_BUTTON_PIN
+#define BOOT_BUTTON_PIN 0
+#endif
+
+#ifndef STATUS_LED_PIN
+#define STATUS_LED_PIN 2
+#endif
+
+// ================================================================
+// ĐỐI TƯỢNG PHẦN CỨNG & MODULE QUẢN LÝ WI-FI / ĐỆM DỮ LIỆU
+// ================================================================
 ModbusMaster node;
+WifiStore wifiStore;
+PortalProvisioner portalProvisioner;
+RemoteProvisioner remoteProvisioner;
+SampleRingBuffer sampleBuffer;
+
+String controlPollUrl;
+String deviceApiKey;
+String apSsid;
 
 // Trạng thái điều khiển từ xa (HTTP Polling + Piggyback)
 bool isMeasuring = false; // Mặc định TẮT khi cắm nguồn để không gửi rác
 unsigned long sampleIntervalMs = RAW_SEND_INTERVAL_MS;
 unsigned long pollIntervalMs = CONTROL_POLL_INTERVAL_MS;
+uint32_t currentControlEpoch = 1;
+uint32_t nextSampleSeq = 0;
 
-// Cấu trúc dữ liệu đo đạc cảm biến đất
-struct SoilData {
-    float moisture;     // Độ ẩm đất (%)
-    float temperature;  // Nhiệt độ đất (°C)
-    float ec;           // Độ dẫn điện (us/cm)
-    float ph;           // Độ pH
-    float nitrogen;     // Nitơ (mg/kg)
-    float phosphorus;   // Photpho (mg/kg)
-    float potassium;    // Kali (mg/kg)
-    int sampleCount;    // Số mẫu hợp lệ dùng để tính trung vị
-    bool isValid;       // Trạng thái đọc thành công
+// Adaptive polling & retry backoff
+unsigned long lastControlPollMs = 0;
+unsigned long currentPollIntervalMs = CONTROL_POLL_INTERVAL_MS;
+uint8_t idlePollStreak = 0;
+uint8_t errPollStreak = 0;
+
+unsigned long lastSampleMs = 0;
+unsigned long lastRawSendAttemptMs = 0;
+unsigned long rawRetryBackoffMs = 0;
+uint8_t rawConsecutiveErrors = 0;
+
+// ================================================================
+// MÁY TRẠNG THÁI CHÍNH (NON-BLOCKING)
+// ================================================================
+enum class SystemState {
+    WIFI_CONNECTING,
+    ONLINE,
+    PORTAL,
+    REMOTE_SWITCH
 };
 
-// ================================================================
-// HÀM QUẢN LÝ KẾT NỐI WI-FI (Tự động kết nối lại khi mất sóng)
-// ================================================================
-void ensureWiFiConnected() {
-    if (WiFi.status() == WL_CONNECTED) return;
+enum class WifiConnectPhase {
+    START_SCAN,
+    WAIT_SCAN,
+    TRY_CANDIDATE,
+    WAIT_CONNECT
+};
 
-    Serial.print("[Wi-Fi] Dang ket noi toi SSID: ");
-    Serial.println(WIFI_SSID);
+static constexpr unsigned long WIFI_CONNECT_BUDGET_MS = 25000UL;
+static constexpr unsigned long WIFI_SCAN_WAIT_MAX_MS = 6000UL;
+static constexpr unsigned long WIFI_CANDIDATE_MAX_MS = 8000UL;
+static constexpr unsigned long ACTIVE_CONTROL_SYNC_MS = 10000UL;
 
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+static constexpr unsigned long BOOT_DEBOUNCE_MS = 50UL;
+static constexpr unsigned long BOOT_PORTAL_HOLD_MS = 3000UL;
+static constexpr unsigned long BOOT_WIPE_HOLD_MS = 10000UL;
 
-    unsigned long startAttempt = millis();
-    // Chờ tối đa 15 giây
-    while (WiFi.status() != WL_CONNECTED && millis() - startAttempt < 15000) {
-        delay(500);
-        Serial.print(".");
-    }
+static constexpr unsigned long LED_BLINK_SLOW_MS = 500UL;
+static constexpr unsigned long LED_BLINK_FAST_MS = 120UL;
 
-    if (WiFi.status() == WL_CONNECTED) {
-        Serial.println("\n[Wi-Fi] Ket noi THANH CONG!");
-        Serial.print("[Wi-Fi] IP Local ESP32: ");
-        Serial.println(WiFi.localIP());
-    } else {
-        Serial.println("\n[Wi-Fi] Ket noi that bai, se thu lai o chu ky sau.");
-    }
-}
+SystemState systemState = SystemState::WIFI_CONNECTING;
+WifiConnectPhase wifiConnectPhase = WifiConnectPhase::START_SCAN;
+
+size_t candidateIndices[WifiStore::MAX_WIFI_NETWORKS];
+size_t candidateCount = 0;
+size_t candidatePos = 0;
+unsigned long connectBudgetStartMs = 0;
+unsigned long candidateStartMs = 0;
+unsigned long candidateTimeoutMs = WIFI_CANDIDATE_MAX_MS;
+bool candidateSeenNoSsid = false;
+bool candidateSeenAuthFail = false;
+
+// Trạng thái nút BOOT (GPIO 0, active LOW)
+bool bootLastRawLow = false;
+bool bootPressed = false;
+bool bootPortalHintLogged = false;
+bool bootWipeTriggered = false;
+unsigned long bootLastChangeMs = 0;
+unsigned long bootPressStartMs = 0;
+
+// Trạng thái LED (GPIO 2)
+unsigned long lastLedToggleMs = 0;
+bool ledLevel = false;
+
+// Khai báo trước các hàm chuyển trạng thái
+void enterWifiConnectingState();
+void enterOnlineState();
+void enterPortalState();
+void enterRemoteSwitchState();
 
 // ================================================================
 // HÀM ĐỌC 1 MẪU THÔ TỪ MODBUS RS485 (Thanh ghi 0x0000 - 0x0006)
@@ -115,13 +174,11 @@ SoilData readFilteredSoilData() {
     SoilData filtered;
     int minRequired = (MEDIAN_SAMPLE_SIZE >= 10) ? 6 : 3;
     if (validCount < minRequired) {
-        // Không đủ mẫu hợp lệ
         filtered.sampleCount = validCount;
         filtered.isValid = false;
         return filtered;
     }
 
-    // Sắp xếp các mảng mẫu theo thứ tự tăng dần
     std::sort(moistArr, moistArr + validCount);
     std::sort(tempArr,  tempArr  + validCount);
     std::sort(ecArr,    ecArr    + validCount);
@@ -130,7 +187,6 @@ SoilData readFilteredSoilData() {
     std::sort(pArr,     pArr     + validCount);
     std::sort(kArr,     kArr     + validCount);
 
-    // Tính trung vị chuẩn cho cả số mẫu chẵn (10 mẫu) và số mẫu lẻ
     auto calcMedian = [](float* arr, int n) -> float {
         int mid = n / 2;
         return (n % 2 == 0) ? (arr[mid - 1] + arr[mid]) / 2.0f : arr[mid];
@@ -161,7 +217,7 @@ void attachDeviceKeyHeader(HTTPClient& http) {
 }
 
 // ================================================================
-// HÀM ĐÓNG GÓI JSON & GỬI HTTP POST LÊN MÁY CHỦ VPS
+// HÀM ĐÓNG GÓI JSON & GỬI HTTP POST LÊN MÁY CHỦ VPS (LEGACY MEDIAN)
 // ================================================================
 bool sendTelemetryToServer(const SoilData& data) {
     if (WiFi.status() != WL_CONNECTED) {
@@ -169,7 +225,6 @@ bool sendTelemetryToServer(const SoilData& data) {
         return false;
     }
 
-    // Đóng gói JSON payload bằng ArduinoJson v7
     JsonDocument doc;
     doc["device_id"]    = DEVICE_ID;
     doc["moisture"]     = data.moisture;
@@ -188,7 +243,7 @@ bool sendTelemetryToServer(const SoilData& data) {
     http.begin(API_SERVER_URL);
     attachDeviceKeyHeader(http);
     http.addHeader("Content-Type", "application/json");
-    http.setTimeout(5000); // Timeout 5s
+    http.setTimeout(5000);
 
     Serial.print("[HTTP] Dang gui du lieu len VPS: ");
     Serial.println(jsonPayload);
@@ -211,66 +266,160 @@ bool sendTelemetryToServer(const SoilData& data) {
 }
 
 // ================================================================
-// HTTP POLLING: ĐỌC LỆNH BẬT/TẮT TỪ VPS (Khi đang tạm dừng)
+// CẬP NHẬT EPOCH VÀ RESET BỘ ĐỆM MẪU CŨ KHI ĐỔI TRẠNG THÁI
+// ================================================================
+void syncControlEpoch(uint32_t nextEpoch) {
+    if (nextEpoch != currentControlEpoch) {
+        size_t dropped = sampleBuffer.clearForEpoch(nextEpoch);
+        Serial.printf("[Control] Doi control_epoch %lu -> %lu (bo %u mau cu trong buffer)\n",
+                      static_cast<unsigned long>(currentControlEpoch),
+                      static_cast<unsigned long>(nextEpoch),
+                      static_cast<unsigned>(dropped));
+        currentControlEpoch = nextEpoch;
+        nextSampleSeq = 0;
+    }
+}
+
+unsigned long computeAdaptivePollInterval() {
+    unsigned long baseMs = (pollIntervalMs >= 1000UL) ? pollIntervalMs : 2000UL;
+    if (errPollStreak >= 3) return 10000UL;
+    if (errPollStreak == 2) return (baseMs > 5000UL) ? baseMs : 5000UL;
+    if (errPollStreak == 1) return baseMs;
+
+    if (isMeasuring) return baseMs;
+    if (idlePollStreak >= 15) return 10000UL;
+    if (idlePollStreak >= 5) return (baseMs > 5000UL) ? baseMs : 5000UL;
+    return baseMs;
+}
+
+unsigned long computeRawRetryBackoff(uint8_t consecutiveErrors) {
+    if (consecutiveErrors == 0) return 0UL;
+    if (consecutiveErrors == 1) return 1000UL;
+    if (consecutiveErrors == 2) return 2000UL;
+    if (consecutiveErrors == 3) return 5000UL;
+    return 10000UL;
+}
+
+// ================================================================
+// HTTP POLLING: ĐỌC LỆNH BẬT/TẮT + LỆNH WI-FI TỪ VPS
 // ================================================================
 bool pollDeviceControl() {
     if (WiFi.status() != WL_CONNECTED) {
-        isMeasuring = false;
         return false;
     }
 
     HTTPClient http;
-    http.begin(API_CONTROL_URL);
+    http.begin(controlPollUrl);
     attachDeviceKeyHeader(http);
     http.setTimeout(4000);
 
     int httpCode = http.GET();
     if (httpCode == 200) {
         String body = http.getString();
+        http.end();
+
         JsonDocument respDoc;
         DeserializationError err = deserializeJson(respDoc, body);
-        if (!err) {
-            bool nextState = respDoc["is_measuring"] | false;
-            sampleIntervalMs = respDoc["sample_interval_ms"] | RAW_SEND_INTERVAL_MS;
-            pollIntervalMs = respDoc["poll_interval_ms"] | CONTROL_POLL_INTERVAL_MS;
-            const char* modeStr = respDoc["mode"] | "OFF";
-            if (nextState != isMeasuring) {
-                Serial.printf("[Control] Chuyen trang thai -> %s (mode=%s, interval=%lums)\n",
-                              nextState ? "BAT DO" : "TAM DUNG", modeStr, sampleIntervalMs);
-            }
-            isMeasuring = nextState;
-            http.end();
-            return true;
+        if (err) {
+            Serial.println("[Control] Loi parse JSON phan hoi /control");
+            errPollStreak = (errPollStreak < 10) ? (errPollStreak + 1) : 10;
+            currentPollIntervalMs = computeAdaptivePollInterval();
+            return false;
         }
-        Serial.println("[Control] Loi parse JSON phan hoi /control");
-    } else {
-        Serial.printf("[Control] Khong doc duoc /control (Ma %d) -> giu TAM DUNG\n", httpCode);
+
+        errPollStreak = 0;
+        bool prevMeasuring = isMeasuring;
+        uint32_t prevEpoch = currentControlEpoch;
+
+        bool nextState = respDoc["is_measuring"] | false;
+        sampleIntervalMs = respDoc["sample_interval_ms"] | RAW_SEND_INTERVAL_MS;
+        pollIntervalMs = respDoc["poll_interval_ms"] | CONTROL_POLL_INTERVAL_MS;
+        uint32_t nextEpoch = respDoc["control_epoch"] | currentControlEpoch;
+        const char* modeStr = respDoc["mode"] | "OFF";
+
+        syncControlEpoch(nextEpoch);
+        if (nextState != prevMeasuring) {
+            Serial.printf("[Control] Chuyen trang thai -> %s (mode=%s, interval=%lums, epoch=%lu)\n",
+                          nextState ? "BAT DO" : "TAM DUNG",
+                          modeStr,
+                          sampleIntervalMs,
+                          static_cast<unsigned long>(currentControlEpoch));
+            if (nextState) {
+                lastSampleMs = millis() - sampleIntervalMs;
+            }
+        }
+        isMeasuring = nextState;
+
+        bool handledWifiCmd = false;
+        if (!respDoc["pending_wifi_command"].isNull() && respDoc["pending_wifi_command"].is<JsonObject>()) {
+            JsonObject cmdObj = respDoc["pending_wifi_command"].as<JsonObject>();
+            WifiCommand cmd;
+            cmd.id = cmdObj["id"] | static_cast<int64_t>(0);
+            cmd.action = cmdObj["action"] | "";
+            cmd.ssid = cmdObj["ssid"] | "";
+            cmd.password = cmdObj["password"].isNull() ? String("") : String(cmdObj["password"] | "");
+            cmd.confirmDisconnect = cmdObj["confirm_disconnect"] | false;
+
+            if (cmd.id > 0 && cmd.action.length() > 0) {
+                handledWifiCmd = true;
+                idlePollStreak = 0;
+                currentPollIntervalMs = computeAdaptivePollInterval();
+
+                RemoteActionOutcome outcome = remoteProvisioner.startCommand(cmd, wifiStore);
+                if (outcome == RemoteActionOutcome::IN_PROGRESS) {
+                    enterRemoteSwitchState();
+                } else if (outcome == RemoteActionOutcome::NEED_RECONNECT_FALLBACK) {
+                    isMeasuring = false;
+                    enterWifiConnectingState();
+                }
+                return true;
+            }
+        }
+
+        if (isMeasuring || nextState != prevMeasuring || nextEpoch != prevEpoch || handledWifiCmd) {
+            idlePollStreak = 0;
+        } else {
+            if (idlePollStreak < 250) idlePollStreak++;
+        }
+        currentPollIntervalMs = computeAdaptivePollInterval();
+        return true;
     }
 
-    isMeasuring = false;
+    Serial.printf("[Control] Khong doc duoc /control (Ma %d)\n", httpCode);
     http.end();
+
+    if (errPollStreak < 10) errPollStreak++;
+    if (errPollStreak >= 3) {
+        isMeasuring = false;
+    }
+    currentPollIntervalMs = computeAdaptivePollInterval();
     return false;
 }
 
 // ================================================================
-// GỬI 1 MẪU ĐO THÔ LÊN VPS + ĐỌC LỆNH PIGGYBACK (should_measure)
+// ĐẨY 1 MẪU TỪ RING BUFFER LÊN VPS + ĐỌC PIGGYBACK (should_measure)
 // ================================================================
-bool sendRawSampleToServer(const SoilData& sample) {
+bool flushOneBufferedSample() {
     if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("[HTTP] Khong the gui mau tho: Wi-Fi chua ket noi!");
-        isMeasuring = false;
+        return false;
+    }
+
+    BufferedSample item;
+    if (!sampleBuffer.peek(item)) {
         return false;
     }
 
     JsonDocument doc;
-    doc["device_id"]   = DEVICE_ID;
-    doc["moisture"]    = sample.moisture;
-    doc["temperature"] = sample.temperature;
-    doc["ec"]          = sample.ec;
-    doc["ph"]          = sample.ph;
-    doc["nitrogen"]    = sample.nitrogen;
-    doc["phosphorus"]  = sample.phosphorus;
-    doc["potassium"]   = sample.potassium;
+    doc["device_id"]     = DEVICE_ID;
+    doc["moisture"]      = item.data.moisture;
+    doc["temperature"]   = item.data.temperature;
+    doc["ec"]            = item.data.ec;
+    doc["ph"]            = item.data.ph;
+    doc["nitrogen"]      = item.data.nitrogen;
+    doc["phosphorus"]    = item.data.phosphorus;
+    doc["potassium"]     = item.data.potassium;
+    doc["sample_seq"]    = item.sampleSeq;
+    doc["control_epoch"] = item.controlEpoch;
 
     String jsonPayload;
     serializeJson(doc, jsonPayload);
@@ -281,96 +430,504 @@ bool sendRawSampleToServer(const SoilData& sample) {
     http.addHeader("Content-Type", "application/json");
     http.setTimeout(5000);
 
-    Serial.print("[RAW HTTP] Gui mau tho: ");
-    Serial.println(jsonPayload);
+    Serial.printf("[RAW HTTP] Gui mau seq=%lu epoch=%lu (buf=%u): %s\n",
+                  static_cast<unsigned long>(item.sampleSeq),
+                  static_cast<unsigned long>(item.controlEpoch),
+                  static_cast<unsigned>(sampleBuffer.size()),
+                  jsonPayload.c_str());
 
+    lastRawSendAttemptMs = millis();
     int httpCode = http.POST(jsonPayload);
-    bool isSuccess = false;
+
     if (httpCode == 200 || httpCode == 201) {
         String response = http.getString();
+        http.end();
+
+        sampleBuffer.pop();
+        rawConsecutiveErrors = 0;
+        rawRetryBackoffMs = 0;
+
         JsonDocument respDoc;
         DeserializationError err = deserializeJson(respDoc, response);
         if (!err) {
-            isMeasuring = respDoc["should_measure"] | false;
+            const char* statusStr = respDoc["status"] | "recorded";
+            bool nextMeasure = respDoc["should_measure"] | false;
             sampleIntervalMs = respDoc["sample_interval_ms"] | RAW_SEND_INTERVAL_MS;
+            uint32_t nextEpoch = respDoc["control_epoch"] | currentControlEpoch;
             int rawId = respDoc["raw_record_id"] | 0;
             int medId = respDoc["median_record_id"] | 0;
             int prog = respDoc["batch_progress"] | 0;
             int bSize = respDoc["batch_size"] | 10;
-            Serial.printf("[RAW HTTP] OK (raw=#%d, lo=%d/%d, TV=#%d, tiep_tuc=%s)\n",
-                          rawId, prog, bSize, medId, isMeasuring ? "CO" : "TAT");
-            isSuccess = true;
+
+            syncControlEpoch(nextEpoch);
+            isMeasuring = nextMeasure;
+
+            if (strcmp(statusStr, "ignored_paused") == 0) {
+                sampleBuffer.clear();
+            }
+
+            Serial.printf("[RAW HTTP] %s (raw=#%d, lo=%d/%d, TV=#%d, tiep_tuc=%s, epoch=%lu)\n",
+                          statusStr, rawId, prog, bSize, medId,
+                          isMeasuring ? "CO" : "TAT",
+                          static_cast<unsigned long>(currentControlEpoch));
         } else {
             Serial.printf("[RAW HTTP] Ma %d nhung loi JSON: %s\n", httpCode, response.c_str());
         }
-    } else {
-        Serial.printf("[RAW HTTP] Loi gui mau tho (Ma %d: %s) -> dong bo lai /control\n",
-                      httpCode, http.errorToString(httpCode).c_str());
-        isMeasuring = false; // Vòng sau poll /control để đồng bộ lại trạng thái
+        return true;
     }
 
+    Serial.printf("[RAW HTTP] Loi gui mau (Ma %d: %s) -> giu lai trong buffer (%u mau)\n",
+                  httpCode, http.errorToString(httpCode).c_str(),
+                  static_cast<unsigned>(sampleBuffer.size()));
     http.end();
-    return isSuccess;
+
+    if (rawConsecutiveErrors < 10) rawConsecutiveErrors++;
+    rawRetryBackoffMs = computeRawRetryBackoff(rawConsecutiveErrors);
+    return false;
+}
+
+// ================================================================
+// CÁC HÀM CHUYỂN TRẠNG THÁI CHÍNH
+// ================================================================
+void enterWifiConnectingState() {
+    portalProvisioner.stop();
+    remoteProvisioner.cancel();
+    isMeasuring = false;
+
+    if (wifiStore.count() == 0) {
+        Serial.println("[Wi-Fi] Khong co mang nao trong NVS -> mo Captive Portal.");
+        enterPortalState();
+        return;
+    }
+
+    systemState = SystemState::WIFI_CONNECTING;
+    wifiConnectPhase = WifiConnectPhase::START_SCAN;
+    candidateCount = 0;
+    candidatePos = 0;
+    connectBudgetStartMs = millis();
+    Serial.printf("[Wi-Fi] Bat dau quet & ket noi (%u mang da luu, toi da 25s)...\n",
+                  static_cast<unsigned>(wifiStore.count()));
+}
+
+void enterOnlineState() {
+    portalProvisioner.stop();
+    systemState = SystemState::ONLINE;
+
+    String connectedSsid = WiFi.SSID();
+    Serial.printf("[Wi-Fi] ONLINE: SSID=%s, IP=%s, RSSI=%d dBm\n",
+                  connectedSsid.c_str(),
+                  WiFi.localIP().toString().c_str(),
+                  WiFi.RSSI());
+
+    wifiStore.markConnected(connectedSsid);
+    remoteProvisioner.syncWifiStatus(wifiStore);
+
+    idlePollStreak = 0;
+    errPollStreak = 0;
+    rawConsecutiveErrors = 0;
+    rawRetryBackoffMs = 0;
+    currentPollIntervalMs = (pollIntervalMs >= 1000UL) ? pollIntervalMs : 2000UL;
+    lastControlPollMs = millis() - currentPollIntervalMs;
+}
+
+void enterPortalState() {
+    portalProvisioner.stop();
+    remoteProvisioner.cancel();
+    isMeasuring = false;
+    WiFi.scanDelete();
+
+    if (!portalProvisioner.start(wifiStore, PORTAL_AP_PASSWORD, DEVICE_ID)) {
+        Serial.println("[Portal] Khoi dong Portal that bai, thu quet Wi-Fi lai.");
+        systemState = SystemState::WIFI_CONNECTING;
+        wifiConnectPhase = WifiConnectPhase::START_SCAN;
+        connectBudgetStartMs = millis();
+        return;
+    }
+    systemState = SystemState::PORTAL;
+}
+
+void enterRemoteSwitchState() {
+    isMeasuring = false;
+    systemState = SystemState::REMOTE_SWITCH;
+}
+
+// ================================================================
+// XÂY DỰNG DANH SÁCH ỨNG VIÊN WI-FI: preferred_ssid -> RSSI MẠNH NHẤT -> ẨN
+// ================================================================
+void buildWifiCandidateOrder(int scanCount) {
+    candidateCount = 0;
+    bool used[WifiStore::MAX_WIFI_NETWORKS] = {false};
+    int32_t bestRssi[WifiStore::MAX_WIFI_NETWORKS];
+    bool seenInScan[WifiStore::MAX_WIFI_NETWORKS] = {false};
+
+    for (size_t i = 0; i < wifiStore.count(); ++i) {
+        bestRssi[i] = -1000;
+    }
+
+    for (int s = 0; s < scanCount; ++s) {
+        String scannedSsid = WiFi.SSID(s);
+        int32_t rssi = WiFi.RSSI(s);
+        for (size_t i = 0; i < wifiStore.count(); ++i) {
+            const WifiNetworkEntry* entry = wifiStore.getAt(i);
+            if (entry != nullptr && entry->ssid == scannedSsid) {
+                seenInScan[i] = true;
+                if (rssi > bestRssi[i]) {
+                    bestRssi[i] = rssi;
+                }
+            }
+        }
+    }
+
+    // 1. Ưu tiên preferred_ssid đầu tiên (kể cả khi là mạng ẩn)
+    const String& pref = wifiStore.getPreferredSsid();
+    if (pref.length() > 0) {
+        for (size_t i = 0; i < wifiStore.count(); ++i) {
+            const WifiNetworkEntry* entry = wifiStore.getAt(i);
+            if (entry != nullptr && entry->ssid == pref) {
+                candidateIndices[candidateCount++] = i;
+                used[i] = true;
+                break;
+            }
+        }
+    }
+
+    // 2. Các mạng đã lưu có thấy trong kết quả quét, sắp xếp RSSI giảm dần
+    size_t visibleList[WifiStore::MAX_WIFI_NETWORKS];
+    size_t visibleCount = 0;
+    for (size_t i = 0; i < wifiStore.count(); ++i) {
+        if (!used[i] && seenInScan[i]) {
+            visibleList[visibleCount++] = i;
+        }
+    }
+    for (size_t i = 0; i < visibleCount; ++i) {
+        for (size_t j = i + 1; j < visibleCount; ++j) {
+            if (bestRssi[visibleList[j]] > bestRssi[visibleList[i]]) {
+                size_t tmp = visibleList[i];
+                visibleList[i] = visibleList[j];
+                visibleList[j] = tmp;
+            }
+        }
+    }
+    for (size_t i = 0; i < visibleCount; ++i) {
+        candidateIndices[candidateCount++] = visibleList[i];
+        used[visibleList[i]] = true;
+    }
+
+    // 3. Các mạng đã lưu không thấy trong scan (ví dụ SSID ẩn), sắp theo seq mới nhất
+    size_t hiddenList[WifiStore::MAX_WIFI_NETWORKS];
+    size_t hiddenCount = 0;
+    for (size_t i = 0; i < wifiStore.count(); ++i) {
+        if (!used[i]) {
+            hiddenList[hiddenCount++] = i;
+        }
+    }
+    for (size_t i = 0; i < hiddenCount; ++i) {
+        for (size_t j = i + 1; j < hiddenCount; ++j) {
+            const WifiNetworkEntry* a = wifiStore.getAt(hiddenList[i]);
+            const WifiNetworkEntry* b = wifiStore.getAt(hiddenList[j]);
+            if (a != nullptr && b != nullptr && b->seq > a->seq) {
+                size_t tmp = hiddenList[i];
+                hiddenList[i] = hiddenList[j];
+                hiddenList[j] = tmp;
+            }
+        }
+    }
+    for (size_t i = 0; i < hiddenCount; ++i) {
+        candidateIndices[candidateCount++] = hiddenList[i];
+        used[hiddenList[i]] = true;
+    }
+}
+
+void stepWifiConnecting(unsigned long now) {
+    if (now - connectBudgetStartMs >= WIFI_CONNECT_BUDGET_MS) {
+        Serial.println("[Wi-Fi] Het ngan sach ket noi 25s -> mo Captive Portal.");
+        WiFi.scanDelete();
+        WiFi.disconnect(false);
+        enterPortalState();
+        return;
+    }
+
+    switch (wifiConnectPhase) {
+        case WifiConnectPhase::START_SCAN: {
+            WiFi.mode(WIFI_STA);
+            WiFi.disconnect(false);
+            WiFi.scanDelete();
+            WiFi.scanNetworks(true, false);
+            wifiConnectPhase = WifiConnectPhase::WAIT_SCAN;
+            break;
+        }
+        case WifiConnectPhase::WAIT_SCAN: {
+            int scanRes = WiFi.scanComplete();
+            if (scanRes == WIFI_SCAN_RUNNING && (now - connectBudgetStartMs < WIFI_SCAN_WAIT_MAX_MS)) {
+                return;
+            }
+            int validCount = (scanRes > 0) ? scanRes : 0;
+            buildWifiCandidateOrder(validCount);
+            WiFi.scanDelete();
+            candidatePos = 0;
+            wifiConnectPhase = WifiConnectPhase::TRY_CANDIDATE;
+            break;
+        }
+        case WifiConnectPhase::TRY_CANDIDATE: {
+            if (candidatePos >= candidateCount) {
+                Serial.println("[Wi-Fi] Da thu het danh sach mang da luu -> mo Captive Portal.");
+                WiFi.disconnect(false);
+                enterPortalState();
+                return;
+            }
+
+            const WifiNetworkEntry* entry = wifiStore.getAt(candidateIndices[candidatePos]);
+            if (entry == nullptr) {
+                candidatePos++;
+                return;
+            }
+
+            unsigned long elapsedBudget = now - connectBudgetStartMs;
+            unsigned long remainingBudget = (elapsedBudget < WIFI_CONNECT_BUDGET_MS)
+                ? (WIFI_CONNECT_BUDGET_MS - elapsedBudget)
+                : 0UL;
+            if (remainingBudget < 1500UL) {
+                enterPortalState();
+                return;
+            }
+
+            candidateTimeoutMs = (candidateCount - candidatePos == 1)
+                ? remainingBudget
+                : ((remainingBudget < WIFI_CANDIDATE_MAX_MS) ? remainingBudget : WIFI_CANDIDATE_MAX_MS);
+            candidateStartMs = now;
+            candidateSeenNoSsid = false;
+            candidateSeenAuthFail = false;
+
+            Serial.printf("[Wi-Fi] Thu ket noi (%u/%u) toi SSID: %s\n",
+                          static_cast<unsigned>(candidatePos + 1),
+                          static_cast<unsigned>(candidateCount),
+                          entry->ssid.c_str());
+
+            WiFi.disconnect(false);
+            WiFi.begin(entry->ssid.c_str(), entry->password.length() > 0 ? entry->password.c_str() : nullptr);
+            wifiConnectPhase = WifiConnectPhase::WAIT_CONNECT;
+            break;
+        }
+        case WifiConnectPhase::WAIT_CONNECT: {
+            wl_status_t st = WiFi.status();
+            if (st == WL_CONNECTED) {
+                enterOnlineState();
+                return;
+            }
+
+            if (st == WL_NO_SSID_AVAIL) candidateSeenNoSsid = true;
+            if (st == WL_CONNECT_FAILED) candidateSeenAuthFail = true;
+
+            unsigned long candElapsed = now - candidateStartMs;
+            bool fastFail = (candElapsed >= 3000UL) && (st == WL_NO_SSID_AVAIL || st == WL_CONNECT_FAILED);
+            if (fastFail || candElapsed >= candidateTimeoutMs) {
+                WiFi.disconnect(false);
+                candidatePos++;
+                wifiConnectPhase = WifiConnectPhase::TRY_CANDIDATE;
+            }
+            break;
+        }
+    }
+}
+
+void stepOnline(unsigned long now) {
+    if (WiFi.status() != WL_CONNECTED) {
+        Serial.println("[Wi-Fi] Mat ket noi mang! Chuyen sang quet & ket noi lai...");
+        isMeasuring = false;
+        enterWifiConnectingState();
+        return;
+    }
+
+    // 1. Poll /control?heartbeat=true TRƯỚC khi đẩy buffer để cập nhật control_epoch & nhận lệnh Wi-Fi kịp thời:
+    //    - Khi TẮT ĐO: adaptive backoff 2s -> 5s -> 10s
+    //    - Khi BẬT ĐO: vẫn kiểm tra nhẹ mỗi 10s để nhận lệnh Wi-Fi từ xa kịp thời
+    unsigned long effectivePollInterval = isMeasuring ? ACTIVE_CONTROL_SYNC_MS : currentPollIntervalMs;
+    if (now - lastControlPollMs >= effectivePollInterval) {
+        lastControlPollMs = now;
+        pollDeviceControl();
+        if (systemState != SystemState::ONLINE) {
+            return;
+        }
+    }
+
+    // 2. Đẩy mẫu tồn trong SampleRingBuffer theo FIFO (có retry backoff khi lỗi HTTP)
+    if (!sampleBuffer.isEmpty()) {
+        if (rawRetryBackoffMs == 0UL || (now - lastRawSendAttemptMs >= rawRetryBackoffMs)) {
+            flushOneBufferedSample();
+        }
+    }
+
+    // 3. Khi đang BẬT ĐO: đọc mẫu thô Modbus định kỳ theo sampleIntervalMs và đẩy vào ring buffer
+    if (isMeasuring && (now - lastSampleMs >= sampleIntervalMs)) {
+        lastSampleMs = now;
+        SoilData sample = readModbusSingleSample();
+        if (sample.isValid) {
+            Serial.printf("[Mau Tho] Am: %.1f%% | Nhiet: %.1f*C | EC: %.0f us/cm | pH: %.1f | NPK: %.0f-%.0f-%.0f\n",
+                          sample.moisture, sample.temperature, sample.ec, sample.ph,
+                          sample.nitrogen, sample.phosphorus, sample.potassium);
+            bool wasEmpty = sampleBuffer.isEmpty();
+            sampleBuffer.push(sample, currentControlEpoch, nextSampleSeq++);
+            if (wasEmpty) {
+                rawRetryBackoffMs = 0;
+            }
+        } else {
+            Serial.println("[Canh bao] Khong doc duoc mau RS485! Kiem tra nguon 12V/day A-B.");
+            if (now - lastControlPollMs >= currentPollIntervalMs) {
+                lastControlPollMs = now;
+                pollDeviceControl();
+                return;
+            }
+        }
+    }
+}
+
+// ================================================================
+// XỬ LÝ NÚT BOOT (GPIO 0) & LED TRẠNG THÁI (GPIO 2) NON-BLOCKING
+// ================================================================
+void handleBootButton(unsigned long now) {
+    bool rawLow = (digitalRead(BOOT_BUTTON_PIN) == LOW);
+    if (rawLow != bootLastRawLow) {
+        bootLastRawLow = rawLow;
+        bootLastChangeMs = now;
+    }
+
+    if (now - bootLastChangeMs < BOOT_DEBOUNCE_MS) {
+        return;
+    }
+
+    if (rawLow && !bootPressed) {
+        bootPressed = true;
+        bootPressStartMs = now;
+        bootPortalHintLogged = false;
+        bootWipeTriggered = false;
+    } else if (rawLow && bootPressed) {
+        unsigned long heldMs = now - bootPressStartMs;
+        if (!bootPortalHintLogged && heldMs >= BOOT_PORTAL_HOLD_MS) {
+            bootPortalHintLogged = true;
+            Serial.println("[BOOT] Da giu 3s: tha nut de mo Captive Portal, hoac giu den 10s de xoa tat ca Wi-Fi.");
+        }
+        if (!bootWipeTriggered && heldMs >= BOOT_WIPE_HOLD_MS) {
+            bootWipeTriggered = true;
+            Serial.println("[BOOT] Da giu 10s -> XOA TOAN BO WI-FI NVS & mo Captive Portal!");
+            wifiStore.clearAll();
+            WiFi.disconnect(false);
+            enterPortalState();
+        }
+    } else if (!rawLow && bootPressed) {
+        unsigned long heldMs = now - bootPressStartMs;
+        bootPressed = false;
+        if (!bootWipeTriggered && heldMs >= BOOT_PORTAL_HOLD_MS) {
+            Serial.println("[BOOT] Mo Captive Portal (giu nguyen danh sach Wi-Fi da luu).");
+            enterPortalState();
+        }
+    }
+}
+
+void updateStatusLed(unsigned long now) {
+    if (systemState == SystemState::ONLINE) {
+        if (!ledLevel) {
+            ledLevel = true;
+            digitalWrite(STATUS_LED_PIN, HIGH);
+        }
+        return;
+    }
+
+    unsigned long blinkInterval = (systemState == SystemState::PORTAL)
+        ? LED_BLINK_FAST_MS
+        : LED_BLINK_SLOW_MS;
+
+    if (now - lastLedToggleMs >= blinkInterval) {
+        lastLedToggleMs = now;
+        ledLevel = !ledLevel;
+        digitalWrite(STATUS_LED_PIN, ledLevel ? HIGH : LOW);
+    }
 }
 
 // ================================================================
 // SETUP
 // ================================================================
 void setup() {
+    pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+    pinMode(STATUS_LED_PIN, OUTPUT);
+    digitalWrite(STATUS_LED_PIN, LOW);
+
     Serial.begin(115200);
-    delay(1000);
+    delay(500);
+
+    controlPollUrl = buildControlPollUrl(API_CONTROL_URL);
+    apSsid = PortalProvisioner::buildApSsid();
+#ifdef DEVICE_API_KEY
+    deviceApiKey = DEVICE_API_KEY;
+#else
+    deviceApiKey = "";
+#endif
 
     Serial.println("\n==========================================");
     Serial.println("  AI SMART SOIL SYSTEM - ESP32 NODE");
     Serial.println("  Control URL: " API_CONTROL_URL);
     Serial.println("  Raw URL:     " API_RAW_TELEMETRY_URL);
+    Serial.printf("  Portal AP:   %s\n", apSsid.c_str());
     Serial.println("==========================================\n");
 
-    // Khởi tạo Serial2 cho kết nối RS485
-    // RX2 = GPIO 16, TX2 = GPIO 17
+    // Khởi tạo Serial2 cho kết nối RS485 (RX2 = GPIO 16, TX2 = GPIO 17)
     Serial2.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
     node.begin(SENSOR_SLAVE_ID, Serial2);
-    Serial.println("[Hardware] RS485 Modbus RTU da san sang (RX: 16, TX: 17).");
+    Serial.println("[Hardware] RS485 Modbus RTU da san sang.");
 
-    // Kết nối Wi-Fi
-    ensureWiFiConnected();
+    // Tắt ghi tự động vào NVS của WiFi SDK; WifiStore là nguồn sự thật duy nhất
+    WiFi.persistent(false);
+    WiFi.setAutoReconnect(false);
 
-    Serial.println("[System] Khoi dong hoan tat. Mac dinh TAM DUNG, dang cho lenh tu VPS...");
+    // Khởi tạo kho NVS Wi-Fi & seed từ config.h nếu kho hoàn toàn trống
+    wifiStore.begin();
+    wifiStore.seedIfEmpty(WIFI_SSID, WIFI_PASSWORD);
+
+    remoteProvisioner.begin(API_CONTROL_URL, deviceApiKey, apSsid);
+
+    enterWifiConnectingState();
+    Serial.println("[System] Khoi dong hoan tat. Mac dinh TAM DUNG, dang cho ket noi & lenh tu VPS...");
 }
 
 // ================================================================
-// LOOP CHÍNH (HTTP Polling khi tắt + Gửi mẫu thô 1s/lần khi bật)
+// LOOP CHÍNH (100% NON-BLOCKING STATE MACHINE)
 // ================================================================
 void loop() {
-    ensureWiFiConnected();
-    if (WiFi.status() != WL_CONNECTED) {
-        isMeasuring = false;
-        delay(pollIntervalMs);
-        return;
-    }
+    unsigned long now = millis();
 
-    // 1. Khi đang TẮT: chỉ poll nhẹ /control mỗi 2s, tuyệt đối không gửi rác
-    if (!isMeasuring) {
-        pollDeviceControl();
-        if (!isMeasuring) {
-            Serial.println("[Control] Dang TAM DUNG (cho lenh bat tu Web/App)...");
-            delay(pollIntervalMs);
-            return;
+    handleBootButton(now);
+    updateStatusLed(now);
+
+    switch (systemState) {
+        case SystemState::WIFI_CONNECTING:
+            stepWifiConnecting(now);
+            break;
+
+        case SystemState::ONLINE:
+            stepOnline(now);
+            break;
+
+        case SystemState::PORTAL:
+            portalProvisioner.loop();
+            if (!portalProvisioner.isRunning()) {
+                PortalResult res = portalProvisioner.getResult();
+                if (res == PortalResult::CONNECTED_SAVED && WiFi.status() == WL_CONNECTED) {
+                    enterOnlineState();
+                } else {
+                    enterWifiConnectingState();
+                }
+            }
+            break;
+
+        case SystemState::REMOTE_SWITCH: {
+            RemoteActionOutcome outcome = remoteProvisioner.loop(wifiStore);
+            if (outcome == RemoteActionOutcome::COMPLETED_ONLINE) {
+                enterOnlineState();
+            } else if (outcome == RemoteActionOutcome::NEED_RECONNECT_FALLBACK) {
+                enterWifiConnectingState();
+            }
+            break;
         }
     }
 
-    // 2. Khi đang BẬT: đọc 1 mẫu thô Modbus và gửi lên /api/v1/telemetry/raw
-    SoilData sample = readModbusSingleSample();
-    if (sample.isValid) {
-        Serial.printf("[Mau Tho] Am: %.1f%% | Nhiet: %.1f*C | EC: %.0f us/cm | pH: %.1f | NPK: %.0f-%.0f-%.0f\n",
-                      sample.moisture, sample.temperature, sample.ec, sample.ph,
-                      sample.nitrogen, sample.phosphorus, sample.potassium);
-        sendRawSampleToServer(sample);
-    } else {
-        Serial.println("[Canh bao] Khong doc duoc mau RS485! Kiem tra nguon 12V/day A-B.");
-        // Vẫn kiểm tra /control để kịp nhận lệnh TẮT nếu cảm biến đang bị tháo
-        pollDeviceControl();
-    }
-
-    delay(sampleIntervalMs);
+    delay(10);
 }

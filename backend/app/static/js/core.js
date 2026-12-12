@@ -6,7 +6,11 @@
   const modules = {};
   let activeTab = 'overview';
   let pollingStarted = false;
+  let deviceIsMeasuring = false;
+  let telemetryTimerId = null;
+  let mapTimerId = null;
   let isRefreshingTelemetry = false;
+  let pendingTabRefresh = false;
   let isRefreshingMap = false;
 
   function parseDateUTC(isoStr) {
@@ -124,6 +128,22 @@
         console.warn('Tab change listener warning:', err);
       }
     });
+
+    if (pollingStarted && !document.hidden) {
+      if (nextTab === 'map') {
+        refreshMapData().then(() => scheduleMapPoll());
+      } else {
+        if (mapTimerId !== null) {
+          clearTimeout(mapTimerId);
+          mapTimerId = null;
+        }
+        if (isRefreshingTelemetry) {
+          pendingTabRefresh = true;
+        } else {
+          refreshTelemetryAndAI().then(() => scheduleTelemetryPoll());
+        }
+      }
+    }
   }
 
   function bindTabEvents() {
@@ -156,19 +176,84 @@
     modules[name] = handlers || {};
   }
 
+  function clearPollingTimers() {
+    if (telemetryTimerId !== null) {
+      clearTimeout(telemetryTimerId);
+      telemetryTimerId = null;
+    }
+    if (mapTimerId !== null) {
+      clearTimeout(mapTimerId);
+      mapTimerId = null;
+    }
+  }
+
+  function getTelemetryPollDelayMs() {
+    return deviceIsMeasuring ? 3000 : 12000;
+  }
+
+  function scheduleTelemetryPoll() {
+    if (telemetryTimerId !== null) {
+      clearTimeout(telemetryTimerId);
+      telemetryTimerId = null;
+    }
+    if (!pollingStarted || document.hidden) return;
+    telemetryTimerId = window.setTimeout(async () => {
+      telemetryTimerId = null;
+      if (document.hidden) return;
+      await refreshTelemetryAndAI();
+      scheduleTelemetryPoll();
+    }, getTelemetryPollDelayMs());
+  }
+
+  function scheduleMapPoll() {
+    if (mapTimerId !== null) {
+      clearTimeout(mapTimerId);
+      mapTimerId = null;
+    }
+    if (!pollingStarted || document.hidden || activeTab !== 'map') return;
+    mapTimerId = window.setTimeout(async () => {
+      mapTimerId = null;
+      if (document.hidden || activeTab !== 'map') return;
+      await refreshMapData();
+      scheduleMapPoll();
+    }, 15000);
+  }
+
+  function setDeviceMeasuring(isMeasuring) {
+    const next = Boolean(isMeasuring);
+    const changed = next !== deviceIsMeasuring;
+    deviceIsMeasuring = next;
+    if (changed && pollingStarted && !document.hidden && telemetryTimerId !== null) {
+      scheduleTelemetryPoll();
+    }
+  }
+
   async function refreshTelemetryAndAI() {
+    if (isRefreshingTelemetry) return;
     const tel = modules.telemetry;
-    if (!tel || isRefreshingTelemetry) return;
+    const wifiMod = modules.wifi;
     isRefreshingTelemetry = true;
     try {
       const tasks = [];
-      if (typeof tel.fetchDeviceControl === 'function') tasks.push(tel.fetchDeviceControl());
-      if (typeof tel.fetchLatest === 'function') tasks.push(tel.fetchLatest());
-      if (typeof tel.fetchHistoryAndRender === 'function') tasks.push(tel.fetchHistoryAndRender());
-      if (typeof tel.fetchRawHistoryAndRender === 'function') tasks.push(tel.fetchRawHistoryAndRender());
+      if (tel && typeof tel.fetchDeviceControl === 'function') {
+        tasks.push(tel.fetchDeviceControl());
+      }
+      if (activeTab === 'overview') {
+        if (tel && typeof tel.fetchLatest === 'function') tasks.push(tel.fetchLatest());
+      } else if (activeTab === 'analytics') {
+        if (tel && typeof tel.fetchLatest === 'function') tasks.push(tel.fetchLatest());
+        if (tel && typeof tel.fetchHistoryAndRender === 'function') tasks.push(tel.fetchHistoryAndRender());
+        if (tel && typeof tel.fetchRawHistoryAndRender === 'function') tasks.push(tel.fetchRawHistoryAndRender());
+      } else if (activeTab === 'system') {
+        if (wifiMod && typeof wifiMod.fetchWifiOverview === 'function') tasks.push(wifiMod.fetchWifiOverview());
+      }
       await Promise.all(tasks);
     } finally {
       isRefreshingTelemetry = false;
+      if (pendingTabRefresh && !document.hidden) {
+        pendingTabRefresh = false;
+        refreshTelemetryAndAI().then(() => scheduleTelemetryPoll());
+      }
     }
   }
 
@@ -189,9 +274,12 @@
     const spinner = document.getElementById('refresh-spinner');
     if (spinner) spinner.classList.add('fa-spin');
 
-    const tasks = [refreshTelemetryAndAI(), refreshMapData()];
-    if (modules.map && typeof modules.map.loadZonesDropdown === 'function') {
-      tasks.push(modules.map.loadZonesDropdown());
+    const tasks = [refreshTelemetryAndAI()];
+    if (activeTab === 'map') {
+      tasks.push(refreshMapData());
+      if (modules.map && typeof modules.map.loadZonesDropdown === 'function') {
+        tasks.push(modules.map.loadZonesDropdown());
+      }
     }
 
     try {
@@ -203,22 +291,38 @@
     }
   }
 
+  function handleVisibilityChange() {
+    if (document.hidden) {
+      pendingTabRefresh = false;
+      clearPollingTimers();
+      return;
+    }
+    if (!pollingStarted) return;
+    refreshTelemetryAndAI().then(() => scheduleTelemetryPoll());
+    if (activeTab === 'map') {
+      refreshMapData().then(() => scheduleMapPoll());
+    }
+  }
+
   function startDashboard() {
     if (pollingStarted) return;
-    pollingStarted = true;
 
     bindTabEvents();
     const initialHash = (window.location.hash || '').replace('#', '');
     activateTab(VALID_TABS.includes(initialHash) ? initialHash : 'overview', false);
+    pollingStarted = true;
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     if (modules.map && typeof modules.map.loadZonesDropdown === 'function') {
       modules.map.loadZonesDropdown();
     }
-    refreshTelemetryAndAI();
-    refreshMapData();
-
-    setInterval(refreshTelemetryAndAI, 3000);
-    setInterval(refreshMapData, 10000);
+    if (!document.hidden) {
+      refreshTelemetryAndAI().then(() => scheduleTelemetryPoll());
+      if (activeTab === 'map') {
+        refreshMapData().then(() => scheduleMapPoll());
+      }
+    }
   }
 
   window.SoilDashboard = {
@@ -232,6 +336,7 @@
     adminFetch,
     registerModule,
     manualRefresh,
+    setDeviceMeasuring,
   };
 
   window.manualRefresh = manualRefresh;
