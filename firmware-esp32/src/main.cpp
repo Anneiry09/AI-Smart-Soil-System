@@ -523,6 +523,7 @@ void enterWifiConnectingState() {
 
 void enterOnlineState() {
     portalProvisioner.stop();
+    WiFi.setTxPower(WIFI_POWER_19_5dBm);
     systemState = SystemState::ONLINE;
 
     String connectedSsid = WiFi.SSID();
@@ -662,6 +663,7 @@ void stepWifiConnecting(unsigned long now) {
     switch (wifiConnectPhase) {
         case WifiConnectPhase::START_SCAN: {
             WiFi.mode(WIFI_STA);
+            WiFi.setTxPower(WIFI_POWER_19_5dBm);
             WiFi.disconnect(false);
             WiFi.scanDelete();
             WiFi.scanNetworks(true, false);
@@ -881,6 +883,14 @@ void setup() {
     Serial.println("  Control URL: " API_CONTROL_URL);
     Serial.println("  Raw URL:     " API_RAW_TELEMETRY_URL);
     Serial.printf("  Portal AP:   %s\n", apSsid.c_str());
+    esp_reset_reason_t rst = esp_reset_reason();
+    const char* rstName = "OTHER";
+    if (rst == ESP_RST_POWERON) rstName = "POWERON";
+    else if (rst == ESP_RST_BROWNOUT) rstName = "BROWNOUT (SUT NGUON 3.3V!)";
+    else if (rst == ESP_RST_SW) rstName = "SW_RESET";
+    else if (rst == ESP_RST_PANIC) rstName = "PANIC";
+    else if (rst == ESP_RST_TASK_WDT || rst == ESP_RST_INT_WDT || rst == ESP_RST_WDT) rstName = "WATCHDOG";
+    Serial.printf("  Reset cause: %s (%d)\n", rstName, static_cast<int>(rst));
     Serial.println("==========================================\n");
 
     // Khởi tạo Serial2 cho kết nối RS485 (RX2 = GPIO 16, TX2 = GPIO 17)
@@ -943,5 +953,5 @@ void loop() {
         }
     }
 
-    delay(10);
+    delay(systemState == SystemState::PORTAL ? 2 : 10);
 }
