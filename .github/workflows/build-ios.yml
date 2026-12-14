@@ -13,6 +13,15 @@ on:
         required: false
         default: ''
         type: string
+      runner:
+        description: 'macOS runner (mặc định macos-15-intel để tránh nghẽn hàng chờ arm64)'
+        required: false
+        default: 'macos-15-intel'
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
   push:
     tags:
       - 'ios-v*'
@@ -27,7 +36,7 @@ concurrency:
 jobs:
   build-ios-ipa:
     name: Build Unsigned IPA
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 30
     defaults:
       run:
