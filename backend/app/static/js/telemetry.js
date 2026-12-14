@@ -7,10 +7,11 @@
   let lastSeenMedianId = null;
   let lastControlMode = 'OFF';
   let wasMeasuring = false;
-  let continuousLocationTimerId = null;
-  let isContinuousLocationSyncing = false;
+  let activeGpsSession = null;
+  let lastRenderedCtrl = null;
 
-  const CONTINUOUS_GPS_SYNC_INTERVAL_MS = 25000;
+  const DRAFT_FALLBACK_TIMEOUT_MS = 38000;
+  const MAX_AUTO_GPS_ACCURACY_M = 25.0;
 
   function getSelectedZoneId() {
     const zoneVal = document.getElementById('geo-zone-select')?.value;
@@ -18,6 +19,7 @@
     return Number.isInteger(zoneId) ? zoneId : null;
   }
 
+  // Giữ helper tương thích ngược (không gọi trong POST /control để tránh chặn lệnh hoặc lấy tọa độ IP)
   function captureBrowserLocation(timeoutMs = 5000) {
     const isSecureContext =
       window.location.protocol === 'https:' ||
@@ -28,7 +30,7 @@
       return Promise.resolve({
         ok: false,
         reason:
-          'Cần HTTPS để trình duyệt tự định vị GPS — vẫn tiến hành đo, có thể ghim tay trên bản đồ sau.',
+          'Cần HTTPS để trình duyệt tự định vị GPS — vẫn tiến hành đo, có thể gắn vị trí sau.',
       });
     }
 
@@ -49,8 +51,7 @@
       fallbackTimerId = window.setTimeout(() => {
         finish({
           ok: false,
-          reason:
-            'Hết thời gian chờ GPS trình duyệt — vẫn tiến hành đo, có thể ghim tay trên bản đồ sau.',
+          reason: 'Hết thời gian chờ GPS trình duyệt.',
         });
       }, timeoutMs + 1000);
 
@@ -59,96 +60,401 @@
           (pos) => {
             const rawAcc = pos?.coords?.accuracy;
             const accuracy = Number.isFinite(rawAcc) && rawAcc >= 0 ? rawAcc : null;
+            if (accuracy == null || accuracy > MAX_AUTO_GPS_ACCURACY_M) {
+              finish({
+                ok: false,
+                reason: 'Sai số định vị vượt quá 25 m — chuyển sang danh sách Chờ gắn vị trí.',
+              });
+              return;
+            }
             finish({
               ok: true,
               latitude: pos.coords.latitude,
               longitude: pos.coords.longitude,
               location_accuracy_m: accuracy,
-              location_source: 'web_gps',
+              location_source: 'gps_web',
             });
           },
-          (err) => {
-            const code = err && typeof err.code === 'number' ? err.code : 0;
-            let reason = 'Không lấy được vị trí GPS trình duyệt — vẫn tiến hành đo, có thể ghim tay sau.';
-            if (code === 1) {
-              reason = 'Trình duyệt từ chối quyền GPS — vẫn tiến hành đo, có thể ghim tay trên bản đồ sau.';
-            } else if (code === 3) {
-              reason = 'Hết thời gian chờ GPS trình duyệt — vẫn tiến hành đo, có thể ghim tay trên bản đồ sau.';
-            }
-            finish({ ok: false, reason });
+          () => {
+            finish({ ok: false, reason: 'Không lấy được vị trí GPS trình duyệt.' });
           },
           {
             enableHighAccuracy: true,
             timeout: timeoutMs,
-            maximumAge: 15000,
+            maximumAge: 0,
           }
         );
       } catch (_) {
-        finish({
-          ok: false,
-          reason: 'Không lấy được vị trí GPS trình duyệt — vẫn tiến hành đo, có thể ghim tay sau.',
-        });
+        finish({ ok: false, reason: 'Không lấy được vị trí GPS trình duyệt.' });
       }
     });
   }
 
   function stopContinuousLocationSync() {
-    if (continuousLocationTimerId !== null) {
-      clearInterval(continuousLocationTimerId);
-      continuousLocationTimerId = null;
-    }
-  }
-
-  async function syncContinuousLocationOnce() {
-    if (document.hidden || lastControlMode !== 'CONTINUOUS' || isContinuousLocationSyncing) {
-      return;
-    }
-    isContinuousLocationSyncing = true;
-    try {
-      const loc = await captureBrowserLocation(5000);
-      if (!loc.ok || document.hidden || lastControlMode !== 'CONTINUOUS') {
-        return;
-      }
-      const envLabel = (document.getElementById('esp32-env-label')?.value || '').trim();
-      const payload = {
-        device_id: 'ESP32_SOIL_01',
-        latitude: loc.latitude,
-        longitude: loc.longitude,
-        location_source: loc.location_source,
-        attach_to_latest: false,
-        one_shot: false,
-      };
-      if (loc.location_accuracy_m != null) {
-        payload.location_accuracy_m = loc.location_accuracy_m;
-      }
-      if (envLabel) {
-        payload.location_label = envLabel.slice(0, 100);
-      }
-      const zoneId = getSelectedZoneId();
-      if (zoneId != null) {
-        payload.zone_id = zoneId;
-      }
-      await SD.adminFetch('/api/v1/map/checkin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-    } catch (err) {
-      console.warn('Cảnh báo đồng bộ GPS liên tục:', err);
-    } finally {
-      isContinuousLocationSyncing = false;
+    if (activeGpsSession && activeGpsSession.mode === 'CONTINUOUS') {
+      stopActiveGpsSession();
     }
   }
 
   function startContinuousLocationSync() {
-    stopContinuousLocationSync();
-    if (document.hidden || lastControlMode !== 'CONTINUOUS') {
+    // Luồng đo liên tục dùng SD.gpsCollector song song (không gọi /api/v1/map/checkin đơn điểm)
+  }
+
+  function setGpsStatusDisplay(text, tone) {
+    const el = document.getElementById('esp32-gps-status');
+    if (!el) return;
+    if (!text) {
+      el.style.display = 'none';
+      el.textContent = '';
+      el.className = 'metric-badge badge-neutral esp32-gps-badge';
       return;
     }
-    continuousLocationTimerId = window.setInterval(
-      syncContinuousLocationOnce,
-      CONTINUOUS_GPS_SYNC_INTERVAL_MS
+    const toneClass =
+      tone === 'ok'
+        ? 'badge-optimal'
+        : tone === 'warn'
+          ? 'badge-warning'
+          : tone === 'danger'
+            ? 'badge-danger'
+            : 'badge-neutral';
+    el.style.display = 'inline-flex';
+    el.className = `metric-badge ${toneClass} esp32-gps-badge`;
+    el.textContent = text;
+  }
+
+  function setContinuousWarning(text, isAlert = false) {
+    const el = document.getElementById('esp32-continuous-warn');
+    if (!el) return;
+    if (!text) {
+      el.style.display = 'none';
+      el.textContent = '';
+      el.className = 'esp32-continuous-warn';
+      return;
+    }
+    el.style.display = 'flex';
+    el.className = isAlert
+      ? 'esp32-continuous-warn esp32-continuous-warn-danger'
+      : 'esp32-continuous-warn';
+    el.innerHTML = `<i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>${SD.escapeHtml(
+      text
+    )}</span>`;
+  }
+
+  function formatBatchWithGpsText(ctrl) {
+    if (!ctrl) return 'Tiến độ lô: 0/10 mẫu';
+    const batchSize = ctrl.batch_size || 10;
+    const collected = ctrl.collected_in_batch || 0;
+    let base = `${collected}/${batchSize} mẫu (Lượt #${ctrl.control_epoch || 1})`;
+    if (
+      activeGpsSession &&
+      SD.gpsCollector &&
+      SD.gpsCollector.isRunning() &&
+      ctrl.is_measuring
+    ) {
+      const est = SD.gpsCollector.getEstimate();
+      if (est) {
+        const warnSuffix = est.lowConfidence ? ' · Tin cậy thấp' : '';
+        base += ` · GPS ±${est.accuracy_m.toFixed(1)} m (${est.totalSamples} mẫu${warnSuffix})`;
+      } else {
+        base += ' · Đang khóa tín hiệu GPS...';
+      }
+    }
+    return base;
+  }
+
+  function renderLiveGpsBadge(snap, session) {
+    const batchText = document.getElementById('esp32-batch-text');
+    if (batchText && lastRenderedCtrl) {
+      batchText.textContent = formatBatchWithGpsText(lastRenderedCtrl);
+    }
+    if (!snap || !session) return;
+    const est = snap.estimate;
+    if (!est) {
+      setGpsStatusDisplay(`Đang thu GPS (${snap.rawCount} mẫu)...`, 'neutral');
+      return;
+    }
+    if (est.accuracy_m > MAX_AUTO_GPS_ACCURACY_M) {
+      setGpsStatusDisplay(
+        `GPS ±${est.accuracy_m.toFixed(1)} m (>25 m · không dùng tự động)`,
+        'warn'
+      );
+      return;
+    }
+    const confTag = est.lowConfidence ? ' · Tin cậy thấp' : '';
+    const draftTag = session.draftSent ? ' · Đã lưu nháp' : '';
+    const tone = est.accuracy_m <= 15.0 && !est.lowConfidence ? 'ok' : 'warn';
+    setGpsStatusDisplay(
+      `GPS ±${est.accuracy_m.toFixed(1)} m (${est.totalSamples} mẫu${confTag}${draftTag})`,
+      tone
     );
+  }
+
+  function clearSessionTimers(session) {
+    if (session && session.timer38Id !== null) {
+      clearTimeout(session.timer38Id);
+      session.timer38Id = null;
+    }
+  }
+
+  function stopActiveGpsSession() {
+    const prev = activeGpsSession;
+    if (prev) {
+      clearSessionTimers(prev);
+      activeGpsSession = null;
+    }
+    let finalSnap = null;
+    if (SD.gpsCollector && SD.gpsCollector.isRunning()) {
+      finalSnap = SD.gpsCollector.stop();
+    }
+    return { session: prev, finalSnap };
+  }
+
+  async function submitLocationDraft(session, estimate) {
+    if (
+      !session ||
+      !estimate ||
+      !Number.isFinite(estimate.accuracy_m) ||
+      estimate.accuracy_m > MAX_AUTO_GPS_ACCURACY_M ||
+      session.markedUnlocated ||
+      session.movedTooFar ||
+      session.sendingDraft
+    ) {
+      return false;
+    }
+    if (
+      session.draftSent &&
+      session.draftAccuracyM != null &&
+      estimate.accuracy_m >= session.draftAccuracyM
+    ) {
+      return false;
+    }
+    session.sendingDraft = true;
+    try {
+      const payload = {
+        lat: estimate.lat,
+        lon: estimate.lon,
+        accuracy_m: estimate.accuracy_m,
+        coord_source: 'gps_web',
+      };
+      if (session.zoneId != null) {
+        payload.zone_id = session.zoneId;
+      }
+      const url = `/api/v1/batches/${encodeURIComponent(session.deviceId)}/${encodeURIComponent(
+        session.controlEpoch
+      )}/location-draft`;
+      const res = await SD.adminFetch(url, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) return false;
+      const batch = await res.json();
+      session.draftSent = true;
+      session.draftAccuracyM = estimate.accuracy_m;
+      session.draftBatch = batch;
+      if (batch && batch.id != null) {
+        session.batchId = batch.id;
+      }
+      if (activeGpsSession === session && SD.gpsCollector) {
+        renderLiveGpsBadge(SD.gpsCollector.getState(), session);
+      }
+      return true;
+    } catch (err) {
+      console.warn('Cảnh báo gửi tọa độ nháp GPS:', err);
+      return false;
+    } finally {
+      session.sendingDraft = false;
+    }
+  }
+
+  async function markSessionUnlocated(session, noticeText) {
+    if (!session || session.markedUnlocated) return;
+    session.markedUnlocated = true;
+    const noteEl = document.getElementById('esp32-ctrl-note');
+    const msg =
+      noticeText ||
+      'Thiết bị không có GPS chính xác (>25 m) — mẫu đã chuyển sang danh sách Chờ gắn vị trí.';
+
+    if (session.batchId != null) {
+      try {
+        await SD.adminFetch(`/api/v1/batches/${encodeURIComponent(session.batchId)}/location`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ location_status: 'UNLOCATED' }),
+        });
+      } catch (err) {
+        console.warn('Cảnh báo đặt trạng thái UNLOCATED:', err);
+      }
+    }
+
+    setGpsStatusDisplay('Chờ gắn vị trí (UNLOCATED)', 'warn');
+    if (noteEl) {
+      noteEl.textContent = msg;
+    }
+    if (SD.map && typeof SD.map.loadUnlocatedBatches === 'function') {
+      SD.map.loadUnlocatedBatches();
+    }
+  }
+
+  async function fetchBatchForEpoch(deviceId, controlEpoch) {
+    try {
+      const url = `/api/v1/batches?device_id=${encodeURIComponent(
+        deviceId
+      )}&control_epoch=${encodeURIComponent(controlEpoch)}&limit=1`;
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      const rows = await res.json();
+      return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function handleMeasurementFinished(session, finalSnap) {
+    if (!session) return;
+    const est = finalSnap && finalSnap.estimate ? finalSnap.estimate : null;
+
+    if (session.mode === 'SINGLE_BATCH') {
+      if (!session.draftSent && !session.markedUnlocated && !session.movedTooFar) {
+        if (est && est.accuracy_m <= MAX_AUTO_GPS_ACCURACY_M) {
+          await submitLocationDraft(session, est);
+        } else if (session.canUseGps) {
+          await markSessionUnlocated(
+            session,
+            'Thiết bị không có GPS chính xác (>25 m) — mẫu đã chuyển sang danh sách Chờ gắn vị trí.'
+          );
+        }
+      }
+
+      if (session.draftSent && !session.markedUnlocated) {
+        const freshBatch = await fetchBatchForEpoch(session.deviceId, session.controlEpoch);
+        const modalBatch = freshBatch || session.draftBatch;
+        if (
+          modalBatch &&
+          modalBatch.lat != null &&
+          modalBatch.lon != null &&
+          (modalBatch.accuracy_m == null || modalBatch.accuracy_m <= MAX_AUTO_GPS_ACCURACY_M) &&
+          SD.map &&
+          typeof SD.map.openConfirmPinModal === 'function'
+        ) {
+          SD.map.openConfirmPinModal(modalBatch);
+        }
+      }
+    }
+
+    if (SD.map) {
+      if (typeof SD.map.loadUnlocatedBatches === 'function') {
+        SD.map.loadUnlocatedBatches();
+      }
+      if (typeof SD.map.refreshSoilMap === 'function') {
+        SD.map.refreshSoilMap();
+      }
+    }
+  }
+
+  function startGpsSessionForControl(ctrl, cap) {
+    stopActiveGpsSession();
+    if (!ctrl || !ctrl.is_measuring) return;
+
+    const session = {
+      deviceId: ctrl.device_id || 'ESP32_SOIL_01',
+      controlEpoch: ctrl.control_epoch || 1,
+      batchId: ctrl.active_batch_id ?? null,
+      mode: ctrl.mode || 'SINGLE_BATCH',
+      zoneId: getSelectedZoneId(),
+      canUseGps: Boolean(cap && cap.canUseGps),
+      startedAtMs: Date.now(),
+      draftSent: false,
+      draftAccuracyM: null,
+      draftBatch: null,
+      updatedAtNine: false,
+      markedUnlocated: false,
+      movedTooFar: false,
+      sendingDraft: false,
+      timer38Id: null,
+    };
+    activeGpsSession = session;
+
+    if (session.mode === 'CONTINUOUS') {
+      setContinuousWarning(
+        'Chế độ đo liên tục yêu cầu đặt tĩnh tại 1 vị trí. Nếu dịch chuyển > 5 m, lô sẽ tự chuyển sang danh sách Chờ gắn vị trí.',
+        false
+      );
+    } else {
+      setContinuousWarning('', false);
+    }
+
+    if (!session.canUseGps || !SD.gpsCollector) {
+      setGpsStatusDisplay('Không có GPS trình duyệt · Sẽ vào Chờ gắn vị trí', 'neutral');
+      return;
+    }
+
+    setGpsStatusDisplay('Đang khởi động cụm GPS...', 'neutral');
+    const started = SD.gpsCollector.start({
+      mode: session.mode,
+      onUpdate: (snap) => {
+        if (activeGpsSession !== session) return;
+        renderLiveGpsBadge(snap, session);
+        const est = snap.estimate;
+        if (
+          est &&
+          !session.draftSent &&
+          !session.movedTooFar &&
+          est.under5Count >= 25 &&
+          est.accuracy_m <= 5.0
+        ) {
+          submitLocationDraft(session, est);
+        }
+      },
+      onError: (errCode) => {
+        if (activeGpsSession !== session) return;
+        if (errCode === 'permission_denied') {
+          clearSessionTimers(session);
+          markSessionUnlocated(
+            session,
+            'Trình duyệt từ chối quyền GPS — mẫu đã chuyển sang danh sách Chờ gắn vị trí.'
+          );
+        }
+      },
+      onMovedTooFar: (distM) => {
+        if (activeGpsSession !== session) return;
+        session.movedTooFar = true;
+        setContinuousWarning(
+          `Phát hiện dịch chuyển ${distM} m (> 5 m) trong chế độ đo liên tục! Lô hiện tại đã chuyển sang Chờ gắn vị trí.`,
+          true
+        );
+        markSessionUnlocated(
+          session,
+          `Phát hiện dịch chuyển ${distM} m (> 5 m) — lô đã chuyển sang danh sách Chờ gắn vị trí.`
+        );
+      },
+    });
+
+    if (!started) {
+      markSessionUnlocated(
+        session,
+        'Không thể khởi động định vị trình duyệt — mẫu đã chuyển sang danh sách Chờ gắn vị trí.'
+      );
+      return;
+    }
+
+    // Mốc 38s: chốt nháp nếu <= 25m, ngược lại (>25m đặc trưng laptop Wi-Fi/IP hoặc không có fix) -> UNLOCATED
+    session.timer38Id = window.setTimeout(() => {
+      session.timer38Id = null;
+      if (activeGpsSession !== session) return;
+      const est = SD.gpsCollector ? SD.gpsCollector.getEstimate() : null;
+      if (est && est.accuracy_m <= MAX_AUTO_GPS_ACCURACY_M && !session.movedTooFar) {
+        submitLocationDraft(session, est);
+      } else if (!session.draftSent && !session.markedUnlocated) {
+        if (session.mode === 'SINGLE_BATCH' && SD.gpsCollector && SD.gpsCollector.isRunning()) {
+          SD.gpsCollector.stop();
+        }
+        markSessionUnlocated(
+          session,
+          'Thiết bị không có GPS chính xác (>25 m) — mẫu đã chuyển sang danh sách Chờ gắn vị trí.'
+        );
+      }
+    }, DRAFT_FALLBACK_TIMEOUT_MS);
   }
 
   function notifyIfNewMedian(medianId) {
@@ -508,19 +814,63 @@
     const noteEl = document.getElementById('esp32-ctrl-note');
     if (!ctrl) return;
 
+    lastRenderedCtrl = ctrl;
     const prevMeasuring = wasMeasuring;
     wasMeasuring = Boolean(ctrl.is_measuring);
     lastControlMode = ctrl.mode || 'OFF';
-    if (lastControlMode !== 'CONTINUOUS') {
-      stopContinuousLocationSync();
-    }
 
     if (typeof SD.setDeviceMeasuring === 'function') {
       SD.setDeviceMeasuring(Boolean(ctrl.is_measuring));
     }
 
+    if (
+      activeGpsSession &&
+      ctrl.active_batch_id != null &&
+      ctrl.control_epoch === activeGpsSession.controlEpoch
+    ) {
+      activeGpsSession.batchId = ctrl.active_batch_id;
+    }
+
+    // Cập nhật nháp 1 lần tại mẫu >= 9/10 nếu sai số GPS cải thiện tốt hơn
+    if (
+      activeGpsSession &&
+      ctrl.is_measuring &&
+      ctrl.control_epoch === activeGpsSession.controlEpoch &&
+      (ctrl.collected_in_batch || 0) >= 9 &&
+      !activeGpsSession.updatedAtNine &&
+      !activeGpsSession.movedTooFar &&
+      SD.gpsCollector
+    ) {
+      activeGpsSession.updatedAtNine = true;
+      const est = SD.gpsCollector.getEstimate();
+      if (
+        est &&
+        est.accuracy_m <= MAX_AUTO_GPS_ACCURACY_M &&
+        (!activeGpsSession.draftSent ||
+          activeGpsSession.draftAccuracyM == null ||
+          est.accuracy_m < activeGpsSession.draftAccuracyM)
+      ) {
+        submitLocationDraft(activeGpsSession, est);
+      }
+    }
+
+    if (ctrl.mode === 'CONTINUOUS' && ctrl.is_measuring) {
+      if (!activeGpsSession || !activeGpsSession.movedTooFar) {
+        setContinuousWarning(
+          'Chế độ đo liên tục yêu cầu đặt tĩnh tại 1 vị trí. Nếu dịch chuyển > 5 m, lô sẽ tự chuyển sang danh sách Chờ gắn vị trí.',
+          false
+        );
+      }
+    } else if (!ctrl.is_measuring) {
+      setContinuousWarning('', false);
+    }
+
     if (prevMeasuring && !wasMeasuring) {
+      const stopped = stopActiveGpsSession();
+      handleMeasurementFinished(stopped.session, stopped.finalSnap);
       fetchLatest();
+    } else if (!wasMeasuring && !activeGpsSession) {
+      setGpsStatusDisplay('', 'neutral');
     }
 
     const pill = document.getElementById('device-pill');
@@ -543,7 +893,7 @@
     const pct = Math.min(100, Math.round((collected / batchSize) * 100));
 
     if (batchText) {
-      batchText.textContent = `Tiến độ lô: ${collected}/${batchSize} mẫu (Lượt #${ctrl.control_epoch || 1})`;
+      batchText.textContent = formatBatchWithGpsText(ctrl);
     }
     if (batchFill) {
       batchFill.style.width = `${pct}%`;
@@ -575,15 +925,15 @@
       envInp.value = ctrl.current_environment_label;
     }
 
-    if (noteEl) {
+    if (noteEl && !(activeGpsSession && activeGpsSession.markedUnlocated)) {
       if (ctrl.is_measuring) {
         noteEl.textContent =
           ctrl.mode === 'SINGLE_BATCH'
-            ? `ESP32 đang gửi từng mẫu thô mỗi ${sampleSec} giây (${sampleSec}s/mẫu, ${batchSize} mẫu ≈ ${batchDurationSec} giây). Đủ lô sẽ tự tính trung vị, gắn GPS (nếu có) và tự ngắt.`
-            : `ESP32 đang đo liên tục (${sampleSec}s/mẫu), cứ đủ ${batchSize} mẫu thô tự chốt 1 bản ghi trung vị và đồng bộ GPS định kỳ. Bấm Tắt ESP32 khi muốn đổi môi trường.`;
+            ? `ESP32 đang gửi từng mẫu thô mỗi ${sampleSec} giây (${sampleSec}s/mẫu, ${batchSize} mẫu ≈ ${batchDurationSec} giây). Hệ thống thu cụm GNSS song song và mở xác nhận ghim khi hoàn tất.`
+            : `ESP32 đang đo liên tục (${sampleSec}s/mẫu), đặt tĩnh tại 1 vị trí — đủ ${batchSize} mẫu tự chốt 1 lô trung vị. Bấm Tắt ESP32 khi di chuyển điểm đo.`;
       } else {
         noteEl.textContent = ctrl.is_online
-          ? 'ESP32 đang kết nối và chờ lệnh (poll mỗi 2 giây). Bấm "Đo 1 lô" (5s/mẫu, ~45 giây) hoặc "Bật đo liên tục" — tự lấy GPS khi bấm đo.'
+          ? 'ESP32 đang kết nối và chờ lệnh (poll mỗi 2 giây). Bấm "Đo 1 lô" (5s/mẫu, ~45 giây) để lọc cụm GPS song song, hoặc ghim tay trên bản đồ sau.'
           : 'ESP32 đang tạm dừng và chưa gửi nhịp poll gần đây. Kiểm tra nguồn / Wi-Fi mạch ESP32.';
       }
     }
@@ -608,12 +958,14 @@
 
     if (action === 'stop') {
       lastControlMode = 'OFF';
-      stopContinuousLocationSync();
+      stopActiveGpsSession();
+      setGpsStatusDisplay('', 'neutral');
+      setContinuousWarning('', false);
     }
 
     if (noteEl) {
       noteEl.textContent = isStartAction
-        ? 'Đang lấy vị trí GPS trình duyệt và gửi lệnh bật ESP32...'
+        ? 'Đang gửi lệnh bật ESP32 ngay lập tức...'
         : 'Đang gửi lệnh điều khiển tới máy chủ...';
     }
 
@@ -628,23 +980,16 @@
         body.environment_label = envInp.value.trim();
       }
 
-      let loc = null;
+      let cap = { canUseGps: false };
       if (isStartAction) {
-        loc = await captureBrowserLocation(5000);
+        // Kiểm tra nhanh khả năng GPS (KHÔNG chặn chờ fix trước khi gọi POST /control!)
+        cap = SD.gpsCollector
+          ? await SD.gpsCollector.checkGpsCapability()
+          : { canUseGps: false };
+        body.client_has_gps = Boolean(cap.canUseGps);
         const zoneId = getSelectedZoneId();
         if (zoneId != null) {
           body.zone_id = zoneId;
-        }
-        if (loc.ok) {
-          body.latitude = loc.latitude;
-          body.longitude = loc.longitude;
-          if (loc.location_accuracy_m != null) {
-            body.location_accuracy_m = loc.location_accuracy_m;
-          }
-          body.location_source = loc.location_source;
-          body.location_label = body.environment_label
-            ? body.environment_label.slice(0, 100)
-            : null;
         }
       }
 
@@ -657,31 +1002,29 @@
       const ctrl = await res.json();
       if (envSel) delete envSel.dataset.userEdited;
       if (envInp) delete envInp.dataset.userEdited;
-      renderDeviceControlState(ctrl);
 
-      if (action === 'start_continuous' && loc && loc.ok && ctrl.mode === 'CONTINUOUS') {
-        startContinuousLocationSync();
-      } else if (ctrl.mode !== 'CONTINUOUS') {
-        stopContinuousLocationSync();
+      if (isStartAction && ctrl.is_measuring) {
+        startGpsSessionForControl(ctrl, cap);
+      } else if (!ctrl.is_measuring) {
+        stopActiveGpsSession();
       }
+
+      renderDeviceControlState(ctrl);
 
       if (noteEl) {
         if (action === 'set_environment') {
           noteEl.textContent = `Đã gắn nhãn môi trường đo: "${ctrl.current_environment_label || ''}".`;
         } else if (isStartAction) {
-          if (loc && loc.ok) {
-            const accText =
-              loc.location_accuracy_m != null ? ` (±${Math.round(loc.location_accuracy_m)}m)` : '';
+          if (cap.canUseGps) {
             noteEl.textContent =
               action === 'start_batch'
-                ? `Đã tự gắn GPS trình duyệt${accText} và bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây) — sẽ tự cập nhật lên bản đồ.`
-                : `Đã tự gắn GPS trình duyệt${accText} và bật đo liên tục (5s/mẫu, đồng bộ GPS mỗi 25s).`;
+                ? 'Đã bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây) và khởi động lọc cụm GPS song song.'
+                : 'Đã bật đo liên tục (5s/mẫu) và bật giám sát vị trí tĩnh (cảnh báo nếu dịch chuyển > 5 m).';
           } else {
-            const reason = (loc && loc.reason) || 'Không lấy được GPS trình duyệt.';
             noteEl.textContent =
               action === 'start_batch'
-                ? `${reason} Đã bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây).`
-                : `${reason} Đã bật đo liên tục (5s/mẫu).`;
+                ? 'Đã bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây). Trình duyệt không có GPS chính xác — mẫu sẽ vào danh sách Chờ gắn vị trí.'
+                : 'Đã bật đo liên tục (5s/mẫu). Trình duyệt không có GPS chính xác — các lô đo sẽ vào danh sách Chờ gắn vị trí.';
           }
         }
       }
@@ -903,9 +1246,7 @@
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      stopContinuousLocationSync();
-    } else if (lastControlMode === 'CONTINUOUS') {
+    if (!document.hidden && lastControlMode === 'CONTINUOUS') {
       startContinuousLocationSync();
     }
   });

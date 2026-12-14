@@ -584,7 +584,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Di động'), findsWidgets);
     expect(find.text('Cố định'), findsOneWidget);
-    expect(find.text('Nhãn môi trường đo (tùy chọn)'), findsOneWidget);
+    expect(find.text('Nhãn điểm đo'), findsOneWidget);
+    expect(find.text('Nhãn môi trường đo (tùy chọn)'), findsNothing);
     expect(find.text('Dựng ranh giới vùng'), findsOneWidget);
   });
 

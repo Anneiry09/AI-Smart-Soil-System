@@ -4,6 +4,7 @@
 #include <ArduinoJson.h>
 #include <ModbusMaster.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "config.h"
@@ -41,14 +42,23 @@ static constexpr unsigned long DEFAULT_RAW_SAMPLE_INTERVAL_MS = 5000UL;
 
 // Trạng thái điều khiển từ xa (HTTP Polling + Piggyback)
 bool isMeasuring = false; // Mặc định TẮT khi cắm nguồn để không gửi rác
+bool currentModeIsSingleBatch = false;
+uint16_t currentTargetSampleCount = 10;
 unsigned long sampleIntervalMs = DEFAULT_RAW_SAMPLE_INTERVAL_MS;
 unsigned long pollIntervalMs = CONTROL_POLL_INTERVAL_MS;
 uint32_t currentControlEpoch = 1;
 uint32_t nextSampleSeq = 0;
+uint16_t validReadCount = 0;
+uint8_t consecutiveReadErrors = 0;
+bool localEpochSamplingDone = false;
+
+static constexpr uint8_t MAX_CONSECUTIVE_READ_ERRORS = 15;
+static constexpr unsigned long POST_BATCH_FAST_POLL_MS = 75000UL;
 
 // Adaptive polling & retry backoff
 unsigned long lastControlPollMs = 0;
 unsigned long currentPollIntervalMs = CONTROL_POLL_INTERVAL_MS;
+unsigned long singleBatchFinishedMs = 0;
 uint8_t idlePollStreak = 0;
 uint8_t errPollStreak = 0;
 
@@ -268,6 +278,21 @@ bool sendTelemetryToServer(const SoilData& data) {
 }
 
 // ================================================================
+// KIỂM TRA CỰC TRỊ LỖI PHẦN CỨNG CẢM BIẾN (KHỚP quality.py BACKEND)
+// ================================================================
+bool isHardwareErrorReading(const SoilData& d) {
+    if (std::isnan(d.moisture) || std::isnan(d.temperature) ||
+        std::isnan(d.ec) || std::isnan(d.ph) ||
+        std::isnan(d.nitrogen) || std::isnan(d.phosphorus) || std::isnan(d.potassium)) {
+        return true;
+    }
+    return d.moisture < 0.0f || d.moisture > 100.0f ||
+           d.temperature <= -30.0f || d.temperature > 80.0f ||
+           d.ec < 0.0f || d.ec >= 19000.0f ||
+           d.ph < 0.0f || d.ph >= 13.5f;
+}
+
+// ================================================================
 // CẬP NHẬT EPOCH VÀ RESET BỘ ĐỆM MẪU CŨ KHI ĐỔI TRẠNG THÁI
 // ================================================================
 void syncControlEpoch(uint32_t nextEpoch) {
@@ -279,6 +304,9 @@ void syncControlEpoch(uint32_t nextEpoch) {
                       static_cast<unsigned>(dropped));
         currentControlEpoch = nextEpoch;
         nextSampleSeq = 0;
+        validReadCount = 0;
+        consecutiveReadErrors = 0;
+        localEpochSamplingDone = false;
     }
 }
 
@@ -289,6 +317,12 @@ unsigned long computeAdaptivePollInterval() {
     if (errPollStreak == 1) return baseMs;
 
     if (isMeasuring) return baseMs;
+    if (singleBatchFinishedMs > 0UL) {
+        if ((millis() - singleBatchFinishedMs) < POST_BATCH_FAST_POLL_MS) {
+            return baseMs;
+        }
+        singleBatchFinishedMs = 0UL;
+    }
     if (idlePollStreak >= 15) return 10000UL;
     if (idlePollStreak >= 5) return (baseMs > 5000UL) ? baseMs : 5000UL;
     return baseMs;
@@ -331,6 +365,7 @@ bool pollDeviceControl() {
 
         errPollStreak = 0;
         bool prevMeasuring = isMeasuring;
+        bool prevModeIsSingleBatch = currentModeIsSingleBatch;
         uint32_t prevEpoch = currentControlEpoch;
 
         bool nextState = respDoc["is_measuring"] | false;
@@ -339,20 +374,52 @@ bool pollDeviceControl() {
         pollIntervalMs = respDoc["poll_interval_ms"] | CONTROL_POLL_INTERVAL_MS;
         uint32_t nextEpoch = respDoc["control_epoch"] | currentControlEpoch;
         const char* modeStr = respDoc["mode"] | "OFF";
+        uint16_t nextTargetCount = respDoc["target_sample_count"] | static_cast<uint16_t>(10);
+        if (nextTargetCount == 0) {
+            nextTargetCount = 10;
+        }
 
         bool epochChanged = (nextEpoch != prevEpoch);
         syncControlEpoch(nextEpoch);
-        if (nextState != prevMeasuring) {
-            Serial.printf("[Control] Chuyen trang thai -> %s (mode=%s, interval=%lums, epoch=%lu)\n",
-                          nextState ? "BAT DO" : "TAM DUNG",
-                          modeStr,
-                          sampleIntervalMs,
-                          static_cast<unsigned long>(currentControlEpoch));
+
+        bool nextModeIsSingleBatch = (strcmp(modeStr, "SINGLE_BATCH") == 0);
+        bool transitionedSingleBatchToOff = (prevModeIsSingleBatch && strcmp(modeStr, "OFF") == 0);
+
+        if (localEpochSamplingDone) {
+            if (nextState) {
+                Serial.printf("[Control] Bo qua BAT DO cung epoch=%lu (da xong doc cuc bo, cho xa buffer=%u)\n",
+                              static_cast<unsigned long>(currentControlEpoch),
+                              static_cast<unsigned>(sampleBuffer.size()));
+            }
+            isMeasuring = false;
+            if (transitionedSingleBatchToOff) {
+                currentModeIsSingleBatch = false;
+                unsigned long finishTs = millis();
+                singleBatchFinishedMs = (finishTs == 0UL) ? 1UL : finishTs;
+                idlePollStreak = 0;
+            }
+        } else {
+            if (transitionedSingleBatchToOff) {
+                unsigned long finishTs = millis();
+                singleBatchFinishedMs = (finishTs == 0UL) ? 1UL : finishTs;
+                idlePollStreak = 0;
+            }
+            currentModeIsSingleBatch = nextModeIsSingleBatch;
+            currentTargetSampleCount = nextTargetCount;
+            if (nextState != prevMeasuring) {
+                Serial.printf("[Control] Chuyen trang thai -> %s (mode=%s, target=%u, interval=%lums, epoch=%lu)\n",
+                              nextState ? "BAT DO" : "TAM DUNG",
+                              modeStr,
+                              static_cast<unsigned>(currentTargetSampleCount),
+                              sampleIntervalMs,
+                              static_cast<unsigned long>(currentControlEpoch));
+            }
+            if (nextState && (!prevMeasuring || epochChanged)) {
+                lastSampleMs = millis() - sampleIntervalMs;
+                singleBatchFinishedMs = 0UL;
+            }
+            isMeasuring = nextState;
         }
-        if (nextState && (!prevMeasuring || epochChanged)) {
-            lastSampleMs = millis() - sampleIntervalMs;
-        }
-        isMeasuring = nextState;
 
         bool handledWifiCmd = false;
         if (!respDoc["pending_wifi_command"].isNull() && respDoc["pending_wifi_command"].is<JsonObject>()) {
@@ -380,7 +447,9 @@ bool pollDeviceControl() {
             }
         }
 
-        if (isMeasuring || nextState != prevMeasuring || nextEpoch != prevEpoch || handledWifiCmd) {
+        bool inPostBatchFastPoll = (!isMeasuring && singleBatchFinishedMs > 0UL &&
+                                    (millis() - singleBatchFinishedMs) < POST_BATCH_FAST_POLL_MS);
+        if (isMeasuring || inPostBatchFastPoll || nextState != prevMeasuring || nextEpoch != prevEpoch || handledWifiCmd) {
             idlePollStreak = 0;
         } else {
             if (idlePollStreak < 250) idlePollStreak++;
@@ -413,6 +482,8 @@ bool flushOneBufferedSample() {
         return false;
     }
 
+    uint32_t ageMs = static_cast<uint32_t>(millis() - item.capturedMs);
+
     JsonDocument doc;
     doc["device_id"]     = DEVICE_ID;
     doc["moisture"]      = item.data.moisture;
@@ -422,8 +493,9 @@ bool flushOneBufferedSample() {
     doc["nitrogen"]      = item.data.nitrogen;
     doc["phosphorus"]    = item.data.phosphorus;
     doc["potassium"]     = item.data.potassium;
-    doc["sample_seq"]    = item.sampleSeq;
     doc["control_epoch"] = item.controlEpoch;
+    doc["sample_seq"]    = item.sampleSeq;
+    doc["age_ms"]        = ageMs;
 
     String jsonPayload;
     serializeJson(doc, jsonPayload);
@@ -434,9 +506,10 @@ bool flushOneBufferedSample() {
     http.addHeader("Content-Type", "application/json");
     http.setTimeout(5000);
 
-    Serial.printf("[RAW HTTP] Gui mau seq=%lu epoch=%lu (buf=%u): %s\n",
+    Serial.printf("[RAW HTTP] Gui mau seq=%lu epoch=%lu age=%lums (buf=%u): %s\n",
                   static_cast<unsigned long>(item.sampleSeq),
                   static_cast<unsigned long>(item.controlEpoch),
+                  static_cast<unsigned long>(ageMs),
                   static_cast<unsigned>(sampleBuffer.size()),
                   jsonPayload.c_str());
 
@@ -447,44 +520,86 @@ bool flushOneBufferedSample() {
         String response = http.getString();
         http.end();
 
+        JsonDocument respDoc;
+        DeserializationError err = deserializeJson(respDoc, response);
+        bool seqAccepted = false;
+        if (!err) {
+            seqAccepted = !respDoc["accepted_seq"].isNull()
+                && respDoc["accepted_seq"].is<uint32_t>()
+                && (respDoc["accepted_seq"].as<uint32_t>() == item.sampleSeq);
+        }
+
+        if (err || !seqAccepted) {
+            if (err) {
+                Serial.printf("[RAW HTTP] Ma %d nhung loi JSON -> giu lai trong buffer: %s\n",
+                              httpCode, response.c_str());
+            } else if (respDoc["accepted_seq"].isNull() || !respDoc["accepted_seq"].is<uint32_t>()) {
+                Serial.printf("[RAW HTTP] Thieu hoac sai kieu accepted_seq (gui=%lu) -> giu lai trong buffer\n",
+                              static_cast<unsigned long>(item.sampleSeq));
+            } else {
+                Serial.printf("[RAW HTTP] accepted_seq khong khop (gui=%lu, nhan=%lu) -> giu lai trong buffer\n",
+                              static_cast<unsigned long>(item.sampleSeq),
+                              static_cast<unsigned long>(respDoc["accepted_seq"].as<uint32_t>()));
+            }
+            if (rawConsecutiveErrors < 10) rawConsecutiveErrors++;
+            rawRetryBackoffMs = computeRawRetryBackoff(rawConsecutiveErrors);
+            return false;
+        }
+
         sampleBuffer.pop();
         rawConsecutiveErrors = 0;
         rawRetryBackoffMs = 0;
 
-        JsonDocument respDoc;
-        DeserializationError err = deserializeJson(respDoc, response);
-        if (!err) {
-            const char* statusStr = respDoc["status"] | "recorded";
-            bool prevMeasuring = isMeasuring;
-            uint32_t prevEpoch = currentControlEpoch;
+        const char* statusStr = respDoc["status"] | "recorded";
+        const char* batchStatusStr = respDoc["batch_status"] | "COLLECTING";
+        bool prevMeasuring = isMeasuring;
+        uint32_t prevEpoch = currentControlEpoch;
 
-            bool nextMeasure = respDoc["should_measure"] | false;
-            unsigned long nextSampleInterval = respDoc["sample_interval_ms"] | DEFAULT_RAW_SAMPLE_INTERVAL_MS;
-            sampleIntervalMs = (nextSampleInterval > 0UL) ? nextSampleInterval : DEFAULT_RAW_SAMPLE_INTERVAL_MS;
-            uint32_t nextEpoch = respDoc["control_epoch"] | currentControlEpoch;
-            int rawId = respDoc["raw_record_id"] | 0;
-            int medId = respDoc["median_record_id"] | 0;
-            int prog = respDoc["batch_progress"] | 0;
-            int bSize = respDoc["batch_size"] | 10;
+        bool nextMeasure = respDoc["should_measure"] | false;
+        unsigned long nextSampleInterval = respDoc["sample_interval_ms"] | DEFAULT_RAW_SAMPLE_INTERVAL_MS;
+        sampleIntervalMs = (nextSampleInterval > 0UL) ? nextSampleInterval : DEFAULT_RAW_SAMPLE_INTERVAL_MS;
+        uint32_t nextEpoch = respDoc["control_epoch"] | currentControlEpoch;
+        int rawId = respDoc["raw_record_id"] | 0;
+        int medId = respDoc["median_record_id"] | 0;
+        int prog = respDoc["batch_progress"] | 0;
+        int bSize = respDoc["batch_size"] | 10;
 
-            bool epochChanged = (nextEpoch != prevEpoch);
-            syncControlEpoch(nextEpoch);
-            if (nextMeasure && (!prevMeasuring || epochChanged)) {
+        bool epochChanged = (nextEpoch != prevEpoch);
+        syncControlEpoch(nextEpoch);
+        if (epochChanged) {
+            isMeasuring = false;
+            idlePollStreak = 0;
+            currentPollIntervalMs = computeAdaptivePollInterval();
+            Serial.printf("[RAW HTTP] Piggyback doi epoch=%lu -> tam dung doc, ep poll /control de dong bo mode & target\n",
+                          static_cast<unsigned long>(currentControlEpoch));
+        } else if (localEpochSamplingDone) {
+            isMeasuring = false;
+        } else {
+            if (nextMeasure && !prevMeasuring) {
                 lastSampleMs = millis() - sampleIntervalMs;
+                singleBatchFinishedMs = 0UL;
             }
             isMeasuring = nextMeasure;
-
-            if (strcmp(statusStr, "ignored_paused") == 0) {
-                sampleBuffer.clear();
-            }
-
-            Serial.printf("[RAW HTTP] %s (raw=#%d, lo=%d/%d, TV=#%d, tiep_tuc=%s, epoch=%lu)\n",
-                          statusStr, rawId, prog, bSize, medId,
-                          isMeasuring ? "CO" : "TAT",
-                          static_cast<unsigned long>(currentControlEpoch));
-        } else {
-            Serial.printf("[RAW HTTP] Ma %d nhung loi JSON: %s\n", httpCode, response.c_str());
         }
+
+        if (strcmp(batchStatusStr, "READY") == 0 && (!nextMeasure || localEpochSamplingDone)) {
+            unsigned long finishTs = millis();
+            singleBatchFinishedMs = (finishTs == 0UL) ? 1UL : finishTs;
+            idlePollStreak = 0;
+            currentPollIntervalMs = computeAdaptivePollInterval();
+        }
+
+        if (epochChanged) {
+            lastControlPollMs = millis() - currentPollIntervalMs;
+        }
+
+        Serial.printf("[RAW HTTP] %s/%s (seq=%lu, age=%lums, raw=#%d, lo=%d/%d, TV=#%d, tiep_tuc=%s, epoch=%lu)\n",
+                      statusStr, batchStatusStr,
+                      static_cast<unsigned long>(item.sampleSeq),
+                      static_cast<unsigned long>(ageMs),
+                      rawId, prog, bSize, medId,
+                      isMeasuring ? "CO" : "TAT",
+                      static_cast<unsigned long>(currentControlEpoch));
         return true;
     }
 
@@ -774,24 +889,84 @@ void stepOnline(unsigned long now) {
     }
 
     // 3. Khi đang BẬT ĐO: đọc mẫu thô Modbus định kỳ theo sampleIntervalMs và đẩy vào ring buffer
-    if (isMeasuring && (now - lastSampleMs >= sampleIntervalMs)) {
+    if (isMeasuring && !localEpochSamplingDone && (now - lastSampleMs >= sampleIntervalMs)) {
         lastSampleMs = now;
         SoilData sample = readModbusSingleSample();
+        uint32_t capturedAt = static_cast<uint32_t>(millis());
         if (sample.isValid) {
             Serial.printf("[Mau Tho] Am: %.1f%% | Nhiet: %.1f*C | EC: %.0f us/cm | pH: %.1f | NPK: %.0f-%.0f-%.0f\n",
                           sample.moisture, sample.temperature, sample.ec, sample.ph,
                           sample.nitrogen, sample.phosphorus, sample.potassium);
+            if (nextSampleSeq < UINT32_MAX) {
+                nextSampleSeq++;
+            }
             bool wasEmpty = sampleBuffer.isEmpty();
-            sampleBuffer.push(sample, currentControlEpoch, nextSampleSeq++);
+            sampleBuffer.push(sample, currentControlEpoch, nextSampleSeq, capturedAt);
             if (wasEmpty) {
                 rawRetryBackoffMs = 0;
             }
+
+            if (!isHardwareErrorReading(sample)) {
+                consecutiveReadErrors = 0;
+                if (validReadCount < UINT16_MAX) {
+                    validReadCount++;
+                }
+            } else {
+                if (consecutiveReadErrors < 255) {
+                    consecutiveReadErrors++;
+                }
+                Serial.printf("[Canh bao] Mau doc duoc co cuc tri HARDWARE_ERROR (loi lien tiep=%u/%u)\n",
+                              static_cast<unsigned>(consecutiveReadErrors),
+                              static_cast<unsigned>(MAX_CONSECUTIVE_READ_ERRORS));
+            }
+
+            if (currentModeIsSingleBatch && validReadCount >= currentTargetSampleCount) {
+                localEpochSamplingDone = true;
+                isMeasuring = false;
+                unsigned long finishTs = millis();
+                singleBatchFinishedMs = (finishTs == 0UL) ? 1UL : finishTs;
+                idlePollStreak = 0;
+                currentPollIntervalMs = computeAdaptivePollInterval();
+                Serial.printf("[Control] Da doc du %u mau hop le cho SINGLE_BATCH (epoch=%lu) -> dung doc tai cho, tiep tuc xa buffer.\n",
+                              static_cast<unsigned>(validReadCount),
+                              static_cast<unsigned long>(currentControlEpoch));
+            } else if (consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
+                if (currentModeIsSingleBatch) {
+                    localEpochSamplingDone = true;
+                    isMeasuring = false;
+                    Serial.printf("[Canh bao] %u loi cam bien lien tiep o SINGLE_BATCH (epoch=%lu) -> dung doc cuc bo de tranh lap vo han!\n",
+                                  static_cast<unsigned>(consecutiveReadErrors),
+                                  static_cast<unsigned long>(currentControlEpoch));
+                } else {
+                    Serial.printf("[Canh bao] %u loi cam bien lien tiep o CONTINUOUS (epoch=%lu) -> giu trang thai do de tu khoi phuc khi cam bien on dinh.\n",
+                                  static_cast<unsigned>(consecutiveReadErrors),
+                                  static_cast<unsigned long>(currentControlEpoch));
+                }
+            }
         } else {
-            Serial.println("[Canh bao] Khong doc duoc mau RS485! Kiem tra nguon 12V/day A-B.");
-            if (now - lastControlPollMs >= currentPollIntervalMs) {
-                lastControlPollMs = now;
-                pollDeviceControl();
-                return;
+            if (consecutiveReadErrors < 255) {
+                consecutiveReadErrors++;
+            }
+            Serial.printf("[Canh bao] Khong doc duoc mau RS485! Kiem tra nguon 12V/day A-B. (loi lien tiep=%u/%u)\n",
+                          static_cast<unsigned>(consecutiveReadErrors),
+                          static_cast<unsigned>(MAX_CONSECUTIVE_READ_ERRORS));
+            if (consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS && currentModeIsSingleBatch) {
+                localEpochSamplingDone = true;
+                isMeasuring = false;
+                Serial.printf("[Canh bao] Mat ket noi cam bien RS485 qua %u lan lien tiep o SINGLE_BATCH (epoch=%lu) -> dung doc cuc bo!\n",
+                              static_cast<unsigned>(MAX_CONSECUTIVE_READ_ERRORS),
+                              static_cast<unsigned long>(currentControlEpoch));
+            } else {
+                if (consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
+                    Serial.printf("[Canh bao] Mat ket noi cam bien RS485 qua %u lan lien tiep o CONTINUOUS (epoch=%lu) -> giu trang thai do de tu khoi phuc.\n",
+                                  static_cast<unsigned>(consecutiveReadErrors),
+                                  static_cast<unsigned long>(currentControlEpoch));
+                }
+                if (now - lastControlPollMs >= currentPollIntervalMs) {
+                    lastControlPollMs = now;
+                    pollDeviceControl();
+                    return;
+                }
             }
         }
     }

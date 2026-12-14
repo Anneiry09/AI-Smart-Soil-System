@@ -4,6 +4,7 @@ import '../models/ai_recommendation.dart';
 import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
+import '../models/survey_map.dart';
 import '../models/wifi_management.dart';
 import '../models/zone_map_summary.dart';
 
@@ -389,8 +390,13 @@ class ApiService {
     String? locationSource,
     String? locationLabel,
     int? zoneId,
+    bool clientHasGps = false,
+    int? sessionId,
   }) async {
-    final payload = <String, dynamic>{'action': action};
+    final payload = <String, dynamic>{
+      'action': action,
+      'client_has_gps': clientHasGps,
+    };
     if (targetSampleCount != null) {
       payload['target_sample_count'] = targetSampleCount;
     }
@@ -419,6 +425,9 @@ class ApiService {
     }
     if (zoneId != null) {
       payload['zone_id'] = zoneId;
+    }
+    if (sessionId != null) {
+      payload['session_id'] = sessionId;
     }
     final res = await _requestWithFallback(
       (root) => http.post(
@@ -557,5 +566,131 @@ class ApiService {
       return WifiCommandItem.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
     }
     throw Exception(_extractError(res, 'Không thể gửi lệnh Wi-Fi cho ESP32'));
+  }
+
+  static Future<SoilBatchItem> putBatchLocationDraft({
+    required String deviceId,
+    required int controlEpoch,
+    required double lat,
+    required double lon,
+    required double accuracyM,
+    String coordSource = 'gps_filtered',
+    int? zoneId,
+  }) async {
+    final payload = <String, dynamic>{
+      'lat': lat,
+      'lon': lon,
+      'accuracy_m': accuracyM,
+      'coord_source': coordSource,
+    };
+    if (zoneId != null) {
+      payload['zone_id'] = zoneId;
+    }
+    final res = await _requestWithFallback(
+      (root) => http.put(
+        Uri.parse('$root/batches/$deviceId/$controlEpoch/location-draft'),
+        headers: _adminHeaders(jsonContent: true),
+        body: json.encode(payload),
+      ),
+    );
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      return SoilBatchItem.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+    }
+    throw Exception(_extractError(res, 'Không thể lưu tọa độ nháp cho lô đo'));
+  }
+
+  static Future<SoilBatchItem> patchBatchLocation({
+    required int batchId,
+    String locationStatus = 'CONFIRMED',
+    double? lat,
+    double? lon,
+    double? accuracyM,
+    String? coordSource,
+    int? zoneId,
+    String? pointLabel,
+  }) async {
+    final payload = <String, dynamic>{
+      'location_status': locationStatus,
+    };
+    if (lat != null) payload['lat'] = lat;
+    if (lon != null) payload['lon'] = lon;
+    if (accuracyM != null && accuracyM.isFinite && accuracyM >= 0) {
+      payload['accuracy_m'] = accuracyM;
+    }
+    if (coordSource != null && coordSource.isNotEmpty) {
+      payload['coord_source'] = coordSource;
+    }
+    if (zoneId != null) {
+      payload['zone_id'] = zoneId;
+    }
+    if (pointLabel != null) {
+      payload['point_label'] = pointLabel;
+    }
+    final res = await _requestWithFallback(
+      (root) => http.patch(
+        Uri.parse('$root/batches/$batchId/location'),
+        headers: _adminHeaders(jsonContent: true),
+        body: json.encode(payload),
+      ),
+    );
+    if (res.statusCode == 200) {
+      return SoilBatchItem.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+    }
+    throw Exception(_extractError(res, 'Không thể cập nhật vị trí cho lô đo #$batchId'));
+  }
+
+  static Future<List<SoilBatchItem>> fetchUnlocatedBatches({
+    String? deviceId,
+    int? zoneId,
+    int limit = 50,
+  }) async {
+    final params = <String, String>{'limit': limit.toString()};
+    if (deviceId != null && deviceId.isNotEmpty) {
+      params['device_id'] = deviceId;
+    }
+    if (zoneId != null) {
+      params['zone_id'] = zoneId.toString();
+    }
+    final query = Uri(queryParameters: params).query;
+    final res = await _requestWithFallback(
+      (root) => http.get(Uri.parse('$root/batches/unlocated?$query')),
+    );
+    if (res.statusCode == 200) {
+      final list = _decodeBody(res) as List<dynamic>;
+      return list
+          .map((item) => SoilBatchItem.fromJson(Map<String, dynamic>.from(item)))
+          .toList();
+    }
+    throw Exception(_extractError(res, 'Không thể tải danh sách lô chờ gắn vị trí'));
+  }
+
+  static Future<SurveyAreaData> fetchSurveyArea({
+    int? zoneId,
+    String? deviceId,
+    int? sessionId,
+    double bufferM = 1.5,
+    bool useConcave = false,
+    double concaveRatio = 0.45,
+    bool excludeOutliers = false,
+    String metric = 'moisture',
+  }) async {
+    final params = <String, String>{
+      'buffer_m': bufferM.toStringAsFixed(2),
+      'use_concave': useConcave.toString(),
+      'concave_ratio': concaveRatio.toStringAsFixed(2),
+      'exclude_outliers': excludeOutliers.toString(),
+      'metric': metric,
+    };
+    if (zoneId != null) params['zone_id'] = zoneId.toString();
+    if (deviceId != null && deviceId.isNotEmpty) params['device_id'] = deviceId;
+    if (sessionId != null) params['session_id'] = sessionId.toString();
+    final query = Uri(queryParameters: params).query;
+    final res = await _requestWithFallback(
+      (root) => http.get(Uri.parse('$root/map/survey-area?$query')),
+    );
+    if (res.statusCode == 200) {
+      return SurveyAreaData.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+    }
+    throw Exception(_extractError(res, 'Không thể tải dữ liệu vùng đã khảo sát'));
   }
 }

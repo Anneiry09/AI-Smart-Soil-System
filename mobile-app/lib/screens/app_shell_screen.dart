@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
 import '../models/ai_recommendation.dart';
 import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
+import '../models/survey_map.dart';
 import '../models/wifi_management.dart';
 import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
+import '../services/gps_session_collector.dart';
 import '../theme/app_theme.dart';
+import '../widgets/pin_confirmation_sheet.dart';
 import 'control_tab.dart';
 import 'history_tab.dart';
 import 'overview_tab.dart';
@@ -63,10 +65,21 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   bool _isAppForeground = true;
   String? _errorMessage;
   Timer? _autoRefreshTimer;
-  StreamSubscription<Position>? _continuousGpsSub;
-  Timer? _continuousGpsKeepaliveTimer;
-  DateTime? _lastContinuousCheckinAt;
-  bool _isSendingContinuousCheckin = false;
+  final GpsSessionCollector _gpsCollector = GpsSessionCollector();
+  Timer? _draftFallbackTimer;
+  int? _trackingEpoch;
+  int? _trackingBatchId;
+  String? _trackingMode;
+  bool _draftSentForEpoch = false;
+  bool _isSendingDraft = false;
+  double? _lastDraftAccuracyM;
+  FilteredGpsEstimate? _lastSavedDraft;
+  bool _updatedDraftAtNine = false;
+  bool _movedWarningHandledForBatch = false;
+  bool _isPinSheetOpen = false;
+  String? _gpsStatusText;
+  bool _gpsLowConfidence = false;
+  String? _gpsWarningText;
   bool _isAutoRefresh = true;
   final Set<String> _completedActionKeys = {};
 
@@ -92,7 +105,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _stopContinuousGpsSync();
+    _draftFallbackTimer?.cancel();
+    _draftFallbackTimer = null;
+    _gpsCollector.dispose();
     _autoRefreshTimer?.cancel();
     _autoRefreshTimer = null;
     super.dispose();
@@ -105,143 +120,165 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden) {
       _isAppForeground = false;
-      _stopContinuousGpsSync();
       _autoRefreshTimer?.cancel();
       _autoRefreshTimer = null;
     } else if (state == AppLifecycleState.resumed) {
       _isAppForeground = true;
-      if (_controlState?.mode == 'CONTINUOUS') {
-        _startContinuousGpsSync();
-      }
       if (_isAutoRefresh && widget.enableAutoFetch) {
         _loadData(silent: true);
       }
     }
   }
 
-  Future<({double lat, double lon, double? accuracy})?> _tryAcquireQuickGps({
-    bool requestPermission = true,
+  void _stopParallelGpsTracking({bool clearStatus = false}) {
+    _draftFallbackTimer?.cancel();
+    _draftFallbackTimer = null;
+    unawaited(_gpsCollector.stop());
+    _trackingEpoch = null;
+    _trackingBatchId = null;
+    _trackingMode = null;
+    _draftSentForEpoch = false;
+    _lastDraftAccuracyM = null;
+    _lastSavedDraft = null;
+    _updatedDraftAtNine = false;
+    _movedWarningHandledForBatch = false;
+    if (clearStatus && mounted) {
+      setState(() {
+        _gpsStatusText = null;
+        _gpsLowConfidence = false;
+        _gpsWarningText = null;
+      });
+    }
+  }
+
+  Future<SoilBatchItem?> _sendLocationDraft(
+    FilteredGpsEstimate estimate, {
+    int? epochOverride,
   }) async {
-    try {
-      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) return null;
-
-      LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied && requestPermission) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        return null;
-      }
-
-      try {
-        final pos = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 5),
-          ),
-        );
-        return (
-          lat: pos.latitude,
-          lon: pos.longitude,
-          accuracy: pos.accuracy.isFinite && pos.accuracy >= 0 ? pos.accuracy : null,
-        );
-      } catch (_) {
-        final last = await Geolocator.getLastKnownPosition();
-        if (last != null && DateTime.now().difference(last.timestamp).inSeconds.abs() <= 60) {
-          return (
-            lat: last.latitude,
-            lon: last.longitude,
-            accuracy: last.accuracy.isFinite && last.accuracy >= 0 ? last.accuracy : null,
-          );
-        }
-        return null;
-      }
-    } catch (_) {
+    final int? targetEpoch = epochOverride ?? _trackingEpoch;
+    if (targetEpoch == null || _isSendingDraft || estimate.accuracyM > 25.0) {
       return null;
     }
-  }
-
-  void _stopContinuousGpsSync() {
-    _continuousGpsSub?.cancel();
-    _continuousGpsSub = null;
-    _continuousGpsKeepaliveTimer?.cancel();
-    _continuousGpsKeepaliveTimer = null;
-  }
-
-  Future<void> _sendContinuousGpsCheckin(double lat, double lon, double? accuracy) async {
-    if (!mounted ||
-        !_isAppForeground ||
-        _controlState?.mode != 'CONTINUOUS' ||
-        _isSendingContinuousCheckin) {
-      return;
-    }
-    final now = DateTime.now();
-    if (_lastContinuousCheckinAt != null &&
-        now.difference(_lastContinuousCheckinAt!).inSeconds < 20) {
-      return;
-    }
-    _isSendingContinuousCheckin = true;
-    _lastContinuousCheckinAt = now;
+    _isSendingDraft = true;
     try {
-      await ApiService.checkinDeviceLocation(
+      final batch = await ApiService.putBatchLocationDraft(
         deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
-        latitude: lat,
-        longitude: lon,
-        locationAccuracyM: accuracy,
-        locationLabel: _controlState?.currentEnvironmentLabel,
-        locationSource: 'mobile_gps',
+        controlEpoch: targetEpoch,
+        lat: estimate.lat,
+        lon: estimate.lon,
+        accuracyM: estimate.accuracyM,
+        coordSource: 'gps_filtered',
         zoneId: _selectedZoneId,
-        attachToLatest: false,
-        oneShot: false,
       );
+      if (targetEpoch == _trackingEpoch) {
+        _draftSentForEpoch = true;
+        _lastDraftAccuracyM = estimate.accuracyM;
+        if (_lastSavedDraft == null || estimate.accuracyM < _lastSavedDraft!.accuracyM) {
+          _lastSavedDraft = estimate;
+        }
+        _trackingBatchId ??= batch.id;
+      }
+      return batch;
     } catch (_) {
-      // Lỗi mạng tạm thời không làm gián đoạn quá trình đo
+      return null;
     } finally {
-      _isSendingContinuousCheckin = false;
+      _isSendingDraft = false;
     }
   }
 
-  void _startContinuousGpsSync() {
-    _stopContinuousGpsSync();
-    if (!mounted || !_isAppForeground || _controlState?.mode != 'CONTINUOUS') {
+  void _onGpsCollectorUpdate(GpsCollectorSnapshot snap) {
+    if (!mounted) return;
+    final est = snap.estimate;
+    setState(() {
+      _gpsStatusText = snap.formattedStatus;
+      _gpsLowConfidence = est?.lowConfidence == true;
+      if (snap.warning != null) {
+        _gpsWarningText = snap.warning;
+      } else if (!_movedWarningHandledForBatch) {
+        _gpsWarningText = null;
+      }
+    });
+
+    if (_trackingMode == 'CONTINUOUS' && snap.movedTooFar && !_movedWarningHandledForBatch) {
+      _movedWarningHandledForBatch = true;
+      final warningMsg =
+          'Phát hiện di chuyển > 5 m (${snap.maxDisplacementM.toStringAsFixed(1)} m) ở chế độ Đo liên tục — lô hiện tại chuyển về Chưa có vị trí để tránh gắn nhầm.';
+      setState(() {
+        _gpsWarningText = warningMsg;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(warningMsg),
+          backgroundColor: AppColors.warningDot,
+          duration: const Duration(seconds: 4),
+        ),
+      );
+      final int? batchIdToClear = _trackingBatchId ?? _controlState?.activeBatchId;
+      if (batchIdToClear != null) {
+        unawaited(
+          ApiService.patchBatchLocation(
+            batchId: batchIdToClear,
+            locationStatus: 'UNLOCATED',
+          ).catchError((_) => SoilBatchItem(
+                id: batchIdToClear,
+                deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+                controlEpoch: _trackingEpoch ?? 0,
+                batchSeq: 0,
+                mode: 'CONTINUOUS',
+                sampleStatus: 'COLLECTING',
+                locationStatus: 'UNLOCATED',
+              )),
+        );
+      }
       return;
     }
-    try {
-      _continuousGpsSub = Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 3,
-        ),
-      ).listen(
-        (Position pos) {
-          final acc = pos.accuracy.isFinite && pos.accuracy >= 0 ? pos.accuracy : null;
-          _sendContinuousGpsCheckin(pos.latitude, pos.longitude, acc);
-        },
-        onError: (_) {},
-      );
-    } catch (_) {
-      // Bỏ qua nếu nền tảng hiện tại không hỗ trợ GPS stream
-    }
 
-    _continuousGpsKeepaliveTimer = Timer.periodic(
-      const Duration(seconds: 25),
-      (_) async {
-        if (!mounted || !_isAppForeground || _controlState?.mode != 'CONTINUOUS') {
-          _stopContinuousGpsSync();
-          return;
-        }
-        if (_lastContinuousCheckinAt != null &&
-            DateTime.now().difference(_lastContinuousCheckinAt!).inSeconds < 20) {
-          return;
-        }
-        final gps = await _tryAcquireQuickGps(requestPermission: false);
-        if (gps != null) {
-          await _sendContinuousGpsCheckin(gps.lat, gps.lon, gps.accuracy);
-        }
-      },
-    );
+    if (!_movedWarningHandledForBatch &&
+        !_draftSentForEpoch &&
+        est != null &&
+        est.accuracyM <= 25.0 &&
+        snap.highPrecisionCount >= 25) {
+      unawaited(_sendLocationDraft(est));
+    }
+  }
+
+  Future<void> _openPinConfirmationAfterBatch({
+    required int batchId,
+    required FilteredGpsEstimate? estimate,
+  }) async {
+    if (!mounted || _isPinSheetOpen) return;
+    _isPinSheetOpen = true;
+    try {
+      final confirmed = await showPinConfirmationSheet(
+        context,
+        batchId: batchId,
+        title: 'Xác nhận vị trí lô đo #$batchId',
+        initialLat: estimate?.lat,
+        initialLon: estimate?.lon,
+        initialAccuracyM: estimate?.accuracyM,
+        initialCoordSource: estimate != null ? 'gps_filtered' : null,
+        zoneId: _selectedZoneId,
+      );
+      if (confirmed != null && mounted) {
+        setState(() {
+          if (_hasOpenedMapTab) {
+            _mapRefreshToken++;
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              confirmed.coordSource == 'manual_pin'
+                  ? 'Đã lưu vị trí kéo tay cho lô #$batchId'
+                  : 'Đã xác nhận vị trí GPS cho lô #$batchId',
+            ),
+            backgroundColor: AppColors.botanical,
+          ),
+        );
+      }
+    } finally {
+      _isPinSheetOpen = false;
+    }
   }
 
   Duration get _currentPollInterval => (_controlState?.isMeasuring == true)
@@ -391,6 +428,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       }
 
       if (mounted) {
+        final prevControl = _controlState;
+        final wasMeasuring = prevControl?.isMeasuring == true;
+
         int? nextZoneId = _selectedZoneId;
         if (nextZoneId != null && !zones.any((z) => z.id == nextZoneId)) {
           nextZoneId = zones.isNotEmpty ? zones.first.id : null;
@@ -413,10 +453,72 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _lastMedianRecordId = candidateMedianId;
         }
 
-        if (ctrlState?.mode != 'CONTINUOUS') {
-          _stopContinuousGpsSync();
+        final DeviceControlState? resolvedControl = ctrlState;
+        if (resolvedControl != null &&
+            _trackingEpoch != null &&
+            resolvedControl.controlEpoch == _trackingEpoch &&
+            resolvedControl.activeBatchId != null) {
+          _trackingBatchId = resolvedControl.activeBatchId;
         }
 
+        // Cập nhật draft 1 lần khi tiến độ chạm 9/10 nếu sai số GPS tốt hơn
+        if (resolvedControl != null &&
+            resolvedControl.isMeasuring &&
+            resolvedControl.controlEpoch == _trackingEpoch &&
+            resolvedControl.collectedInBatch >= 9 &&
+            !_updatedDraftAtNine &&
+            !_movedWarningHandledForBatch) {
+          final est = _gpsCollector.latestEstimate;
+          if (est != null &&
+              est.accuracyM <= 25.0 &&
+              (_lastDraftAccuracyM == null || est.accuracyM < _lastDraftAccuracyM!)) {
+            _updatedDraftAtNine = true;
+            unawaited(_sendLocationDraft(est));
+          }
+        }
+
+        // Khi SINGLE_BATCH (do AppShellScreen khởi chạy) chuyển từ đang đo -> dừng:
+        // chốt draft cuối và CHỈ mở sheet xác nhận ghim khi có draft hợp lệ (<= 25.0 m).
+        int? batchToConfirm;
+        FilteredGpsEstimate? estimateToConfirm;
+        if (wasMeasuring &&
+            resolvedControl?.isMeasuring == false &&
+            _trackingMode == 'SINGLE_BATCH') {
+          final int? finishedEpoch = _trackingEpoch ?? prevControl?.controlEpoch;
+          int? finishedBatchId = _trackingBatchId ??
+              prevControl?.activeBatchId ??
+              resolvedControl?.activeBatchId;
+          final FilteredGpsEstimate? finalEst = _gpsCollector.latestEstimate;
+          FilteredGpsEstimate? bestDraft = _lastSavedDraft;
+          final bool hadDraft = _draftSentForEpoch && bestDraft != null;
+          final double? prevDraftAcc = bestDraft?.accuracyM ?? _lastDraftAccuracyM;
+
+          _stopParallelGpsTracking();
+
+          if (finishedEpoch != null &&
+              finalEst != null &&
+              finalEst.accuracyM <= 25.0 &&
+              (!hadDraft || (prevDraftAcc != null && finalEst.accuracyM < prevDraftAcc))) {
+            final saved = await _sendLocationDraft(finalEst, epochOverride: finishedEpoch);
+            if (saved != null) {
+              finishedBatchId ??= saved.id;
+              bestDraft = finalEst;
+            }
+          }
+
+          final FilteredGpsEstimate? validDraft =
+              (bestDraft != null && bestDraft.accuracyM <= 25.0)
+                  ? bestDraft
+                  : null;
+          if (finishedBatchId != null && validDraft != null) {
+            batchToConfirm = finishedBatchId;
+            estimateToConfirm = validDraft;
+          }
+        } else if (resolvedControl?.isMeasuring == false && _gpsCollector.isRunning) {
+          _stopParallelGpsTracking();
+        }
+
+        if (!mounted) return;
         setState(() {
           _zones = zones;
           _selectedZoneId = nextZoneId;
@@ -433,6 +535,21 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _isLoading = false;
           _errorMessage = null;
         });
+
+        if (batchToConfirm != null) {
+          final int confirmId = batchToConfirm;
+          final FilteredGpsEstimate? confirmEst = estimateToConfirm;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              unawaited(
+                _openPinConfirmationAfterBatch(
+                  batchId: confirmId,
+                  estimate: confirmEst,
+                ),
+              );
+            }
+          });
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -457,15 +574,42 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   ) async {
     final messenger = ScaffoldMessenger.of(context);
     final isStartAction = action == 'start_batch' || action == 'start_continuous';
-    if (action == 'stop') {
-      _stopContinuousGpsSync();
+
+    if (action == 'start_continuous') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Cảnh báo chế độ Đo liên tục'),
+          content: const Text(
+            'Chế độ Đo liên tục chỉ dùng để đo tĩnh tại 1 vị trí cố định.\n\n'
+            'Nếu bạn di chuyển quá 5 m trong lúc đo, ứng dụng sẽ cảnh báo và tách tọa độ về trạng thái Chưa có vị trí để tránh gắn nhầm trên bản đồ.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Hủy'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Hiểu, bắt đầu đo tĩnh'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
     }
+
+    if (action == 'stop') {
+      _stopParallelGpsTracking(clearStatus: true);
+    }
+
     setState(() => _isControlBusy = true);
     try {
-      ({double lat, double lon, double? accuracy})? gps;
+      GpsPreflightResult? cap;
       if (isStartAction) {
-        gps = await _tryAcquireQuickGps();
+        cap = await _gpsCollector.checkGpsCapability(requestPermission: true);
       }
+
       final next = await ApiService.sendDeviceControl(
         deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
         action: action,
@@ -473,40 +617,61 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         environmentType: isFieldSoil ? 'field_production' : 'other_test',
         environmentLabel: envLabel,
         isFieldSoil: isFieldSoil,
-        latitude: gps?.lat,
-        longitude: gps?.lon,
-        locationAccuracyM: gps?.accuracy,
-        locationSource: gps != null ? 'mobile_gps' : null,
-        locationLabel: gps != null && envLabel.isNotEmpty ? envLabel : null,
         zoneId: isStartAction ? _selectedZoneId : null,
+        clientHasGps: isStartAction && (cap?.hasPreciseGps == true),
+        sessionId: isStartAction ? _activeSession?.id : null,
       );
+
       if (mounted) {
         setState(() => _controlState = next);
-        if (action == 'start_continuous' && next.mode == 'CONTINUOUS' && gps != null) {
-          _lastContinuousCheckinAt = DateTime.now();
-          _startContinuousGpsSync();
-        } else if (next.mode != 'CONTINUOUS') {
-          _stopContinuousGpsSync();
-        }
+
         if (isStartAction) {
-          if (gps != null) {
-            final accText = gps.accuracy != null ? ' (±${gps.accuracy!.round()}m)' : '';
+          _stopParallelGpsTracking();
+          _trackingEpoch = next.controlEpoch;
+          _trackingBatchId = next.activeBatchId;
+          _trackingMode = next.mode;
+
+          if (cap != null && cap.hasPreciseGps) {
+            final started = await _gpsCollector.start(
+              requestPermission: false,
+              onUpdate: _onGpsCollectorUpdate,
+            );
+            if (!mounted) return;
+            if (started) {
+              _draftFallbackTimer = Timer(const Duration(seconds: 38), () {
+                if (!mounted ||
+                    _draftSentForEpoch ||
+                    _movedWarningHandledForBatch ||
+                    _trackingEpoch == null) {
+                  return;
+                }
+                final est = _gpsCollector.latestEstimate;
+                if (est != null && est.accuracyM <= 25.0) {
+                  unawaited(_sendLocationDraft(est));
+                }
+              });
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    action == 'start_continuous'
+                        ? 'Đã bật đo liên tục (tĩnh) và đang lọc cụm GNSS song song'
+                        : 'Đã bật đo lô 10 mẫu (~45s) và đang lọc cụm GNSS song song',
+                  ),
+                  backgroundColor: AppColors.botanical,
+                ),
+              );
+            }
+          } else {
+            final warn = cap?.warning ??
+                'Chưa có GPS chính xác — lô đo sẽ vào mục Chờ gắn vị trí';
+            setState(() {
+              _gpsStatusText = null;
+              _gpsLowConfidence = false;
+              _gpsWarningText = warn;
+            });
             messenger.showSnackBar(
               SnackBar(
-                content: Text(
-                  action == 'start_continuous'
-                      ? 'Đã tự định vị$accText và bật đo liên tục (5s/mẫu)'
-                      : 'Đã tự định vị$accText và bật đo (5s/mẫu, 10 mẫu ~45s)',
-                ),
-                backgroundColor: AppColors.botanical,
-              ),
-            );
-          } else {
-            messenger.showSnackBar(
-              const SnackBar(
-                content: Text(
-                  'Chưa lấy được GPS — vẫn bật đo (có thể ghim tay trên bản đồ sau)',
-                ),
+                content: Text(warn),
                 backgroundColor: AppColors.warningDot,
               ),
             );
@@ -802,6 +967,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                 _selectedZoneId = val;
               });
             },
+            gpsStatusText: _gpsStatusText,
+            gpsLowConfidence: _gpsLowConfidence,
+            gpsWarningText: _gpsWarningText,
             activeSession: _activeSession,
             isSessionBusy: _isSessionBusy,
             wifiOverview: _wifiOverview,

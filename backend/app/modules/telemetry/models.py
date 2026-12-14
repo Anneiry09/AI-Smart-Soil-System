@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, false, func, text, true
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint, false, func, text, true
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JSONVariant
 
@@ -89,6 +89,75 @@ class TelemetryRecord(Base):
     )
 
 
+class SoilBatch(Base):
+    __tablename__ = "soil_batches"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    device_id: Mapped[str] = mapped_column(
+        String(50),
+        ForeignKey("devices.device_id", onupdate="CASCADE", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    control_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
+    batch_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    mode: Mapped[str] = mapped_column(String(20), nullable=False, default="SINGLE_BATCH", server_default="SINGLE_BATCH")
+    zone_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("zones.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    session_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("measurement_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    telemetry_record_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger,
+        ForeignKey("telemetry_records.id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+    )
+    sample_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="COLLECTING", server_default="COLLECTING"
+    )
+    location_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="UNLOCATED", server_default="UNLOCATED"
+    )
+    lat: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    lon: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    accuracy_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    coord_source: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("device_id", "control_epoch", "batch_seq", name="uq_soil_batch_device_epoch_seq"),
+        Index("idx_soil_batch_zone_status", "zone_id", "sample_status", "location_status"),
+        Index(
+            "idx_soil_batch_device_ready_loc",
+            "device_id",
+            "location_status",
+            postgresql_where=text("sample_status = 'READY'"),
+        ),
+        Index(
+            "idx_soil_batch_device_epoch_collecting",
+            "device_id",
+            "control_epoch",
+            "batch_seq",
+            postgresql_where=text("sample_status = 'COLLECTING'"),
+        ),
+    )
+
+
 class RawTelemetryRecord(Base):
     __tablename__ = "raw_telemetry_records"
 
@@ -105,7 +174,13 @@ class RawTelemetryRecord(Base):
         nullable=True,
         index=True,
     )
+    batch_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger,
+        ForeignKey("soil_batches.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     control_epoch: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    batch_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     moisture: Mapped[float] = mapped_column(Float, nullable=False)
     temperature: Mapped[float] = mapped_column(Float, nullable=False)
     ec: Mapped[float] = mapped_column(Float, nullable=False)
@@ -124,11 +199,16 @@ class RawTelemetryRecord(Base):
         nullable=True,
         index=True,
     )
+    measured_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now(), index=True
     )
 
     __table_args__ = (
+        Index("idx_raw_batch_id", "batch_id"),
         Index("idx_raw_device_epoch_median", "device_id", "control_epoch", "median_record_id"),
         Index(
             "idx_raw_unconsumed_batch",
