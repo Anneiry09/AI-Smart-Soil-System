@@ -13,6 +13,33 @@
   const DRAFT_FALLBACK_TIMEOUT_MS = 38000;
   const MAX_AUTO_GPS_ACCURACY_M = 25.0;
 
+  function fl() {
+    return SD.farmerLabels || {};
+  }
+
+  function isLikelyDesktopBrowser() {
+    try {
+      if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+        return false;
+      }
+      if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')) {
+        return false;
+      }
+    } catch (_) {}
+    return true;
+  }
+
+  function getNoGpsHintForCap(cap) {
+    const labels = fl();
+    if (cap && cap.reason === 'permission_denied') {
+      return labels.MOBILE_NO_GPS_HINT || 'Chưa bật quyền định vị.';
+    }
+    if (!isLikelyDesktopBrowser()) {
+      return labels.MOBILE_NO_GPS_HINT || 'Chưa bật quyền định vị.';
+    }
+    return labels.DESKTOP_NO_GPS_HINT || 'Máy tính không tự định vị được. Đo xong bạn bấm chọn vị trí trên ảnh vườn.';
+  }
+
   function getSelectedZoneId() {
     const zoneVal = document.getElementById('geo-zone-select')?.value;
     const zoneId = zoneVal ? parseInt(zoneVal, 10) : null;
@@ -29,8 +56,7 @@
     if (!isSecureContext || !navigator.geolocation) {
       return Promise.resolve({
         ok: false,
-        reason:
-          'Cần HTTPS để trình duyệt tự định vị GPS — vẫn tiến hành đo, có thể gắn vị trí sau.',
+        reason: getNoGpsHintForCap({ reason: 'insecure_context' }),
       });
     }
 
@@ -51,7 +77,7 @@
       fallbackTimerId = window.setTimeout(() => {
         finish({
           ok: false,
-          reason: 'Hết thời gian chờ GPS trình duyệt.',
+          reason: getNoGpsHintForCap({ reason: 'timeout' }),
         });
       }, timeoutMs + 1000);
 
@@ -63,7 +89,7 @@
             if (accuracy == null || accuracy > MAX_AUTO_GPS_ACCURACY_M) {
               finish({
                 ok: false,
-                reason: 'Sai số định vị vượt quá 25 m — chuyển sang danh sách Chờ gắn vị trí.',
+                reason: getNoGpsHintForCap({ reason: 'weak' }),
               });
               return;
             }
@@ -76,7 +102,7 @@
             });
           },
           () => {
-            finish({ ok: false, reason: 'Không lấy được vị trí GPS trình duyệt.' });
+            finish({ ok: false, reason: getNoGpsHintForCap({ reason: 'permission_denied' }) });
           },
           {
             enableHighAccuracy: true,
@@ -85,7 +111,7 @@
           }
         );
       } catch (_) {
-        finish({ ok: false, reason: 'Không lấy được vị trí GPS trình duyệt.' });
+        finish({ ok: false, reason: getNoGpsHintForCap({ reason: 'unsupported' }) });
       }
     });
   }
@@ -100,15 +126,31 @@
     // Luồng đo liên tục dùng SD.gpsCollector song song (không gọi /api/v1/map/checkin đơn điểm)
   }
 
-  function setGpsStatusDisplay(text, tone) {
+  function setGpsStatusDisplay(signalOrText, tone) {
     const el = document.getElementById('esp32-gps-status');
     if (!el) return;
-    if (!text) {
+    if (!signalOrText) {
       el.style.display = 'none';
       el.textContent = '';
       el.className = 'metric-badge badge-neutral esp32-gps-badge';
       return;
     }
+
+    if (typeof signalOrText === 'object') {
+      const badgeClass = signalOrText.badgeClass || 'badge-neutral';
+      const icon = signalOrText.icon || 'fa-location-dot';
+      const label = signalOrText.label || '';
+      if (!label) {
+        el.style.display = 'none';
+        el.textContent = '';
+        return;
+      }
+      el.style.display = 'inline-flex';
+      el.className = `metric-badge ${badgeClass} esp32-gps-badge`;
+      el.innerHTML = `<i class="fa-solid ${SD.escapeHtml(icon)}" aria-hidden="true"></i><span>${SD.escapeHtml(label)}</span>`;
+      return;
+    }
+
     const toneClass =
       tone === 'ok'
         ? 'badge-optimal'
@@ -119,7 +161,9 @@
             : 'badge-neutral';
     el.style.display = 'inline-flex';
     el.className = `metric-badge ${toneClass} esp32-gps-badge`;
-    el.textContent = text;
+    el.innerHTML = `<i class="fa-solid fa-location-dot" aria-hidden="true"></i><span>${SD.escapeHtml(
+      signalOrText
+    )}</span>`;
   }
 
   function setContinuousWarning(text, isAlert = false) {
@@ -140,53 +184,47 @@
     )}</span>`;
   }
 
-  function formatBatchWithGpsText(ctrl) {
-    if (!ctrl) return 'Tiến độ lô: 0/10 mẫu';
-    const batchSize = ctrl.batch_size || 10;
-    const collected = ctrl.collected_in_batch || 0;
-    let base = `${collected}/${batchSize} mẫu (Lượt #${ctrl.control_epoch || 1})`;
-    if (
-      activeGpsSession &&
-      SD.gpsCollector &&
-      SD.gpsCollector.isRunning() &&
-      ctrl.is_measuring
-    ) {
-      const est = SD.gpsCollector.getEstimate();
-      if (est) {
-        const warnSuffix = est.lowConfidence ? ' · Tin cậy thấp' : '';
-        base += ` · GPS ±${est.accuracy_m.toFixed(1)} m (${est.totalSamples} mẫu${warnSuffix})`;
-      } else {
-        base += ' · Đang khóa tín hiệu GPS...';
-      }
+  function formatCountdownText(ctrl) {
+    const labels = fl();
+    if (!ctrl) {
+      return labels.formatRemainingCountdown
+        ? labels.formatRemainingCountdown(0, 10, 5000)
+        : 'Đang đo đất… còn khoảng 50 giây';
     }
-    return base;
+    const batchSize = ctrl.target_sample_count || ctrl.batch_size || 10;
+    const collected = ctrl.collected_in_batch || 0;
+    const intervalMs = ctrl.sample_interval_ms || 5000;
+    if (ctrl.mode === 'CONTINUOUS') {
+      return 'Đang đo tự động tại chỗ…';
+    }
+    if (typeof labels.formatRemainingCountdown === 'function') {
+      return labels.formatRemainingCountdown(collected, batchSize, intervalMs);
+    }
+    return `Đang đo đất… còn khoảng ${Math.max(1, Math.ceil(((batchSize - collected) * intervalMs) / 1000))} giây`;
   }
 
   function renderLiveGpsBadge(snap, session) {
+    const labels = fl();
     const batchText = document.getElementById('esp32-batch-text');
-    if (batchText && lastRenderedCtrl) {
-      batchText.textContent = formatBatchWithGpsText(lastRenderedCtrl);
+    if (batchText && lastRenderedCtrl && lastRenderedCtrl.is_measuring) {
+      batchText.textContent = formatCountdownText(lastRenderedCtrl);
     }
     if (!snap || !session) return;
     const est = snap.estimate;
     if (!est) {
-      setGpsStatusDisplay(`Đang thu GPS (${snap.rawCount} mẫu)...`, 'neutral');
+      setGpsStatusDisplay({
+        label: 'Đang dò vị trí…',
+        badgeClass: 'badge-neutral',
+        icon: 'fa-location-dot',
+      });
       return;
     }
-    if (est.accuracy_m > MAX_AUTO_GPS_ACCURACY_M) {
-      setGpsStatusDisplay(
-        `GPS ±${est.accuracy_m.toFixed(1)} m (>25 m · không dùng tự động)`,
-        'warn'
-      );
-      return;
+    if (typeof labels.gpsSignal === 'function') {
+      const sig = labels.gpsSignal(est.accuracy_m, {
+        hasGpsCapability: session.canUseGps,
+      });
+      setGpsStatusDisplay(sig);
     }
-    const confTag = est.lowConfidence ? ' · Tin cậy thấp' : '';
-    const draftTag = session.draftSent ? ' · Đã lưu nháp' : '';
-    const tone = est.accuracy_m <= 15.0 && !est.lowConfidence ? 'ok' : 'warn';
-    setGpsStatusDisplay(
-      `GPS ±${est.accuracy_m.toFixed(1)} m (${est.totalSamples} mẫu${confTag}${draftTag})`,
-      tone
-    );
   }
 
   function clearSessionTimers(session) {
@@ -270,10 +308,9 @@
   async function markSessionUnlocated(session, noticeText) {
     if (!session || session.markedUnlocated) return;
     session.markedUnlocated = true;
+    const labels = fl();
     const noteEl = document.getElementById('esp32-ctrl-note');
-    const msg =
-      noticeText ||
-      'Thiết bị không có GPS chính xác (>25 m) — mẫu đã chuyển sang danh sách Chờ gắn vị trí.';
+    const msg = noticeText || getNoGpsHintForCap({ reason: 'weak' });
 
     if (session.batchId != null) {
       try {
@@ -283,11 +320,20 @@
           body: JSON.stringify({ location_status: 'UNLOCATED' }),
         });
       } catch (err) {
-        console.warn('Cảnh báo đặt trạng thái UNLOCATED:', err);
+        console.warn('Cảnh báo chuyển lần đo sang chưa có vị trí:', err);
       }
     }
 
-    setGpsStatusDisplay('Chờ gắn vị trí (UNLOCATED)', 'warn');
+    if (typeof labels.gpsSignal === 'function') {
+      setGpsStatusDisplay(
+        labels.gpsSignal(null, {
+          hasGpsCapability: false,
+          isDesktopFallback: isLikelyDesktopBrowser(),
+        })
+      );
+    } else {
+      setGpsStatusDisplay('Chưa chọn vị trí', 'warn');
+    }
     if (noteEl) {
       noteEl.textContent = msg;
     }
@@ -319,10 +365,7 @@
         if (est && est.accuracy_m <= MAX_AUTO_GPS_ACCURACY_M) {
           await submitLocationDraft(session, est);
         } else if (session.canUseGps) {
-          await markSessionUnlocated(
-            session,
-            'Thiết bị không có GPS chính xác (>25 m) — mẫu đã chuyển sang danh sách Chờ gắn vị trí.'
-          );
+          await markSessionUnlocated(session, getNoGpsHintForCap({ reason: 'weak' }));
         }
       }
 
@@ -375,9 +418,10 @@
     };
     activeGpsSession = session;
 
+    const labels = fl();
     if (session.mode === 'CONTINUOUS') {
       setContinuousWarning(
-        'Chế độ đo liên tục yêu cầu đặt tĩnh tại 1 vị trí. Nếu dịch chuyển > 5 m, lô sẽ tự chuyển sang danh sách Chờ gắn vị trí.',
+        labels.CONTINUOUS_DESC || 'Chỉ dùng khi cắm yên que đo 1 chỗ, không cầm đi quanh vườn',
         false
       );
     } else {
@@ -385,11 +429,24 @@
     }
 
     if (!session.canUseGps || !SD.gpsCollector) {
-      setGpsStatusDisplay('Không có GPS trình duyệt · Sẽ vào Chờ gắn vị trí', 'neutral');
+      if (typeof labels.gpsSignal === 'function') {
+        setGpsStatusDisplay(
+          labels.gpsSignal(null, {
+            hasGpsCapability: false,
+            permissionDenied: Boolean(cap && cap.reason === 'permission_denied'),
+            isInsecureHttp: Boolean(cap && cap.reason === 'insecure_context'),
+            isDesktopFallback: isLikelyDesktopBrowser(),
+          })
+        );
+      }
       return;
     }
 
-    setGpsStatusDisplay('Đang khởi động cụm GPS...', 'neutral');
+    setGpsStatusDisplay({
+      label: 'Đang dò vị trí…',
+      badgeClass: 'badge-neutral',
+      icon: 'fa-location-dot',
+    });
     const started = SD.gpsCollector.start({
       mode: session.mode,
       onUpdate: (snap) => {
@@ -410,35 +467,24 @@
         if (activeGpsSession !== session) return;
         if (errCode === 'permission_denied') {
           clearSessionTimers(session);
-          markSessionUnlocated(
-            session,
-            'Trình duyệt từ chối quyền GPS — mẫu đã chuyển sang danh sách Chờ gắn vị trí.'
-          );
+          markSessionUnlocated(session, labels.MOBILE_NO_GPS_HINT);
         }
       },
       onMovedTooFar: (distM) => {
         if (activeGpsSession !== session) return;
         session.movedTooFar = true;
-        setContinuousWarning(
-          `Phát hiện dịch chuyển ${distM} m (> 5 m) trong chế độ đo liên tục! Lô hiện tại đã chuyển sang Chờ gắn vị trí.`,
-          true
-        );
-        markSessionUnlocated(
-          session,
-          `Phát hiện dịch chuyển ${distM} m (> 5 m) — lô đã chuyển sang danh sách Chờ gắn vị trí.`
-        );
+        const moveMsg = `Bạn vừa di chuyển khoảng ${distM} m khi đang đo tự động tại chỗ. Lần đo này đã chuyển sang mục «Chưa có vị trí» để bạn chọn tay trên ảnh vườn.`;
+        setContinuousWarning(moveMsg, true);
+        markSessionUnlocated(session, moveMsg);
       },
     });
 
     if (!started) {
-      markSessionUnlocated(
-        session,
-        'Không thể khởi động định vị trình duyệt — mẫu đã chuyển sang danh sách Chờ gắn vị trí.'
-      );
+      markSessionUnlocated(session, getNoGpsHintForCap(cap));
       return;
     }
 
-    // Mốc 38s: chốt nháp nếu <= 25m, ngược lại (>25m đặc trưng laptop Wi-Fi/IP hoặc không có fix) -> UNLOCATED
+    // Mốc 38s: chốt nháp nếu <= 25m, ngược lại chuyển sang Chưa có vị trí
     session.timer38Id = window.setTimeout(() => {
       session.timer38Id = null;
       if (activeGpsSession !== session) return;
@@ -449,10 +495,7 @@
         if (session.mode === 'SINGLE_BATCH' && SD.gpsCollector && SD.gpsCollector.isRunning()) {
           SD.gpsCollector.stop();
         }
-        markSessionUnlocated(
-          session,
-          'Thiết bị không có GPS chính xác (>25 m) — mẫu đã chuyển sang danh sách Chờ gắn vị trí.'
-        );
+        markSessionUnlocated(session, getNoGpsHintForCap({ reason: 'weak' }));
       }
     }, DRAFT_FALLBACK_TIMEOUT_MS);
   }
@@ -541,7 +584,7 @@
 
     if (pill) pill.className = 'status-pill pill-offline';
     if (dot) dot.className = 'status-dot dot-red';
-    if (text) text.textContent = 'Ngoại tuyến (Chờ dữ liệu)';
+    if (text) text.textContent = 'Chờ số đo đầu tiên';
     if (banner) banner.classList.remove('show');
     if (errorBox) errorBox.style.display = 'none';
     if (diagBody) diagBody.style.display = '';
@@ -550,16 +593,16 @@
     if (weatherBadge) weatherBadge.style.display = 'none';
     if (riskTag) {
       riskTag.className = 'ai-risk-tag risk-low';
-      riskTag.textContent = 'Chờ dữ liệu';
+      riskTag.textContent = 'Chờ số đo';
     }
 
-    setText('meta-relative-time', 'Chờ ESP32 gửi dữ liệu');
-    setText('ai-overall-title', 'Chờ dữ liệu thực từ thiết bị ESP32');
+    setText('meta-relative-time', 'Chờ máy đo gửi số liệu');
+    setText('ai-overall-title', 'Chưa có số đo đất');
     setText(
       'ai-overall-summary',
-      'Cơ sở dữ liệu đang trống và sẵn sàng tiếp nhận dữ liệu đo thực tế từ mạch ESP32.'
+      'Cắm que đo xuống đất rồi bấm «Đo điểm này» ở phía trên để bắt đầu kiểm tra đất.'
     );
-    setText('ai-meta-text', 'Hệ thống sẵn sàng tiếp nhận tín hiệu');
+    setText('ai-meta-text', 'Hệ thống sẵn sàng tiếp nhận số đo');
 
     const anomalyPill = document.getElementById('ai-anomaly-pill');
     if (anomalyPill) anomalyPill.style.display = 'none';
@@ -594,19 +637,19 @@
       if (isOnline) {
         if (pill) pill.className = 'status-pill pill-online';
         if (dot) dot.className = 'status-dot dot-green';
-        if (text) text.textContent = 'Trực tuyến: ESP32';
+        if (text) text.textContent = 'Máy đo trực tuyến';
         if (banner) banner.classList.remove('show');
       } else {
         if (pill) pill.className = 'status-pill pill-offline';
         if (dot) dot.className = 'status-dot dot-red';
-        if (text) text.textContent = 'Ngoại tuyến (ESP32)';
+        if (text) text.textContent = 'Máy đo ngoại tuyến';
         if (banner) banner.classList.add('show');
         if (detail) {
-          detail.innerHTML = `ESP32 chưa gửi dữ liệu mới (lần gửi cuối: <strong>${SD.escapeHtml(
+          detail.innerHTML = `Máy đo đất chưa gửi số đo mới (lần cuối: <strong>${SD.escapeHtml(
             SD.getRelativeTimeString(diffSeconds)
-          )}</strong>). Bảng điều khiển đang hiển thị bản ghi lưu trữ <strong>#${SD.escapeHtml(
-            data.id
-          )}</strong> lúc <strong>${SD.escapeHtml(SD.formatTime(recordDate))}</strong>.`;
+          )}</strong>). Màn hình đang hiển thị lần đo gần nhất lúc <strong>${SD.escapeHtml(
+            SD.formatTime(recordDate)
+          )}</strong>.`;
         }
       }
 
@@ -724,14 +767,14 @@
 
   function formatQualityBadge(quality, isFieldSoil) {
     let html;
-    if (quality === 'VALID') html = '<span class="metric-badge badge-optimal">VALID</span>';
-    else if (quality === 'HARDWARE_ERROR') html = '<span class="metric-badge badge-danger">LỖI RS485</span>';
-    else if (quality === 'AIR_IDLE') html = '<span class="metric-badge badge-neutral">KHÔNG KHÍ</span>';
-    else if (quality === 'OUTLIER') html = '<span class="metric-badge badge-warning">OUTLIER</span>';
-    else html = `<span class="metric-badge badge-neutral">${SD.escapeHtml(quality || 'RAW')}</span>`;
+    if (quality === 'VALID') html = '<span class="metric-badge badge-optimal">Đạt chuẩn</span>';
+    else if (quality === 'HARDWARE_ERROR') html = '<span class="metric-badge badge-danger">Lỗi cảm biến</span>';
+    else if (quality === 'AIR_IDLE') html = '<span class="metric-badge badge-neutral">Ngoài không khí</span>';
+    else if (quality === 'OUTLIER') html = '<span class="metric-badge badge-warning">Bất thường</span>';
+    else html = '<span class="metric-badge badge-neutral">Đang đo</span>';
 
     if (isFieldSoil === false) {
-      html += ' <span class="metric-badge badge-warning">MẪU THỬ</span>';
+      html += ' <span class="metric-badge badge-warning">Mẫu thử</span>';
     }
     return html;
   }
@@ -760,7 +803,7 @@
     if (!tbody) return;
     if (!list || list.length === 0) {
       tbody.innerHTML =
-        '<tr><td colspan="7" style="text-align:center; padding:24px; color:var(--ink-secondary);">Chưa có mẫu đo thô. Hãy chọn môi trường rồi bấm "Đo 1 lô (10 mẫu)" hoặc "Bật đo liên tục".</td></tr>';
+        '<tr><td colspan="7" style="text-align:center; padding:24px; color:var(--ink-secondary);">Chưa có mẫu đo thô. Hãy cắm que đo rồi bấm «Đo điểm này» ở phía trên.</td></tr>';
       return;
     }
 
@@ -808,10 +851,16 @@
   }
 
   function renderDeviceControlState(ctrl) {
+    const labels = fl();
     const badge = document.getElementById('esp32-ctrl-badge');
     const batchText = document.getElementById('esp32-batch-text');
+    const stepSub = document.getElementById('esp32-step-sub');
     const batchFill = document.getElementById('esp32-batch-fill');
     const noteEl = document.getElementById('esp32-ctrl-note');
+    const activeHintEl = document.getElementById('esp32-active-hint');
+    const preBlock = document.getElementById('esp32-pre-block');
+    const progressBlock = document.getElementById('esp32-progress-block');
+    const stopBtn = document.getElementById('btn-esp32-stop');
     if (!ctrl) return;
 
     lastRenderedCtrl = ctrl;
@@ -857,7 +906,7 @@
     if (ctrl.mode === 'CONTINUOUS' && ctrl.is_measuring) {
       if (!activeGpsSession || !activeGpsSession.movedTooFar) {
         setContinuousWarning(
-          'Chế độ đo liên tục yêu cầu đặt tĩnh tại 1 vị trí. Nếu dịch chuyển > 5 m, lô sẽ tự chuyển sang danh sách Chờ gắn vị trí.',
+          labels.CONTINUOUS_DESC || 'Chỉ dùng khi cắm yên que đo 1 chỗ, không cầm đi quanh vườn',
           false
         );
       }
@@ -880,42 +929,58 @@
       if (ctrl.is_online) {
         if (pill) pill.className = 'status-pill pill-online';
         if (dot) dot.className = 'status-dot dot-green';
-        if (pillText) pillText.textContent = 'Trực tuyến: ESP32';
+        if (pillText) pillText.textContent = 'Máy đo trực tuyến';
       } else if (SD.getActiveTab && SD.getActiveTab() !== 'overview' && SD.getActiveTab() !== 'analytics') {
         if (pill) pill.className = 'status-pill pill-offline';
         if (dot) dot.className = 'status-dot dot-red';
-        if (pillText) pillText.textContent = 'Ngoại tuyến (ESP32)';
+        if (pillText) pillText.textContent = 'Máy đo ngoại tuyến';
       }
     }
 
-    const batchSize = ctrl.batch_size || 10;
+    const batchSize = ctrl.target_sample_count || ctrl.batch_size || 10;
     const collected = ctrl.collected_in_batch || 0;
-    const pct = Math.min(100, Math.round((collected / batchSize) * 100));
+    const pct = Math.min(100, Math.round((collected / Math.max(1, batchSize)) * 100));
+
+    if (preBlock) preBlock.hidden = Boolean(ctrl.is_measuring);
+    if (progressBlock) progressBlock.hidden = !ctrl.is_measuring;
+    if (stopBtn) stopBtn.hidden = !ctrl.is_measuring;
 
     if (batchText) {
-      batchText.textContent = formatBatchWithGpsText(ctrl);
+      batchText.textContent = formatCountdownText(ctrl);
+    }
+    if (stepSub) {
+      stepSub.textContent = `(${collected}/${batchSize})`;
     }
     if (batchFill) {
       batchFill.style.width = `${pct}%`;
     }
-    const sampleSec = Math.max(1, Math.round((ctrl.sample_interval_ms || 5000) / 1000));
-    const batchDurationSec = Math.max(sampleSec, (batchSize - 1) * sampleSec);
+    if (activeHintEl) {
+      activeHintEl.textContent =
+        ctrl.mode === 'CONTINUOUS'
+          ? labels.CONTINUOUS_DESC || 'Chỉ dùng khi cắm yên que đo 1 chỗ, không cầm đi quanh vườn'
+          : labels.MEASURE_ACTIVE_HINT || 'Giữ yên máy cạnh que đo, đừng rút que';
+    }
 
     if (badge) {
-      if (ctrl.mode === 'SINGLE_BATCH') {
+      if (ctrl.mode === 'SINGLE_BATCH' && ctrl.is_measuring) {
         badge.className = 'metric-badge badge-warning';
-        badge.textContent = `Đang đo 1 lô (${collected}/${ctrl.target_sample_count || batchSize} mẫu)`;
-      } else if (ctrl.mode === 'CONTINUOUS') {
+        badge.textContent =
+          typeof labels.modeLabel === 'function' ? labels.modeLabel('SINGLE_BATCH') : 'Đo điểm này';
+      } else if (ctrl.mode === 'CONTINUOUS' && ctrl.is_measuring) {
         badge.className = 'metric-badge badge-optimal';
-        badge.textContent = `Đang đo liên tục (${sampleSec}s/mẫu)`;
+        badge.textContent =
+          typeof labels.modeLabel === 'function'
+            ? labels.modeLabel('CONTINUOUS')
+            : 'Đo tự động tại chỗ';
       } else if (ctrl.is_online) {
-        badge.className = 'metric-badge badge-neutral';
-        badge.textContent = 'ESP32 Online • Đang tạm dừng';
+        badge.className = 'metric-badge badge-optimal';
+        badge.textContent = 'Máy đo sẵn sàng';
       } else {
         badge.className = 'metric-badge badge-danger';
-        badge.textContent = 'ESP32 Ngoại tuyến • Đang tắt';
+        badge.textContent = 'Máy đo chưa kết nối';
       }
     }
+
     const envSel = document.getElementById('esp32-env-type');
     const envInp = document.getElementById('esp32-env-label');
     if (envSel && document.activeElement !== envSel && !envSel.dataset.userEdited) {
@@ -926,15 +991,10 @@
     }
 
     if (noteEl && !(activeGpsSession && activeGpsSession.markedUnlocated)) {
-      if (ctrl.is_measuring) {
-        noteEl.textContent =
-          ctrl.mode === 'SINGLE_BATCH'
-            ? `ESP32 đang gửi từng mẫu thô mỗi ${sampleSec} giây (${sampleSec}s/mẫu, ${batchSize} mẫu ≈ ${batchDurationSec} giây). Hệ thống thu cụm GNSS song song và mở xác nhận ghim khi hoàn tất.`
-            : `ESP32 đang đo liên tục (${sampleSec}s/mẫu), đặt tĩnh tại 1 vị trí — đủ ${batchSize} mẫu tự chốt 1 lô trung vị. Bấm Tắt ESP32 khi di chuyển điểm đo.`;
-      } else {
+      if (!ctrl.is_measuring) {
         noteEl.textContent = ctrl.is_online
-          ? 'ESP32 đang kết nối và chờ lệnh (poll mỗi 2 giây). Bấm "Đo 1 lô" (5s/mẫu, ~45 giây) để lọc cụm GPS song song, hoặc ghim tay trên bản đồ sau.'
-          : 'ESP32 đang tạm dừng và chưa gửi nhịp poll gần đây. Kiểm tra nguồn / Wi-Fi mạch ESP32.';
+          ? labels.MEASURE_PRE_HINT || 'Cắm sâu que đo, đứng sát máy rồi bấm'
+          : 'Máy đo chưa kết nối mạng. Hãy kiểm tra nguồn điện hoặc Wi-Fi của máy đo.';
       }
     }
   }
@@ -946,11 +1006,12 @@
       const ctrl = await res.json();
       renderDeviceControlState(ctrl);
     } catch (err) {
-      console.warn('Cảnh báo đọc trạng thái điều khiển ESP32:', err);
+      console.warn('Cảnh báo đọc trạng thái máy đo:', err);
     }
   }
 
   async function sendEsp32Control(action, targetSampleCount) {
+    const labels = fl();
     const noteEl = document.getElementById('esp32-ctrl-note');
     const envSel = document.getElementById('esp32-env-type');
     const envInp = document.getElementById('esp32-env-label');
@@ -965,8 +1026,10 @@
 
     if (noteEl) {
       noteEl.textContent = isStartAction
-        ? 'Đang gửi lệnh bật ESP32 ngay lập tức...'
-        : 'Đang gửi lệnh điều khiển tới máy chủ...';
+        ? 'Đang bắt đầu đo đất…'
+        : action === 'stop'
+          ? 'Đang dừng đo…'
+          : 'Đang lưu cài đặt…';
     }
 
     try {
@@ -1013,24 +1076,21 @@
 
       if (noteEl) {
         if (action === 'set_environment') {
-          noteEl.textContent = `Đã gắn nhãn môi trường đo: "${ctrl.current_environment_label || ''}".`;
-        } else if (isStartAction) {
-          if (cap.canUseGps) {
-            noteEl.textContent =
-              action === 'start_batch'
-                ? 'Đã bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây) và khởi động lọc cụm GPS song song.'
-                : 'Đã bật đo liên tục (5s/mẫu) và bật giám sát vị trí tĩnh (cảnh báo nếu dịch chuyển > 5 m).';
-          } else {
-            noteEl.textContent =
-              action === 'start_batch'
-                ? 'Đã bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây). Trình duyệt không có GPS chính xác — mẫu sẽ vào danh sách Chờ gắn vị trí.'
-                : 'Đã bật đo liên tục (5s/mẫu). Trình duyệt không có GPS chính xác — các lô đo sẽ vào danh sách Chờ gắn vị trí.';
+          noteEl.textContent = `Đã lưu nhãn loại đất: «${ctrl.current_environment_label || ''}».`;
+        } else if (action === 'stop') {
+          noteEl.textContent = labels.MEASURE_PRE_HINT || 'Cắm sâu que đo, đứng sát máy rồi bấm';
+        } else if (isStartAction && !cap.canUseGps) {
+          const hint = getNoGpsHintForCap(cap);
+          const activeHintEl = document.getElementById('esp32-active-hint');
+          if (activeHintEl && action === 'start_batch') {
+            activeHintEl.textContent = `${labels.MEASURE_ACTIVE_HINT || 'Giữ yên máy cạnh que đo, đừng rút que'}. ${hint}`;
           }
+          noteEl.textContent = hint;
         }
       }
       await Promise.all([fetchRawHistoryAndRender(), fetchHistoryAndRender()]);
     } catch (err) {
-      if (noteEl) noteEl.textContent = `Lỗi gửi lệnh điều khiển: ${err.message}`;
+      if (noteEl) noteEl.textContent = `Không gửi được lệnh tới máy đo: ${err.message}`;
     }
   }
 

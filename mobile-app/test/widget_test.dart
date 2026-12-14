@@ -456,7 +456,31 @@ void main() {
     expect(find.text('Cây trồng phù hợp nhất'), findsNothing);
   });
 
-  testWidgets('ControlTab shows ESP32 controls prominently and keeps session controls collapsible',
+  const forbiddenTechTerms = <String>[
+    'SINGLE_BATCH',
+    'CONTINUOUS',
+    'UNLOCATED',
+    'PENDING_GPS',
+    'DRAFT',
+    'Concave Hull',
+    'Convex Hull',
+    'Voronoi',
+    'buffer_m',
+    'outlier',
+    'accuracy_m',
+  ];
+
+  void expectNoForbiddenTechTerms() {
+    for (final term in forbiddenTechTerms) {
+      expect(
+        find.textContaining(term),
+        findsNothing,
+        reason: 'Không được hiển thị chuỗi kỹ thuật "$term" ra giao diện',
+      );
+    }
+  }
+
+  testWidgets('ControlTab shows farmer-friendly measure CTA, Tùy chỉnh sheet, and active session on 360x640',
       (tester) async {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1.0;
@@ -492,9 +516,22 @@ void main() {
       ),
     );
 
-    expect(find.text('Đất thực địa (chạy AI)'), findsOneWidget);
-    expect(find.text('Đo 1 lô (10 mẫu)'), findsOneWidget);
-    expect(find.text('Đo liên tục'), findsOneWidget);
+    expect(find.text('Đo điểm này'), findsOneWidget);
+    expect(find.text('Tùy chỉnh'), findsOneWidget);
+    expectNoForbiddenTechTerms();
+
+    await tester.tap(find.text('Tùy chỉnh'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đo tự động tại chỗ'), findsWidgets);
+    expect(
+      find.text('Chỉ dùng khi cắm yên que đo 1 chỗ, không cầm đi quanh vườn'),
+      findsOneWidget,
+    );
+    expectNoForbiddenTechTerms();
+
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
     await tester.scrollUntilVisible(
       find.text('Quản lý phiên đo thực tế'),
       150,
@@ -505,7 +542,7 @@ void main() {
     expect(find.text('Quản lý phiên đo thực tế'), findsOneWidget);
   });
 
-  testWidgets('ControlTab renders zone selector cleanly on 360x640 when zones are provided',
+  testWidgets('ControlTab renders zone selector and active continuous state cleanly on 360x640',
       (tester) async {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1.0;
@@ -528,8 +565,8 @@ void main() {
             builder: (context, setState) => ControlTab(
               controlState: DeviceControlState.fromJson({
                 'device_id': 'ESP32_SOIL_01',
-                'is_measuring': true,
-                'mode': 'CONTINUOUS',
+                'is_measuring': false,
+                'mode': 'OFF',
                 'is_online': true,
               }),
               isControlBusy: false,
@@ -548,13 +585,48 @@ void main() {
       ),
     );
 
-    expect(find.text('Đo liên tục (5s/mẫu)'), findsOneWidget);
-    expect(find.text('Lô gắn điểm bản đồ (tự động định vị)'), findsOneWidget);
-    expect(find.text('Đo 1 lô (10 mẫu)'), findsOneWidget);
-    expect(find.textContaining('5s/mẫu'), findsWidgets);
+    expect(find.text('Đo điểm này'), findsOneWidget);
+    expect(find.text('Khu vực / lô đo'), findsOneWidget);
+    expect(find.text('Tùy chỉnh'), findsOneWidget);
+    expectNoForbiddenTechTerms();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: ControlTab(
+            controlState: DeviceControlState.fromJson({
+              'device_id': 'ESP32_SOIL_01',
+              'is_measuring': true,
+              'mode': 'CONTINUOUS',
+              'is_online': true,
+            }),
+            isControlBusy: false,
+            zones: zones,
+            selectedZoneId: chosenZoneId,
+            onZoneChanged: (_) {},
+            activeSession: null,
+            isSessionBusy: false,
+            onDeviceCommand: (String _, int? _, bool _, String _) async {},
+            onStartSession: (String _, bool _) async => true,
+            onStopSession: (_) async {},
+            onRefresh: () async {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('Đang đo tự động tại chỗ'), findsOneWidget);
+    expect(
+      find.text('Chỉ dùng khi cắm yên que đo 1 chỗ, không cầm đi quanh vườn'),
+      findsOneWidget,
+    );
+    expect(find.text('Dừng đo'), findsOneWidget);
+    expectNoForbiddenTechTerms();
   });
 
-  testWidgets('SoilMapScreen embedded layout shows one-tap dock and opens options BottomSheet',
+  testWidgets(
+      'SoilMapScreen embedded layout shows farmer-friendly map, floating actions, Tùy chỉnh sheet, and Chưa có vị trí tab on 360x640',
       (tester) async {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1.0;
@@ -576,17 +648,31 @@ void main() {
       ),
     );
 
-    expect(find.text('Định vị GPS'), findsOneWidget);
-    expect(find.text('Xác nhận chốt điểm'), findsOneWidget);
-    expect(find.text('Tùy chọn'), findsOneWidget);
+    expect(find.text('Bản đồ đất đã đo'), findsOneWidget);
+    expect(find.text('Đo điểm này'), findsOneWidget);
+    expect(find.text('Tùy chỉnh'), findsOneWidget);
+    expect(find.text('Về chỗ tôi đứng'), findsOneWidget);
+    expect(find.text('Xem toàn bộ vườn'), findsOneWidget);
+    expect(find.text('Chưa có vị trí'), findsOneWidget);
+    expectNoForbiddenTechTerms();
 
-    await tester.tap(find.text('Tùy chọn'));
+    await tester.tap(find.text('Tùy chỉnh'));
     await tester.pumpAndSettle();
-    expect(find.text('Di động'), findsWidgets);
-    expect(find.text('Cố định'), findsOneWidget);
-    expect(find.text('Nhãn điểm đo'), findsOneWidget);
-    expect(find.text('Nhãn môi trường đo (tùy chọn)'), findsNothing);
-    expect(find.text('Dựng ranh giới vùng'), findsOneWidget);
+    expect(find.text('Độ phủ quanh mỗi điểm đo'), findsOneWidget);
+    expect(find.text('Ôm sát hình dáng vườn'), findsOneWidget);
+    expect(find.text('Đo tự động tại chỗ'), findsOneWidget);
+    expectNoForbiddenTechTerms();
+
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Chưa có vị trí'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Tất cả điểm đo đã có vị trí trên bản đồ.'),
+      findsOneWidget,
+    );
+    expectNoForbiddenTechTerms();
   });
 
   testWidgets('SoilMapScreen renders safely when selectedZoneId is preset before zones load',
@@ -613,7 +699,9 @@ void main() {
     );
 
     expect(find.byType(SoilMapScreen), findsOneWidget);
-    expect(find.text('Định vị GPS'), findsOneWidget);
+    expect(find.text('Bản đồ đất đã đo'), findsOneWidget);
+    expect(find.text('Đo điểm này'), findsOneWidget);
+    expectNoForbiddenTechTerms();
   });
 
   testWidgets('HistoryTab switches between median and raw logs cleanly on 360x640', (tester) async {

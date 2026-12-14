@@ -17,6 +17,9 @@ class ControlTab extends StatelessWidget {
   final String? gpsStatusText;
   final bool gpsLowConfidence;
   final String? gpsWarningText;
+  final double? gpsAccuracyM;
+  final bool gpsReducedAccuracy;
+  final bool gpsAvailable;
   final MeasurementSession? activeSession;
   final bool isSessionBusy;
   final WifiOverview? wifiOverview;
@@ -47,6 +50,9 @@ class ControlTab extends StatelessWidget {
     this.gpsStatusText,
     this.gpsLowConfidence = false,
     this.gpsWarningText,
+    this.gpsAccuracyM,
+    this.gpsReducedAccuracy = false,
+    this.gpsAvailable = true,
     required this.activeSession,
     required this.isSessionBusy,
     this.wifiOverview,
@@ -76,6 +82,9 @@ class ControlTab extends StatelessWidget {
             gpsStatusText: gpsStatusText,
             gpsLowConfidence: gpsLowConfidence,
             gpsWarningText: gpsWarningText,
+            gpsAccuracyM: gpsAccuracyM,
+            gpsReducedAccuracy: gpsReducedAccuracy,
+            gpsAvailable: gpsAvailable,
             onCommand: onDeviceCommand,
           ),
           const SizedBox(height: 16),

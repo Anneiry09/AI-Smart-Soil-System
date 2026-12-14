@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -53,8 +54,24 @@ def test_index_html_has_four_tabs_and_clean_structure(client):
     html = res.text
 
     assert "/static/css/dashboard.css" in html
-    for script in ("core.js", "telemetry.js", "ai.js", "map.js", "wifi.js"):
+    for script in (
+        "core.js",
+        "farmer_labels.js",
+        "gps_collector.js",
+        "telemetry.js",
+        "ai.js",
+        "map.js",
+        "wifi.js",
+    ):
         assert f"/static/js/{script}" in html
+
+    # Đảm bảo farmer_labels.js nạp sau core.js và trước gps_collector.js / telemetry.js / map.js
+    pos_core = html.index("/static/js/core.js")
+    pos_labels = html.index("/static/js/farmer_labels.js")
+    pos_gps = html.index("/static/js/gps_collector.js")
+    pos_tel = html.index("/static/js/telemetry.js")
+    pos_map = html.index("/static/js/map.js")
+    assert pos_core < pos_labels < pos_gps < pos_tel < pos_map
 
     assert "Be+Vietnam+Pro" in html
     assert "IBM+Plex+Mono" in html
@@ -103,7 +120,8 @@ def test_telemetry_js_uses_light_chart_palette_and_handles_empty_states(client):
         "captureBrowserLocation",
         "startContinuousLocationSync",
         "stopContinuousLocationSync",
-        "5s/mẫu",
+        "farmerLabels",
+        "formatRemainingCountdown",
         "NO_DATA",
         "badge-optimal",
         "badge-warning",
@@ -120,9 +138,12 @@ def test_telemetry_js_uses_light_chart_palette_and_handles_empty_states(client):
 
 def test_index_html_reflects_5s_sampling_copy(client):
     html = client.get("/").text
-    assert "5s/mẫu" in html
     assert "mỗi 5 giây" in html
     assert "mỗi 1 giây" not in html
+    assert "5s/mẫu" not in html
+    assert "Đo điểm này" in html
+    assert "Cắm sâu que đo, đứng sát máy rồi bấm" in html
+    assert "Giữ yên máy cạnh que đo, đừng rút que" in html
 
 
 def test_ai_js_handles_hardware_fault_and_preserves_checklist_state(client):
@@ -167,6 +188,11 @@ def test_map_js_handles_tab_activation_and_light_popups(client):
         "soil_profile_code",
         "syncInputs",
         "SD.adminFetch",
+        "centerMapToMyLocation",
+        "fitMapToAllPoints",
+        "marker-low-accuracy-dashed",
+        "pin-red-dot",
+        "farmerLabels",
     ):
         assert symbol in js
     assert "p.record_id" not in js or "p.id ?? p.record_id" in js
@@ -237,12 +263,102 @@ def test_wifi_js_and_index_wifi_management_card_contracts(client):
         assert dark_hex not in js.lower()
 
 
+def _extract_visible_text(html_fragment: str) -> str:
+    without_comments = re.sub(r"<!--.*?-->", " ", html_fragment, flags=re.S)
+    without_scripts = re.sub(r"<script\b[^>]*>.*?</script>", " ", without_comments, flags=re.S | re.I)
+    without_tags = re.sub(r"<[^>]+>", " ", without_scripts)
+    return re.sub(r"\s+", " ", without_tags).strip()
+
+
+def test_farmer_friendly_ui_has_no_leaked_technical_jargon(client):
+    labels_res = client.get("/static/js/farmer_labels.js")
+    assert labels_res.status_code == 200
+    assert "window.SoilDashboard" in labels_res.text
+
+    html = client.get("/").text
+    # Kiểm tra các thành phần nông dân chủ chốt trong HTML
+    for expected in (
+        "Đo điểm này",
+        "Đo tự động tại chỗ",
+        "Tùy chỉnh",
+        "Bản đồ đất đã đo",
+        "Chưa có vị trí",
+        "Về chỗ tôi đứng",
+        "Xem toàn bộ vườn",
+        "Bạn đang cắm máy ở đây đúng không?",
+        "Đúng chỗ, lưu lại",
+        "Để sau",
+        "Độ phủ quanh mỗi điểm đo",
+        "Ôm sát hình dáng vườn",
+        "✓ Tốt",
+        "! Theo dõi",
+        "✕ Cần xử lý",
+    ):
+        assert expected in html, f"Thiếu nhãn nông dân: {expected}"
+
+    # Tách các vùng hiển thị cho nông dân (Thanh đo, Tab Tổng quan, Tab Bản đồ, Modal ghim)
+    # Không kiểm tra Tab 4 (#panel-system) vì đó là trang Hệ thống & Developer API
+    ctrl_start = html.index('id="esp32-control-card"')
+    analytics_start = html.index('id="panel-analytics"')
+    map_start = html.index('id="panel-map"')
+    system_start = html.index('id="panel-system"')
+    modal_start = html.index('id="confirm-pin-modal"')
+    footer_start = html.index('<footer class="app-footer">')
+
+    farmer_html = (
+        html[ctrl_start:analytics_start]
+        + "\n"
+        + html[map_start:system_start]
+        + "\n"
+        + html[modal_start:footer_start]
+    )
+    visible_text = _extract_visible_text(farmer_html)
+    visible_lower = visible_text.lower()
+
+    forbidden_case_insensitive = (
+        "convex hull",
+        "concave hull",
+        "voronoi",
+        "buffer_m",
+        "outlier",
+        "raw_hull",
+        "accuracy_m",
+        "http polling",
+        "tiến độ lô",
+        "5s/mẫu",
+        "epoch",
+    )
+    for term in forbidden_case_insensitive:
+        assert term not in visible_lower, f"Lọt thuật ngữ kỹ thuật ra UI hiển thị: {term}"
+
+    forbidden_exact = (
+        "SINGLE_BATCH",
+        "CONTINUOUS",
+        "UNLOCATED",
+        "PENDING_GPS",
+        "DRAFT",
+        "PORTABLE",
+        "FIXED",
+        "ESP32",
+    )
+    for token in forbidden_exact:
+        assert token not in visible_text, f"Lọt mã kỹ thuật ra UI hiển thị: {token}"
+
+
 def test_all_dashboard_js_files_have_valid_syntax():
     node_bin = shutil.which("node")
     if not node_bin:
         return
     js_dir = STATIC_DIR / "js"
-    for name in ("core.js", "telemetry.js", "ai.js", "map.js", "wifi.js"):
+    for name in (
+        "core.js",
+        "farmer_labels.js",
+        "gps_collector.js",
+        "telemetry.js",
+        "ai.js",
+        "map.js",
+        "wifi.js",
+    ):
         proc = subprocess.run(
             [node_bin, "--check", str(js_dir / name)],
             capture_output=True,

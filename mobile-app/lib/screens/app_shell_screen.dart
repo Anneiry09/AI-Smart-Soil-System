@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../models/ai_recommendation.dart';
 import '../models/device_control.dart';
 import '../models/measurement_session.dart';
@@ -10,6 +11,7 @@ import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
 import '../services/gps_session_collector.dart';
 import '../theme/app_theme.dart';
+import '../utils/farmer_labels.dart';
 import '../widgets/pin_confirmation_sheet.dart';
 import 'control_tab.dart';
 import 'history_tab.dart';
@@ -80,6 +82,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   String? _gpsStatusText;
   bool _gpsLowConfidence = false;
   String? _gpsWarningText;
+  double? _gpsAccuracyM;
+  bool _gpsReducedAccuracy = false;
+  bool _gpsAvailable = true;
   bool _isAutoRefresh = true;
   final Set<String> _completedActionKeys = {};
 
@@ -147,6 +152,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         _gpsStatusText = null;
         _gpsLowConfidence = false;
         _gpsWarningText = null;
+        _gpsAccuracyM = null;
+        _gpsReducedAccuracy = false;
+        _gpsAvailable = true;
       });
     }
   }
@@ -192,8 +200,14 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     setState(() {
       _gpsStatusText = snap.formattedStatus;
       _gpsLowConfidence = est?.lowConfidence == true;
-      if (snap.warning != null) {
-        _gpsWarningText = snap.warning;
+      _gpsAccuracyM = est?.accuracyM ?? snap.latestAccuracyM;
+      _gpsReducedAccuracy = snap.isReducedAccuracy;
+      _gpsAvailable = !snap.isReducedAccuracy;
+      if (snap.isReducedAccuracy) {
+        _gpsWarningText = FarmerLabels.gpsSignal(
+          null,
+          isReducedAccuracy: true,
+        ).hint;
       } else if (!_movedWarningHandledForBatch) {
         _gpsWarningText = null;
       }
@@ -201,16 +215,16 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
 
     if (_trackingMode == 'CONTINUOUS' && snap.movedTooFar && !_movedWarningHandledForBatch) {
       _movedWarningHandledForBatch = true;
-      final warningMsg =
-          'Phát hiện di chuyển > 5 m (${snap.maxDisplacementM.toStringAsFixed(1)} m) ở chế độ Đo liên tục — lô hiện tại chuyển về Chưa có vị trí để tránh gắn nhầm.';
+      const warningMsg =
+          'Bạn vừa di chuyển khỏi vị trí đo nên mẫu này chưa tự gắn vị trí. Hãy chấm tay trong mục «Chưa có vị trí».';
       setState(() {
         _gpsWarningText = warningMsg;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
+        const SnackBar(
           content: Text(warningMsg),
           backgroundColor: AppColors.warningDot,
-          duration: const Duration(seconds: 4),
+          duration: Duration(seconds: 4),
         ),
       );
       final int? batchIdToClear = _trackingBatchId ?? _controlState?.activeBatchId;
@@ -252,7 +266,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       final confirmed = await showPinConfirmationSheet(
         context,
         batchId: batchId,
-        title: 'Xác nhận vị trí lô đo #$batchId',
+        title: FarmerLabels.pinSheetTitle,
         initialLat: estimate?.lat,
         initialLon: estimate?.lon,
         initialAccuracyM: estimate?.accuracyM,
@@ -269,8 +283,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           SnackBar(
             content: Text(
               confirmed.coordSource == 'manual_pin'
-                  ? 'Đã lưu vị trí kéo tay cho lô #$batchId'
-                  : 'Đã xác nhận vị trí GPS cho lô #$batchId',
+                  ? 'Đã lưu vị trí chấm tay trên bản đồ.'
+                  : 'Đã lưu vị trí đo trên bản đồ.',
             ),
             backgroundColor: AppColors.botanical,
           ),
@@ -309,8 +323,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       SnackBar(
         content: Text(
           _isAutoRefresh
-              ? 'Đã bật tự làm mới (5s khi đo / 15s khi chờ)'
-              : 'Đã tắt tự làm mới',
+              ? 'Đã bật tự cập nhật dữ liệu'
+              : 'Đã tắt tự cập nhật dữ liệu',
         ),
         duration: const Duration(seconds: 1),
       ),
@@ -477,6 +491,13 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           }
         }
 
+        // Rung haptic báo người dùng ngoài trời ngay khi hoàn tất lượt đo 1 điểm
+        if (wasMeasuring &&
+            resolvedControl?.isMeasuring == false &&
+            (_trackingMode == 'SINGLE_BATCH' || prevControl?.mode == 'SINGLE_BATCH')) {
+          unawaited(HapticFeedback.heavyImpact());
+        }
+
         // Khi SINGLE_BATCH (do AppShellScreen khởi chạy) chuyển từ đang đo -> dừng:
         // chốt draft cuối và CHỈ mở sheet xác nhận ghim khi có draft hợp lệ (<= 25.0 m).
         int? batchToConfirm;
@@ -579,10 +600,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Cảnh báo chế độ Đo liên tục'),
+          title: const Text('Đo tự động tại chỗ'),
           content: const Text(
-            'Chế độ Đo liên tục chỉ dùng để đo tĩnh tại 1 vị trí cố định.\n\n'
-            'Nếu bạn di chuyển quá 5 m trong lúc đo, ứng dụng sẽ cảnh báo và tách tọa độ về trạng thái Chưa có vị trí để tránh gắn nhầm trên bản đồ.',
+            '${FarmerLabels.continuousDescription}.\n\n'
+            'Nếu bạn di chuyển khỏi vị trí đo, mẫu sẽ chưa tự gắn vị trí và cần chấm tay trong mục «Chưa có vị trí».',
           ),
           actions: [
             TextButton(
@@ -591,7 +612,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             ),
             ElevatedButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Hiểu, bắt đầu đo tĩnh'),
+              child: const Text('Bắt đầu đo tại chỗ'),
             ),
           ],
         ),
@@ -632,6 +653,12 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _trackingMode = next.mode;
 
           if (cap != null && cap.hasPreciseGps) {
+            setState(() {
+              _gpsAccuracyM = null;
+              _gpsReducedAccuracy = false;
+              _gpsAvailable = true;
+              _gpsWarningText = null;
+            });
             final started = await _gpsCollector.start(
               requestPermission: false,
               onUpdate: _onGpsCollectorUpdate,
@@ -654,24 +681,52 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                 SnackBar(
                   content: Text(
                     action == 'start_continuous'
-                        ? 'Đã bật đo liên tục (tĩnh) và đang lọc cụm GNSS song song'
-                        : 'Đã bật đo lô 10 mẫu (~45s) và đang lọc cụm GNSS song song',
+                        ? 'Đã bật đo tự động tại chỗ. Giữ yên máy cạnh que đo.'
+                        : 'Đang đo đất… Giữ yên máy cạnh que đo khoảng 45 giây.',
                   ),
                   backgroundColor: AppColors.botanical,
                 ),
               );
+            } else {
+              final reduced = _gpsCollector.isReducedAccuracy;
+              final signal = FarmerLabels.gpsSignal(
+                null,
+                isReducedAccuracy: reduced,
+                hasGpsCapability: false,
+              );
+              setState(() {
+                _gpsStatusText = null;
+                _gpsLowConfidence = false;
+                _gpsAccuracyM = null;
+                _gpsReducedAccuracy = reduced;
+                _gpsAvailable = false;
+                _gpsWarningText = signal.hint;
+              });
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(signal.hint),
+                  backgroundColor: AppColors.warningDot,
+                ),
+              );
             }
           } else {
-            final warn = cap?.warning ??
-                'Chưa có GPS chính xác — lô đo sẽ vào mục Chờ gắn vị trí';
+            final reduced = cap?.isReducedAccuracy ?? false;
+            final signal = FarmerLabels.gpsSignal(
+              null,
+              isReducedAccuracy: reduced,
+              hasGpsCapability: false,
+            );
             setState(() {
               _gpsStatusText = null;
               _gpsLowConfidence = false;
-              _gpsWarningText = warn;
+              _gpsAccuracyM = null;
+              _gpsReducedAccuracy = reduced;
+              _gpsAvailable = false;
+              _gpsWarningText = signal.hint;
             });
             messenger.showSnackBar(
               SnackBar(
-                content: Text(warn),
+                content: Text(signal.hint),
                 backgroundColor: AppColors.warningDot,
               ),
             );
@@ -919,8 +974,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
               ),
               IconButton(
                 tooltip: _isAutoRefresh
-                    ? 'Đang tự làm mới (${_currentPollInterval.inSeconds}s)'
-                    : 'Tự làm mới đang tắt',
+                    ? 'Đang tự cập nhật dữ liệu'
+                    : 'Tự cập nhật đang tắt',
                 icon: Icon(
                   _isAutoRefresh ? Icons.sync_rounded : Icons.sync_disabled_rounded,
                   color: _isAutoRefresh ? AppColors.botanical : AppColors.inkMuted,
@@ -970,6 +1025,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             gpsStatusText: _gpsStatusText,
             gpsLowConfidence: _gpsLowConfidence,
             gpsWarningText: _gpsWarningText,
+            gpsAccuracyM: _gpsAccuracyM,
+            gpsReducedAccuracy: _gpsReducedAccuracy,
+            gpsAvailable: _gpsAvailable,
             activeSession: _activeSession,
             isSessionBusy: _isSessionBusy,
             wifiOverview: _wifiOverview,
