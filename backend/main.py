@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from app.core.config import settings
 from app.core.database import engine, Base
 from app.modules.telemetry.router import router as telemetry_router
+from app.modules.telemetry.batches_router import router as batches_router
 from app.modules.telemetry.sessions_router import router as sessions_router
 from app.modules.farms.router import router as farms_router
 from app.modules.geo_map.router import router as geo_map_router
@@ -54,6 +55,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 # Đăng ký router telemetry, recommendations và soil_ai
 app.include_router(telemetry_router, prefix="/api/v1")
+app.include_router(batches_router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")
 app.include_router(farms_router, prefix="/api/v1")
 app.include_router(geo_map_router, prefix="/api/v1")

@@ -116,7 +116,9 @@ class RawTelemetryCreate(BaseModel):
     potassium: Optional[float] = Field(None, description="Hàm lượng Kali (mg/kg)")
     environment_label: Optional[str] = Field(None, max_length=120, description="Tên môi trường đo")
     is_field_soil: Optional[bool] = Field(None, description="Đất thực địa chạy AI (True) hay mẫu thử nghiệm (False)")
+    control_epoch: Optional[int] = Field(None, ge=1, description="Epoch điều khiển đóng dấu lúc đọc cảm biến")
     sample_seq: Optional[int] = Field(None, ge=0, description="Số thứ tự mẫu trong epoch để chống gửi trùng")
+    age_ms: int = Field(default=0, ge=0, description="Độ trễ từ lúc đọc Modbus tới lúc gửi lên server (ms)")
     timestamp: Optional[datetime] = None
 
 
@@ -126,7 +128,9 @@ class RawTelemetryResponse(BaseModel):
     id: int
     device_id: str
     session_id: Optional[int] = None
+    batch_id: Optional[int] = None
     control_epoch: int = 1
+    batch_seq: int = 0
     moisture: float
     temperature: float
     ec: float
@@ -139,11 +143,13 @@ class RawTelemetryResponse(BaseModel):
     sample_seq: Optional[int] = None
     environment_label: Optional[str] = None
     median_record_id: Optional[int] = None
+    measured_at: Optional[datetime] = None
+    received_at: Optional[datetime] = None
     created_at: datetime
 
 
 class RawIngestionResponse(BaseModel):
-    status: Literal["recorded", "ignored_paused", "duplicate"]
+    status: Literal["recorded", "ignored_paused", "duplicate", "expired_ignored", "ignored_batch"]
     raw_record_id: Optional[int] = None
     data_quality: Optional[str] = None
     is_field_soil: Optional[bool] = None
@@ -157,6 +163,11 @@ class RawIngestionResponse(BaseModel):
     sample_interval_ms: int = 5000
     control_epoch: int = 1
     auto_boundary_rebuilt: bool = False
+    accepted_seq: Optional[int] = None
+    raw_count: int = 0
+    batch_status: Literal["COLLECTING", "READY", "ABORTED", "IGNORED", "EXPIRED_IGNORED"] = "COLLECTING"
+    batch_id: Optional[int] = None
+    batch_seq: Optional[int] = None
 
 
 class DeviceControlCommand(BaseModel):
@@ -172,6 +183,8 @@ class DeviceControlCommand(BaseModel):
     location_source: Optional[str] = Field(None, max_length=30)
     location_label: Optional[str] = Field(None, max_length=100)
     zone_id: Optional[int] = None
+    client_has_gps: bool = False
+    session_id: Optional[int] = None
 
     @model_validator(mode="after")
     def _validate_coordinates_pair(self) -> "DeviceControlCommand":
@@ -204,7 +217,81 @@ class DeviceControlState(BaseModel):
     is_field_soil: bool = True
     last_seen_at: Optional[datetime] = None
     is_online: bool = False
+    active_batch_id: Optional[int] = None
     pending_wifi_command: Optional[PendingWifiCommandPayload] = None
+
+
+class BatchLocationDraftRequest(BaseModel):
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+    accuracy_m: float = Field(..., ge=0.0)
+    coord_source: Literal["gps_filtered", "gps_web"]
+    zone_id: Optional[int] = None
+
+
+class BatchLocationPatchRequest(BaseModel):
+    location_status: Optional[Literal["CONFIRMED", "UNLOCATED"]] = "CONFIRMED"
+    lat: Optional[float] = Field(None, ge=-90.0, le=90.0)
+    lon: Optional[float] = Field(None, ge=-180.0, le=180.0)
+    accuracy_m: Optional[float] = Field(None, ge=0.0)
+    coord_source: Optional[Literal["gps_filtered", "gps_web", "manual_pin"]] = None
+    zone_id: Optional[int] = None
+    point_label: Optional[str] = Field(None, max_length=60)
+
+    @model_validator(mode="after")
+    def _validate_location_patch(self) -> "BatchLocationPatchRequest":
+        effective_status = self.location_status or "CONFIRMED"
+        self.location_status = effective_status
+        if effective_status == "UNLOCATED":
+            return self
+        if self.lat is None or self.lon is None or self.coord_source is None:
+            raise ValueError("Khi xác nhận vị trí (CONFIRMED), bắt buộc cung cấp đầy đủ lat, lon và coord_source.")
+        if self.coord_source != "manual_pin":
+            if self.accuracy_m is None or self.accuracy_m > 25.0:
+                raise ValueError(
+                    "Tọa độ GPS tự động yêu cầu accuracy_m <= 25.0m; với độ chính xác kém hơn hãy chọn manual_pin."
+                )
+        return self
+
+
+class BatchTelemetrySummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    moisture: float
+    temperature: float
+    ec: float
+    ph: float
+    nitrogen: Optional[float] = None
+    phosphorus: Optional[float] = None
+    potassium: Optional[float] = None
+    environment_label: Optional[str] = None
+    data_quality: Optional[str] = None
+    is_field_soil: bool = True
+    point_label: Optional[str] = None
+
+
+class SoilBatchResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    device_id: str
+    control_epoch: int
+    batch_seq: int
+    mode: str
+    zone_id: Optional[int] = None
+    session_id: Optional[int] = None
+    telemetry_record_id: Optional[int] = None
+    sample_status: str
+    location_status: str
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    accuracy_m: Optional[float] = None
+    coord_source: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
+    metrics: Optional[BatchTelemetrySummary] = None
 
 
 class RawDeleteResponse(BaseModel):

@@ -9,6 +9,9 @@ class Esp32ControlCard extends StatefulWidget {
   final List<FarmZoneItem> zones;
   final int? selectedZoneId;
   final ValueChanged<int?>? onZoneChanged;
+  final String? gpsStatusText;
+  final bool gpsLowConfidence;
+  final String? gpsWarningText;
   final Future<void> Function(
     String action,
     int? targetCount,
@@ -23,6 +26,9 @@ class Esp32ControlCard extends StatefulWidget {
     this.zones = const [],
     this.selectedZoneId,
     this.onZoneChanged,
+    this.gpsStatusText,
+    this.gpsLowConfidence = false,
+    this.gpsWarningText,
     required this.onCommand,
   });
 
@@ -188,6 +194,76 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
                     valueColor: AlwaysStoppedAnimation<Color>(palette.dot),
                   ),
                 ),
+                if (widget.gpsStatusText != null && widget.gpsStatusText!.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Icon(
+                        widget.gpsLowConfidence
+                            ? Icons.gps_not_fixed_rounded
+                            : Icons.gps_fixed_rounded,
+                        size: 15,
+                        color: widget.gpsLowConfidence
+                            ? AppColors.warningDot
+                            : AppColors.optimalDot,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'GPS cụm: ${widget.gpsStatusText!}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: widget.gpsLowConfidence
+                                ? AppColors.warningInk
+                                : AppColors.optimalInk,
+                            fontFeatures: AppTheme.tabularFigures,
+                          ),
+                        ),
+                      ),
+                      if (widget.gpsLowConfidence)
+                        const StatusPill(
+                          label: 'Độ tin cậy thấp',
+                          tone: StatusTone.warning,
+                        ),
+                    ],
+                  ),
+                ],
+                if (widget.gpsWarningText != null && widget.gpsWarningText!.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: AppColors.warningBg,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppColors.warningBorder),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          size: 16,
+                          color: AppColors.warningDot,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            widget.gpsWarningText!,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.warningInk,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -323,7 +399,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
               SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Chu kỳ 5s/mẫu (~45 giây/lô) • Tự lấy GPS khi bấm đo',
+                  'Chu kỳ 5s/mẫu (~45 giây/lô) • Lọc cụm GNSS song song khi đo',
                   style: TextStyle(fontSize: 11.5, color: AppColors.inkSecondary),
                 ),
               ),

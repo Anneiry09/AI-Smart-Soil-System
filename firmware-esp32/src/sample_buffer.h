@@ -21,18 +21,20 @@ struct BufferedSample {
     SoilData data;
     uint32_t controlEpoch = 0;
     uint32_t sampleSeq = 0;
+    uint32_t capturedMs = 0;
 };
 
-// Fixed-size FIFO ring buffer (~1.4 KB SRAM) for raw soil samples.
+// Fixed-size FIFO ring buffer (~1.5 KB SRAM) for raw soil samples.
 class SampleRingBuffer {
 public:
     static constexpr size_t CAPACITY = 32;
 
-    void push(const SoilData& data, uint32_t controlEpoch, uint32_t sampleSeq) {
+    void push(const SoilData& data, uint32_t controlEpoch, uint32_t sampleSeq, uint32_t capturedMs) {
         BufferedSample item;
         item.data = data;
         item.controlEpoch = controlEpoch;
         item.sampleSeq = sampleSeq;
+        item.capturedMs = capturedMs;
 
         if (_count == CAPACITY) {
             // Overwrite oldest sample and advance head.

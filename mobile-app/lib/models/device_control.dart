@@ -12,6 +12,7 @@ class DeviceControlState {
   final String? currentEnvironmentLabel;
   final bool isFieldSoil;
   final bool isOnline;
+  final int? activeBatchId;
 
   const DeviceControlState({
     required this.deviceId,
@@ -27,6 +28,7 @@ class DeviceControlState {
     this.currentEnvironmentLabel,
     this.isFieldSoil = true,
     required this.isOnline,
+    this.activeBatchId,
   });
 
   factory DeviceControlState.fromJson(Map<String, dynamic> json) {
@@ -44,6 +46,7 @@ class DeviceControlState {
       currentEnvironmentLabel: json['current_environment_label']?.toString(),
       isFieldSoil: json['is_field_soil'] != false,
       isOnline: json['is_online'] == true,
+      activeBatchId: (json['active_batch_id'] as num?)?.toInt(),
     );
   }
 }

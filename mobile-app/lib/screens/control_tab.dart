@@ -14,6 +14,9 @@ class ControlTab extends StatelessWidget {
   final List<FarmZoneItem> zones;
   final int? selectedZoneId;
   final ValueChanged<int?>? onZoneChanged;
+  final String? gpsStatusText;
+  final bool gpsLowConfidence;
+  final String? gpsWarningText;
   final MeasurementSession? activeSession;
   final bool isSessionBusy;
   final WifiOverview? wifiOverview;
@@ -41,6 +44,9 @@ class ControlTab extends StatelessWidget {
     this.zones = const [],
     this.selectedZoneId,
     this.onZoneChanged,
+    this.gpsStatusText,
+    this.gpsLowConfidence = false,
+    this.gpsWarningText,
     required this.activeSession,
     required this.isSessionBusy,
     this.wifiOverview,
@@ -67,6 +73,9 @@ class ControlTab extends StatelessWidget {
             zones: zones,
             selectedZoneId: selectedZoneId,
             onZoneChanged: onZoneChanged,
+            gpsStatusText: gpsStatusText,
+            gpsLowConfidence: gpsLowConfidence,
+            gpsWarningText: gpsWarningText,
             onCommand: onDeviceCommand,
           ),
           const SizedBox(height: 16),

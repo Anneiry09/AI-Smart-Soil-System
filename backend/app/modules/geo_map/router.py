@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import desc
+from sqlalchemy import and_, desc, or_
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -14,7 +14,9 @@ from app.modules.geo_map.geometry import (
     haversine_distance_m,
 )
 from app.modules.geo_map.schemas import MapCheckinRequest, MapCheckinResponse
-from app.modules.telemetry.models import TelemetryRecord
+from app.modules.geo_map.survey_geometry import SurveyInputPoint, build_survey_area_geometry
+from app.modules.soil_ai.models import AIEvaluation
+from app.modules.telemetry.models import SoilBatch, TelemetryRecord
 
 router = APIRouter(prefix="/map", tags=["Soil Geospatial Map"])
 
@@ -320,3 +322,112 @@ def get_soil_map_geojson(
         "idw_grid": idw_grid,
         "geojson": {"type": "FeatureCollection", "features": features},
     }
+
+
+@router.get(
+    "/survey-area",
+    summary="Dựng vùng khảo sát đất trên hệ phẳng cục bộ AEQD (ranh giới bo tròn, diện tích m², Voronoi & điểm đo)",
+)
+def get_survey_area(
+    zone_id: Optional[int] = Query(None, description="Lọc theo khu vực (zone)"),
+    device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
+    session_id: Optional[int] = Query(None, description="Lọc theo phiên đo"),
+    buffer_m: float = Query(1.5, ge=0.5, le=5.0, description="Bán kính đệm bo tròn (m)"),
+    use_concave: bool = Query(False, description="Bật đa giác lõm Concave Hull khi >= 8 điểm"),
+    concave_ratio: float = Query(0.45, ge=0.1, le=1.0, description="Hệ số tỉ lệ Concave Hull"),
+    exclude_outliers: bool = Query(False, description="Loại bỏ điểm ngoại lai (> 25 m) khỏi hull/Voronoi"),
+    metric: str = Query("moisture", description="Chỉ số gán màu các ô Voronoi"),
+    db: Session = Depends(get_db),
+):
+    selected_metric = metric if metric in SUPPORTED_METRICS else "moisture"
+
+    query = (
+        db.query(SoilBatch, TelemetryRecord)
+        .join(TelemetryRecord, SoilBatch.telemetry_record_id == TelemetryRecord.id)
+        .filter(
+            SoilBatch.sample_status == "READY",
+            SoilBatch.location_status == "CONFIRMED",
+            SoilBatch.lat.is_not(None),
+            SoilBatch.lon.is_not(None),
+            SoilBatch.coord_source.in_(["gps_filtered", "gps_web", "manual_pin"]),
+            TelemetryRecord.data_quality.notin_(["HARDWARE_ERROR", "AIR_IDLE"]),
+            or_(
+                SoilBatch.coord_source == "manual_pin",
+                and_(SoilBatch.accuracy_m.is_not(None), SoilBatch.accuracy_m <= 25.0),
+            ),
+        )
+        .order_by(desc(TelemetryRecord.created_at), desc(SoilBatch.id))
+    )
+
+    if zone_id is not None:
+        query = query.filter(SoilBatch.zone_id == zone_id)
+    if device_id:
+        query = query.filter(SoilBatch.device_id == device_id)
+    if session_id is not None:
+        query = query.filter(SoilBatch.session_id == session_id)
+
+    rows = query.all()
+
+    telemetry_ids = [rec.id for _, rec in rows]
+    eval_by_telemetry: Dict[int, AIEvaluation] = {}
+    if telemetry_ids:
+        tel_evals = (
+            db.query(AIEvaluation)
+            .filter(AIEvaluation.telemetry_id.in_(telemetry_ids))
+            .distinct(AIEvaluation.telemetry_id)
+            .order_by(AIEvaluation.telemetry_id, desc(AIEvaluation.created_at), desc(AIEvaluation.id))
+            .all()
+        )
+        eval_by_telemetry = {e.telemetry_id: e for e in tel_evals if e.telemetry_id is not None}
+
+    survey_points: List[SurveyInputPoint] = []
+    for batch, rec in rows:
+        eval_row = eval_by_telemetry.get(rec.id)
+        ai_summary = (
+            {
+                "evaluation_id": eval_row.id,
+                "health_code": eval_row.health_code,
+                "health_score": eval_row.health_score,
+                "soil_profile_code": eval_row.soil_profile_code,
+                "risk_level": eval_row.risk_level,
+                "recommended_crops": eval_row.recommended_crops,
+                "action_plan": eval_row.action_plan,
+            }
+            if eval_row
+            else None
+        )
+        measured_dt = batch.completed_at or rec.created_at
+        survey_points.append(
+            SurveyInputPoint(
+                batch_id=batch.id,
+                telemetry_record_id=rec.id,
+                lat=float(batch.lat),
+                lon=float(batch.lon),
+                accuracy_m=float(batch.accuracy_m) if batch.accuracy_m is not None else None,
+                coord_source=str(batch.coord_source),
+                measured_at=measured_dt.isoformat() if measured_dt else None,
+                metrics={
+                    "moisture": rec.moisture,
+                    "temperature": rec.temperature,
+                    "ec": rec.ec,
+                    "ph": rec.ph,
+                    "nitrogen": rec.nitrogen,
+                    "phosphorus": rec.phosphorus,
+                    "potassium": rec.potassium,
+                },
+                ai_summary=ai_summary,
+                environment_label=rec.environment_label,
+                point_label=rec.point_label or rec.location_label or f"Lô #{batch.id}",
+            )
+        )
+
+    result = build_survey_area_geometry(
+        points=survey_points,
+        buffer_m=buffer_m,
+        use_concave=use_concave,
+        concave_ratio=concave_ratio,
+        exclude_outliers=exclude_outliers,
+        metric=selected_metric,
+    )
+    result["metric"] = selected_metric
+    return result

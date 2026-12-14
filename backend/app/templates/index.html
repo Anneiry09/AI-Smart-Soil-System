@@ -50,7 +50,7 @@
         </button>
         <button type="button" class="tab-btn" id="tab-btn-map" data-tab="map" role="tab" aria-selected="false" aria-controls="panel-map" tabindex="-1">
           <i class="fa-solid fa-map-location-dot" aria-hidden="true"></i>
-          <span>Bản đồ khu đất</span>
+          <span>Vùng đã khảo sát</span>
         </button>
         <button type="button" class="tab-btn" id="tab-btn-system" data-tab="system" role="tab" aria-selected="false" aria-controls="panel-system" tabindex="-1">
           <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
@@ -94,10 +94,12 @@
             </span>
             <span class="metric-badge badge-neutral" id="esp32-ctrl-badge">Đang tạm dừng (Chờ lệnh)</span>
             <span class="mono-code esp32-batch-text" id="esp32-batch-text">Tiến độ lô: 0/10 mẫu</span>
+            <span class="metric-badge badge-neutral esp32-gps-badge" id="esp32-gps-status" style="display: none;"></span>
           </div>
           <div class="esp32-progress-track" aria-label="Tiến độ gom 10 mẫu thô">
             <div class="esp32-progress-fill" id="esp32-batch-fill" style="width: 0%;"></div>
           </div>
+          <div class="esp32-continuous-warn" id="esp32-continuous-warn" role="status" style="display: none;"></div>
           <div class="esp32-env-row">
             <label for="esp32-env-type" class="esp32-env-label-title">Môi trường đo:</label>
             <select id="esp32-env-type" class="ctrl-select" onchange="onEsp32EnvTypeChange()" aria-label="Chọn chế độ dữ liệu AI">
@@ -544,15 +546,16 @@
     </section>
 
     <!-- ===================================================================
-         TAB 3: BẢN ĐỒ KHU ĐẤT (70% MAP + 30% CONTROL SIDEBAR)
+         TAB 3: BẢN ĐỒ VÙNG ĐÃ KHẢO SÁT (70% MAP + 30% CONTROL SIDEBAR)
          =================================================================== -->
     <section id="panel-map" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-map" hidden>
       <div class="tab-stack" id="geo-map-section">
         <div class="section-head" style="margin-bottom: 0;">
           <div>
-            <h2 class="section-title"><i class="fa-solid fa-map-location-dot" style="color: var(--accent-water);" aria-hidden="true"></i> Bản đồ khu đất và định vị điểm đo</h2>
-            <p class="section-subtitle prose-limit">Chạm bản đồ hoặc kéo ghim vàng trên ảnh vệ tinh Esri (hỗ trợ phóng đại Overzoom) để chốt điểm đo chế độ di động hoặc lưu vị trí cố định.</p>
+            <h2 class="section-title"><i class="fa-solid fa-map-location-dot" style="color: var(--accent-water);" aria-hidden="true"></i> Vùng đã khảo sát và định vị điểm đo</h2>
+            <p class="section-subtitle prose-limit">Hiển thị diện tích vùng đã khảo sát ước lượng từ các mẫu đất đã xác nhận (không phải diện tích đất sở hữu), phủ Voronoi cắt khít biên trên ảnh vệ tinh Esri.</p>
           </div>
+          <span class="ai-chip ai-chip-info" id="survey-area-summary-badge">Vùng đã khảo sát: 0 m² · 0 mẫu</span>
         </div>
 
         <div class="map-stats-bar">
@@ -569,19 +572,57 @@
             <span class="geo-stat-value" id="geo-sample-count">-- mẫu</span>
           </div>
           <div class="geo-stat-chip">
-            <span class="geo-stat-label"><i class="fa-solid fa-draw-polygon" style="color: var(--accent-water);" aria-hidden="true"></i> Khu đất</span>
-            <span class="geo-stat-value" id="geo-area-info">0 điểm</span>
+            <span class="geo-stat-label"><i class="fa-solid fa-draw-polygon" style="color: var(--accent-water);" aria-hidden="true"></i> Vùng đã khảo sát</span>
+            <span class="geo-stat-value" id="geo-area-info">0 m² · 0 mẫu</span>
           </div>
         </div>
 
         <div class="map-workspace">
           <div class="map-canvas-card">
+            <div class="survey-toolbar">
+              <div class="survey-metric-chips" role="group" aria-label="Chọn 1 chỉ số hiển thị Voronoi">
+                <button type="button" class="survey-metric-chip is-active" data-metric="moisture" aria-pressed="true" onclick="selectSurveyMetric('moisture')">Độ ẩm</button>
+                <button type="button" class="survey-metric-chip" data-metric="ph" aria-pressed="false" onclick="selectSurveyMetric('ph')">pH</button>
+                <button type="button" class="survey-metric-chip" data-metric="ec" aria-pressed="false" onclick="selectSurveyMetric('ec')">EC</button>
+                <button type="button" class="survey-metric-chip" data-metric="nitrogen" aria-pressed="false" onclick="selectSurveyMetric('nitrogen')">N</button>
+                <button type="button" class="survey-metric-chip" data-metric="phosphorus" aria-pressed="false" onclick="selectSurveyMetric('phosphorus')">P</button>
+                <button type="button" class="survey-metric-chip" data-metric="potassium" aria-pressed="false" onclick="selectSurveyMetric('potassium')">K</button>
+                <button type="button" class="survey-metric-chip" data-metric="temperature" aria-pressed="false" onclick="selectSurveyMetric('temperature')">Nhiệt độ</button>
+              </div>
+
+              <div class="survey-legend-bar" aria-label="Chú giải 3 ngưỡng màu">
+                <span class="survey-legend-title"><strong id="survey-legend-metric">Độ ẩm</strong>:</span>
+                <span class="survey-legend-item">
+                  <span class="legend-dot legend-dot-good"></span>
+                  <span>Tốt: <strong id="survey-legend-good">40 – 75%</strong></span>
+                </span>
+                <span class="survey-legend-item">
+                  <span class="legend-dot legend-dot-warn"></span>
+                  <span>Cảnh báo: <strong id="survey-legend-warn">30 – 40% hoặc 75 – 85%</strong></span>
+                </span>
+                <span class="survey-legend-item">
+                  <span class="legend-dot legend-dot-bad"></span>
+                  <span>Cần xử lý: <strong id="survey-legend-bad">&lt; 30% hoặc &gt; 85%</strong></span>
+                </span>
+              </div>
+
+              <div class="survey-outlier-banner" id="survey-outlier-banner" style="display: none;" role="status">
+                <div class="survey-outlier-msg">
+                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                  <span id="survey-outlier-text">Phát hiện điểm nằm cách xa cụm đo (&gt; 25 m).</span>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-exclude-outliers" onclick="toggleExcludeOutliers()">
+                  Loại điểm ngoại lai
+                </button>
+              </div>
+            </div>
+
             <div id="soil-leaflet-map" class="map-canvas-box"></div>
           </div>
 
-          <aside class="map-sidebar" aria-label="Điều khiển bản đồ khu đất">
+          <aside class="map-sidebar" aria-label="Điều khiển bản đồ vùng đã khảo sát">
             <div class="map-control-group">
-              <div class="map-group-title">1. Vùng trồng và lớp chỉ số</div>
+              <div class="map-group-title">1. Vùng đã khảo sát &amp; tham số</div>
               <div>
                 <label class="field-label" for="geo-zone-select">Chọn lô hoặc vùng</label>
                 <select id="geo-zone-select" class="geo-select" onchange="onZoneSelectionChange()">
@@ -589,15 +630,36 @@
                 </select>
               </div>
               <div>
-                <label class="field-label" for="map-metric-select">Chỉ số tô màu điểm đo</label>
-                <select id="map-metric-select" class="geo-select" onchange="refreshSoilMap()">
+                <label class="field-label" for="map-metric-select">Chỉ số hiển thị Voronoi</label>
+                <select id="map-metric-select" class="geo-select" onchange="selectSurveyMetric(this.value)">
                   <option value="moisture">Độ ẩm (%)</option>
                   <option value="ph">Độ chua pH</option>
                   <option value="ec">Độ dẫn điện EC (µS/cm)</option>
-                  <option value="health_score">Điểm sức khỏe AI</option>
+                  <option value="nitrogen">Đạm N (mg/kg)</option>
+                  <option value="phosphorus">Lân P (mg/kg)</option>
+                  <option value="potassium">Kali K (mg/kg)</option>
                   <option value="temperature">Nhiệt độ (°C)</option>
                 </select>
               </div>
+              <div class="survey-slider-wrap">
+                <div class="survey-slider-head">
+                  <label class="field-label" for="survey-buffer-slider" style="margin-bottom: 0;">Bán kính nới biên (buffer)</label>
+                  <span class="mono-code survey-buffer-badge" id="survey-buffer-val">1.5 m</span>
+                </div>
+                <input type="range" id="survey-buffer-slider" class="survey-range-input" min="1.5" max="3.0" step="0.1" value="1.5" oninput="onSurveyBufferChange(this.value)" />
+                <div class="survey-range-scale">
+                  <span>1.5 m</span>
+                  <span>2.2 m</span>
+                  <span>3.0 m</span>
+                </div>
+              </div>
+              <label class="survey-toggle-row" for="survey-concave-toggle">
+                <input type="checkbox" id="survey-concave-toggle" disabled onchange="onSurveyConcaveToggle(this.checked)" />
+                <span>
+                  <strong>Bao lõm (Concave Hull)</strong>
+                  <small id="survey-concave-hint">Cần tối thiểu 8 mẫu đủ chuẩn.</small>
+                </span>
+              </label>
               <div class="btn-row">
                 <button type="button" class="btn btn-secondary" onclick="refreshSoilMap()">
                   <i class="fa-solid fa-rotate" aria-hidden="true"></i> Cập nhật bản đồ
@@ -609,92 +671,112 @@
             </div>
 
             <div class="map-control-group">
-              <div class="map-group-title">2. Chốt điểm đo và vị trí</div>
-              <div>
-                <label class="field-label" for="geo-deploy-mode">Chế độ thiết bị</label>
-                <select id="geo-deploy-mode" class="geo-select" onchange="onDeployModeChange()">
-                  <option value="PORTABLE">Di động (PORTABLE)</option>
-                  <option value="FIXED">Cắm cố định (FIXED)</option>
-                </select>
+              <div class="unlocated-head">
+                <span class="map-group-title">2. Chờ gắn vị trí</span>
+                <span class="metric-badge badge-warning" id="unlocated-batches-count">0</span>
               </div>
-              <div id="geo-record-picker-wrap">
-                <label class="field-label" for="geo-record-select">Bản ghi Trung vị cần chốt (1-1)</label>
-                <select id="geo-record-select" class="geo-select" onchange="onUnpinnedRecordChange()">
-                  <option value="">Đang tải danh sách lô chưa chốt...</option>
-                </select>
-                <div id="geo-record-age-hint" class="geo-age-hint"></div>
+              <p class="unlocated-desc">Các lô đo đã hoàn tất nhưng chưa xác nhận tọa độ. Chọn để đặt ghim tay trên ảnh vệ tinh hoặc gắn GPS trực tiếp.</p>
+              <div id="unlocated-batches-list" class="unlocated-list">
+                <div class="unlocated-empty">Đang tải danh sách chờ gắn vị trí...</div>
               </div>
-              <div>
-                <label class="field-label" for="geo-label-input">Nhãn điểm đo</label>
-                <input type="text" id="geo-label-input" class="geo-input" placeholder="Ví dụ: Góc Tây Bắc" />
-              </div>
-              <div>
-                <label class="field-label" for="geo-env-label-input">Nhãn môi trường đo (tùy chọn)</label>
-                <input type="text" id="geo-env-label-input" class="geo-input" maxlength="120" list="env-label-suggestions" placeholder="Để trống giữ nguyên nhãn của lô" />
-              </div>
-              <div class="coords-pair">
-                <div>
-                  <label class="field-label" for="geo-lat-input">Vĩ độ (Lat)</label>
-                  <input type="number" step="0.000001" id="geo-lat-input" class="geo-input mono-code" placeholder="10.823100" oninput="syncDraggablePinFromInputs()" />
-                </div>
-                <div>
-                  <label class="field-label" for="geo-lon-input">Kinh độ (Lon)</label>
-                  <input type="number" step="0.000001" id="geo-lon-input" class="geo-input mono-code" placeholder="106.629700" oninput="syncDraggablePinFromInputs()" />
-                </div>
-              </div>
-              <button type="button" class="btn btn-primary btn-block" id="btn-confirm-pin" onclick="confirmPinAction()">
-                <i class="fa-solid fa-map-pin" aria-hidden="true"></i> Chốt điểm tại ghim
-              </button>
-              <button type="button" class="btn btn-secondary btn-block" onclick="panToBrowserHint()" title="Di chuyển ghim sơ bộ theo trình duyệt">
-                <i class="fa-solid fa-crosshairs" aria-hidden="true"></i> Đưa ghim về vị trí tạm
-              </button>
             </div>
 
-            <div class="map-control-group">
-              <div class="map-group-title">3. Ranh giới vùng và dọn điểm</div>
-              <div class="btn-row" style="align-items: center; justify-content: space-between;">
-                <span class="field-label" style="margin-bottom: 0;">Trạng thái ranh giới</span>
-                <span class="metric-badge badge-neutral" id="geo-boundary-status">Chưa chọn lô</span>
-              </div>
-              <div>
-                <label class="field-label" for="geo-boundary-mode">Thuật toán dựng đa giác</label>
-                <select id="geo-boundary-mode" class="geo-select">
-                  <option value="convex_hull">Bao lồi (Convex Hull)</option>
-                  <option value="ordered">Theo thứ tự chốt điểm</option>
-                </select>
-              </div>
-              <button type="button" class="btn btn-secondary btn-block" id="btn-rebuild-boundary" onclick="rebuildZoneBoundaryAction()">
-                <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i> Dựng ranh giới vùng
-              </button>
-              <button type="button" class="btn btn-secondary btn-block" id="btn-toggle-boundary-lock" onclick="toggleBoundaryLockAction()" disabled>
-                <i class="fa-solid fa-lock" aria-hidden="true"></i> Khóa ranh giới
-              </button>
-              <button type="button" class="btn btn-secondary btn-block" id="btn-draw-boundary" onclick="toggleManualBoundaryMode()">
-                <i class="fa-solid fa-pen-ruler" aria-hidden="true"></i> Vẽ ranh giới thủ công
-              </button>
-              <div id="geo-draw-actions" class="status-feedback" style="display: none;">
-                <div class="btn-row" style="justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                  <strong>Chế độ vẽ thủ công</strong>
-                  <span class="mono-code" id="geo-draw-count">0 đỉnh</span>
+            <details class="map-advanced-details">
+              <summary class="map-advanced-summary">
+                <span>3. Ranh giới lô &amp; chốt cố định (Nâng cao)</span>
+                <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+              </summary>
+              <div class="map-advanced-body">
+                <div class="map-control-group">
+                  <div class="map-group-title">Chốt điểm đo thủ công / Cố định</div>
+                  <div>
+                    <label class="field-label" for="geo-deploy-mode">Chế độ thiết bị</label>
+                    <select id="geo-deploy-mode" class="geo-select" onchange="onDeployModeChange()">
+                      <option value="PORTABLE">Di động (PORTABLE)</option>
+                      <option value="FIXED">Cắm cố định (FIXED)</option>
+                    </select>
+                  </div>
+                  <div id="geo-record-picker-wrap">
+                    <label class="field-label" for="geo-record-select">Bản ghi Trung vị cần chốt (1-1)</label>
+                    <select id="geo-record-select" class="geo-select" onchange="onUnpinnedRecordChange()">
+                      <option value="">Đang tải danh sách lô chưa chốt...</option>
+                    </select>
+                    <div id="geo-record-age-hint" class="geo-age-hint"></div>
+                  </div>
+                  <div>
+                    <label class="field-label" for="geo-label-input">Nhãn điểm đo</label>
+                    <input type="text" id="geo-label-input" class="geo-input" placeholder="Ví dụ: Góc Tây Bắc" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="geo-env-label-input">Nhãn môi trường đo (tùy chọn)</label>
+                    <input type="text" id="geo-env-label-input" class="geo-input" maxlength="120" list="env-label-suggestions" placeholder="Để trống giữ nguyên nhãn của lô" />
+                  </div>
+                  <div class="coords-pair">
+                    <div>
+                      <label class="field-label" for="geo-lat-input">Vĩ độ (Lat)</label>
+                      <input type="number" step="0.000001" id="geo-lat-input" class="geo-input mono-code" placeholder="10.823100" oninput="syncDraggablePinFromInputs()" />
+                    </div>
+                    <div>
+                      <label class="field-label" for="geo-lon-input">Kinh độ (Lon)</label>
+                      <input type="number" step="0.000001" id="geo-lon-input" class="geo-input mono-code" placeholder="106.629700" oninput="syncDraggablePinFromInputs()" />
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-block" id="btn-confirm-pin" onclick="confirmPinAction()">
+                    <i class="fa-solid fa-map-pin" aria-hidden="true"></i> Chốt điểm tại ghim
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-block" onclick="panToBrowserHint()" title="Di chuyển ghim sơ bộ theo trình duyệt">
+                    <i class="fa-solid fa-crosshairs" aria-hidden="true"></i> Đưa ghim về vị trí tạm
+                  </button>
                 </div>
-                <div class="btn-row">
-                  <button type="button" class="btn btn-secondary btn-sm" onclick="undoManualBoundaryVertex()">
-                    <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Hoàn tác đỉnh
+
+                <div class="map-control-group">
+                  <div class="map-group-title">Ranh giới vùng và dọn điểm</div>
+                  <div class="btn-row" style="align-items: center; justify-content: space-between;">
+                    <span class="field-label" style="margin-bottom: 0;">Trạng thái ranh giới</span>
+                    <span class="metric-badge badge-neutral" id="geo-boundary-status">Chưa chọn lô</span>
+                  </div>
+                  <div>
+                    <label class="field-label" for="geo-boundary-mode">Thuật toán dựng đa giác</label>
+                    <select id="geo-boundary-mode" class="geo-select">
+                      <option value="convex_hull">Bao lồi (Convex Hull)</option>
+                      <option value="ordered">Theo thứ tự chốt điểm</option>
+                    </select>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-block" id="btn-rebuild-boundary" onclick="rebuildZoneBoundaryAction()">
+                    <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i> Dựng ranh giới vùng
                   </button>
-                  <button type="button" class="btn btn-primary btn-sm" onclick="saveManualBoundaryAction()">
-                    <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Lưu đa giác
+                  <button type="button" class="btn btn-secondary btn-block" id="btn-toggle-boundary-lock" onclick="toggleBoundaryLockAction()" disabled>
+                    <i class="fa-solid fa-lock" aria-hidden="true"></i> Khóa ranh giới
                   </button>
-                  <button type="button" class="btn btn-danger-outline btn-sm" onclick="cancelManualBoundaryMode()">
-                    <i class="fa-solid fa-xmark" aria-hidden="true"></i> Hủy vẽ
+                  <button type="button" class="btn btn-secondary btn-block" id="btn-draw-boundary" onclick="toggleManualBoundaryMode()">
+                    <i class="fa-solid fa-pen-ruler" aria-hidden="true"></i> Vẽ ranh giới thủ công
+                  </button>
+                  <div id="geo-draw-actions" class="status-feedback" style="display: none;">
+                    <div class="btn-row" style="justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                      <strong>Chế độ vẽ thủ công</strong>
+                      <span class="mono-code" id="geo-draw-count">0 đỉnh</span>
+                    </div>
+                    <div class="btn-row">
+                      <button type="button" class="btn btn-secondary btn-sm" onclick="undoManualBoundaryVertex()">
+                        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Hoàn tác đỉnh
+                      </button>
+                      <button type="button" class="btn btn-primary btn-sm" onclick="saveManualBoundaryAction()">
+                        <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Lưu đa giác
+                      </button>
+                      <button type="button" class="btn btn-danger-outline btn-sm" onclick="cancelManualBoundaryMode()">
+                        <i class="fa-solid fa-xmark" aria-hidden="true"></i> Hủy vẽ
+                      </button>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-danger-outline btn-block" onclick="clearManualPins()">
+                    <i class="fa-solid fa-trash-can" aria-hidden="true"></i> Gỡ điểm chấm tay
                   </button>
                 </div>
               </div>
-              <button type="button" class="btn btn-danger-outline btn-block" onclick="clearManualPins()">
-                <i class="fa-solid fa-trash-can" aria-hidden="true"></i> Gỡ điểm chấm tay
-              </button>
-              <div id="geo-checkin-status" class="status-feedback">
-                Click lên bản đồ hoặc kéo ghim vàng trên ảnh vệ tinh để chọn đúng vị trí gốc cây hoặc luống đất.
-              </div>
+            </details>
+
+            <div id="geo-checkin-status" class="status-feedback">
+              Chạm vào ô Voronoi hoặc điểm đo để xem đủ 7 chỉ số và chỉnh vị trí. Các lô chưa có GPS nằm ở mục Chờ gắn vị trí.
             </div>
           </aside>
         </div>
@@ -893,12 +975,55 @@
 
   </main>
 
+  <!-- MODAL XÁC NHẬN / CHỈNH VỊ TRÍ / GẮN GPS CHO LÔ ĐO -->
+  <div id="confirm-pin-modal" class="pin-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-pin-modal-title" hidden>
+    <div class="pin-modal-card">
+      <div class="pin-modal-head">
+        <div>
+          <h3 class="pin-modal-title" id="confirm-pin-modal-title">Xác nhận vị trí mẫu đo</h3>
+          <p class="pin-modal-sub" id="confirm-pin-modal-sub">Kiểm tra vòng tròn sai số và kéo ghim nếu cần tinh chỉnh đúng hố đo.</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-icon" onclick="closeConfirmPinModal()" aria-label="Đóng hộp thoại">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+
+      <div class="pin-modal-warn" id="confirm-pin-accuracy-warn" style="display: none;" role="alert"></div>
+
+      <div class="pin-modal-gps-bar" id="confirm-pin-gps-bar" style="display: none;">
+        <span id="confirm-pin-gps-text">Đang thu cụm GPS trình duyệt...</span>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="stopModalGpsAndKeep()">
+          <i class="fa-solid fa-hand" aria-hidden="true"></i> Dừng thu &amp; giữ vị trí
+        </button>
+      </div>
+
+      <div id="confirm-pin-leaflet-map" class="pin-modal-map"></div>
+
+      <div class="pin-modal-meta">
+        <div class="pin-modal-coords mono-code" id="confirm-pin-coords-text">Chạm lên bản đồ để đặt ghim...</div>
+        <div>
+          <label class="field-label" for="confirm-pin-label">Nhãn điểm đo (tùy chọn)</label>
+          <input type="text" id="confirm-pin-label" class="geo-input" maxlength="60" placeholder="Ví dụ: Gốc sầu riêng #3, Đầu luống B" />
+        </div>
+        <div class="pin-modal-error" id="confirm-pin-error" role="alert"></div>
+      </div>
+
+      <div class="pin-modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeConfirmPinModal()">Để sau</button>
+        <button type="button" class="btn btn-primary" id="btn-modal-confirm-pin" onclick="submitConfirmPinModal()">
+          <i class="fa-solid fa-check" aria-hidden="true"></i> Xác nhận vị trí GPS
+        </button>
+      </div>
+    </div>
+  </div>
+
   <footer class="app-footer">
     <span>Hệ thống IOT phân tích tình hình của đất và gợi ý hướng chăm sóc cho cây trồng</span>
     <span>FastAPI, PostgreSQL 16 và cảm biến Modbus RTU</span>
   </footer>
 
   <script src="/static/js/core.js"></script>
+  <script src="/static/js/gps_collector.js"></script>
   <script src="/static/js/telemetry.js"></script>
   <script src="/static/js/ai.js"></script>
   <script src="/static/js/map.js"></script>

@@ -1,14 +1,33 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
 import '../models/device_control.dart';
-import '../models/soil_data.dart';
+import '../models/survey_map.dart';
 import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
+import '../services/gps_session_collector.dart';
 import '../theme/app_theme.dart';
+import '../widgets/pin_confirmation_sheet.dart';
+
+class _MetricSpec {
+  final String key;
+  final String label;
+  final String unit;
+  final String goodRangeText;
+  final String warnRangeText;
+  final String dangerRangeText;
+
+  const _MetricSpec({
+    required this.key,
+    required this.label,
+    required this.unit,
+    required this.goodRangeText,
+    required this.warnRangeText,
+    required this.dangerRangeText,
+  });
+}
 
 class SoilMapScreen extends StatefulWidget {
   final String deviceId;
@@ -40,25 +59,90 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   static const String _osmStreetUrl =
       'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
   static const String _userAgent = 'com.smartsoil.app';
-  static const double _maxAllowedAccuracyM = 10.0;
-  static const int _targetGpsSamples = 10;
+
+  static const List<_MetricSpec> _metricSpecs = [
+    _MetricSpec(
+      key: 'moisture',
+      label: 'Độ ẩm',
+      unit: '%',
+      goodRangeText: '40–75%',
+      warnRangeText: '25–40 / 75–85',
+      dangerRangeText: '<25 / >85',
+    ),
+    _MetricSpec(
+      key: 'ph',
+      label: 'pH',
+      unit: '',
+      goodRangeText: '5.5–7.2',
+      warnRangeText: '5.0–5.5 / 7.2–7.8',
+      dangerRangeText: '<5.0 / >7.8',
+    ),
+    _MetricSpec(
+      key: 'ec',
+      label: 'EC',
+      unit: 'µS/cm',
+      goodRangeText: '400–1500',
+      warnRangeText: '200–400 / 1500–2200',
+      dangerRangeText: '<200 / >2200',
+    ),
+    _MetricSpec(
+      key: 'nitrogen',
+      label: 'N',
+      unit: 'mg/kg',
+      goodRangeText: '40–120',
+      warnRangeText: '20–40 / 120–180',
+      dangerRangeText: '<20 / >180',
+    ),
+    _MetricSpec(
+      key: 'phosphorus',
+      label: 'P',
+      unit: 'mg/kg',
+      goodRangeText: '20–80',
+      warnRangeText: '10–20 / 80–120',
+      dangerRangeText: '<10 / >120',
+    ),
+    _MetricSpec(
+      key: 'potassium',
+      label: 'K',
+      unit: 'mg/kg',
+      goodRangeText: '60–180',
+      warnRangeText: '30–60 / 180–260',
+      dangerRangeText: '<30 / >260',
+    ),
+    _MetricSpec(
+      key: 'temperature',
+      label: 'Nhiệt độ',
+      unit: '°C',
+      goodRangeText: '20–32°C',
+      warnRangeText: '15–20 / 32–36',
+      dangerRangeText: '<15 / >36',
+    ),
+  ];
 
   final MapController _mapController = MapController();
+  final GpsSessionCollector _gpsCollector = GpsSessionCollector();
   final TextEditingController _labelController = TextEditingController();
-  final TextEditingController _envLabelController = TextEditingController();
 
   bool _isSatellite = true;
+  bool _showUnlocatedView = false;
+  bool _showGeometryControls = false;
   String _deployMode = 'PORTABLE'; // PORTABLE | FIXED
-  String _colorMetric = 'moisture'; // moisture | ph | ec | health_score
-  String _boundaryMode = 'convex_hull'; // convex_hull | ordered
+  String _selectedMetric = 'moisture';
+  String _boundaryMode = 'convex_hull';
+  double _bufferM = 1.5;
+  bool _useConcave = false;
+  bool _excludeOutliers = false;
 
   List<FarmZoneItem> _zones = [];
   int? _selectedZoneId;
-  ZoneMapSummary? _mapSummary;
-  List<SoilData> _unpinnedMedians = [];
-  int? _selectedMedianId;
+  SurveyAreaData? _surveyArea;
+  ZoneMapSummary? _zoneSummary;
+  List<SoilBatchItem> _unlocatedBatches = [];
+  int? _selectedBatchId;
   DeviceControlState? _esp32Control;
+
   Timer? _batchPollTimer;
+  Timer? _gpsDraftTimer;
   bool _isBatchPolling = false;
   bool _isLoadingMap = false;
   bool _isSubmitting = false;
@@ -66,13 +150,15 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   LatLng _pinCenter = const LatLng(10.8231, 106.6297);
   bool _isPinManuallyRefined = false;
 
-  StreamSubscription<Position>? _gpsSub;
-  Timer? _gpsTimeoutTimer;
   bool _isSamplingGps = false;
-  final List<GpsSample> _gpsSamples = [];
-  double? _latestAccuracyM;
-  double? _lockedAccuracyM;
+  FilteredGpsEstimate? _gpsEstimate;
+  FilteredGpsEstimate? _lastSavedDraft;
   String _gpsStatusText = 'Bấm Định vị GPS hoặc kéo bản đồ để đặt ghim.';
+
+  _MetricSpec get _currentMetricSpec => _metricSpecs.firstWhere(
+        (m) => m.key == _selectedMetric,
+        orElse: () => _metricSpecs.first,
+      );
 
   @override
   void initState() {
@@ -88,14 +174,14 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     super.didUpdateWidget(oldWidget);
     final zoneChangedFromParent =
         widget.selectedZoneId != oldWidget.selectedZoneId &&
-        widget.selectedZoneId != _selectedZoneId;
+            widget.selectedZoneId != _selectedZoneId;
     if (zoneChangedFromParent) {
       _selectedZoneId = widget.selectedZoneId;
     }
     if (widget.refreshToken != oldWidget.refreshToken) {
       _loadZonesAndMap();
     } else if (zoneChangedFromParent && _zones.isNotEmpty) {
-      _refreshZoneSummary();
+      _refreshSurveyAndBatches();
     }
   }
 
@@ -103,17 +189,17 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   void dispose() {
     _batchPollTimer?.cancel();
     _batchPollTimer = null;
-    _stopGpsStream(updateUi: false);
+    _gpsDraftTimer?.cancel();
+    _gpsDraftTimer = null;
+    _gpsCollector.dispose();
     _labelController.dispose();
-    _envLabelController.dispose();
     super.dispose();
   }
 
-  void _stopGpsStream({bool updateUi = true}) {
-    _gpsSub?.cancel();
-    _gpsSub = null;
-    _gpsTimeoutTimer?.cancel();
-    _gpsTimeoutTimer = null;
+  Future<void> _stopGpsCollector({bool updateUi = true}) async {
+    _gpsDraftTimer?.cancel();
+    _gpsDraftTimer = null;
+    await _gpsCollector.stop();
     if (updateUi && mounted) {
       setState(() => _isSamplingGps = false);
     } else {
@@ -127,109 +213,96 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     try {
       final zones = await ApiService.fetchAllZones();
       int? zoneId = _selectedZoneId;
-      if (zoneId == null && zones.isNotEmpty) {
-        zoneId = zones.first.id;
-      } else if (zoneId != null && !zones.any((z) => z.id == zoneId)) {
+      if (zoneId != null && !zones.any((z) => z.id == zoneId)) {
         zoneId = zones.isNotEmpty ? zones.first.id : null;
       }
 
-      ZoneMapSummary? summary;
-      if (zoneId != null) {
-        summary = await ApiService.fetchZoneMapSummary(zoneId);
-      }
-      await _loadUnpinnedAndControl();
-
       if (mounted) {
-        LatLng? moveTarget;
         setState(() {
           _zones = zones;
           _selectedZoneId = zoneId;
-          _mapSummary = summary;
-          _isLoadingMap = false;
-          if (summary != null && summary.points.isNotEmpty) {
-            final first = summary.points.first;
-            _pinCenter = LatLng(first.latitude, first.longitude);
-            moveTarget = _pinCenter;
-          }
         });
-        if (moveTarget != null) {
-          _mapController.move(moveTarget!, 18.0);
-        }
       }
+      await _refreshSurveyAndBatches(recenterIfAvailable: true);
     } catch (e) {
       if (mounted) {
         setState(() => _isLoadingMap = false);
-        _showSnack('Lỗi tải bản đồ: ${e.toString().replaceAll('Exception: ', '')}', isError: true);
+        _showSnack(
+          'Lỗi tải bản đồ: ${e.toString().replaceAll('Exception: ', '')}',
+          isError: true,
+        );
       }
     }
   }
 
-  Future<void> _loadUnpinnedAndControl() async {
+  Future<void> _refreshSurveyAndBatches({bool recenterIfAvailable = false}) async {
+    if (!mounted) return;
+    setState(() => _isLoadingMap = true);
     try {
-      final unpinned = await ApiService.fetchUnpinnedMedians(
-        deviceId: widget.deviceId,
-        limit: 20,
-      );
-      DeviceControlState? ctrl;
-      try {
-        ctrl = await ApiService.fetchDeviceControl(deviceId: widget.deviceId);
-      } catch (_) {}
+      final results = await Future.wait<dynamic>([
+        ApiService.fetchSurveyArea(
+          zoneId: _selectedZoneId,
+          deviceId: widget.deviceId,
+          bufferM: _bufferM,
+          useConcave: _useConcave,
+          excludeOutliers: _excludeOutliers,
+          metric: _selectedMetric,
+        ),
+        ApiService.fetchUnlocatedBatches(
+          deviceId: widget.deviceId,
+          zoneId: _selectedZoneId,
+          limit: 50,
+        ).catchError((_) => <SoilBatchItem>[]),
+        ApiService.fetchDeviceControl(deviceId: widget.deviceId)
+            .then<DeviceControlState?>((v) => v)
+            .catchError((_) => _esp32Control),
+        if (_selectedZoneId != null)
+          ApiService.fetchZoneMapSummary(_selectedZoneId!)
+              .then<ZoneMapSummary?>((v) => v)
+              .catchError((_) => _zoneSummary),
+      ]);
+
+      final survey = results[0] as SurveyAreaData;
+      final unlocated = results[1] as List<SoilBatchItem>;
+      final ctrl = results[2] as DeviceControlState?;
+      final summary = results.length > 3 ? results[3] as ZoneMapSummary? : null;
 
       if (!mounted) return;
+      LatLng? moveTarget;
       setState(() {
-        _unpinnedMedians = unpinned;
-        if (_selectedMedianId == null ||
-            !unpinned.any((r) => r.id == _selectedMedianId)) {
-          _selectedMedianId = unpinned.isNotEmpty ? unpinned.first.id : null;
+        _surveyArea = survey;
+        _unlocatedBatches = unlocated;
+        if (_selectedBatchId == null || !unlocated.any((b) => b.id == _selectedBatchId)) {
+          _selectedBatchId = unlocated.isNotEmpty ? unlocated.first.id : null;
         }
         if (ctrl != null) {
           _esp32Control = ctrl;
         }
-      });
-    } catch (_) {
-      // Giữ trạng thái hiện tại nếu mạng chập chờn
-    }
-  }
-
-  Future<({double lat, double lon, double? accuracy})?> _tryAcquireQuickGps() async {
-    try {
-      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) return null;
-
-      LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        return null;
-      }
-
-      try {
-        final pos = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 5),
-          ),
-        );
-        return (
-          lat: pos.latitude,
-          lon: pos.longitude,
-          accuracy: pos.accuracy.isFinite && pos.accuracy >= 0 ? pos.accuracy : null,
-        );
-      } catch (_) {
-        final last = await Geolocator.getLastKnownPosition();
-        if (last != null && DateTime.now().difference(last.timestamp).inSeconds.abs() <= 60) {
-          return (
-            lat: last.latitude,
-            lon: last.longitude,
-            accuracy: last.accuracy.isFinite && last.accuracy >= 0 ? last.accuracy : null,
-          );
+        _zoneSummary = _selectedZoneId == null ? null : summary;
+        if (survey.sampleCount < 8 && _useConcave) {
+          _useConcave = false;
         }
-        return null;
+        if (recenterIfAvailable && survey.points.isNotEmpty) {
+          final first = survey.points.first;
+          _pinCenter = LatLng(first.lat, first.lon);
+          moveTarget = _pinCenter;
+        }
+        _isLoadingMap = false;
+      });
+
+      if (moveTarget != null) {
+        try {
+          _mapController.move(moveTarget!, 18.5);
+        } catch (_) {}
       }
-    } catch (_) {
-      return null;
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isLoadingMap = false);
+        _showSnack(
+          'Lỗi tải vùng khảo sát: ${e.toString().replaceAll('Exception: ', '')}',
+          isError: true,
+        );
+      }
     }
   }
 
@@ -237,59 +310,101 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     if (_isSubmitting) return;
     setState(() => _isSubmitting = true);
     try {
-      double? lat;
-      double? lon;
-      double? acc;
-      String? source;
-
-      if (_isPinManuallyRefined) {
-        lat = _pinCenter.latitude;
-        lon = _pinCenter.longitude;
-        source = 'manual_pin';
-      } else if (_lockedAccuracyM != null) {
-        lat = _pinCenter.latitude;
-        lon = _pinCenter.longitude;
-        acc = _lockedAccuracyM;
-        source = 'mobile_gps';
-      } else {
-        final quickGps = await _tryAcquireQuickGps();
-        if (quickGps != null) {
-          lat = quickGps.lat;
-          lon = quickGps.lon;
-          acc = quickGps.accuracy;
-          source = 'mobile_gps';
-          if (mounted) {
-            setState(() {
-              _pinCenter = LatLng(quickGps.lat, quickGps.lon);
-              _latestAccuracyM = quickGps.accuracy;
-              _gpsStatusText = quickGps.accuracy != null
-                  ? 'Đã tự lấy GPS ±${quickGps.accuracy!.toStringAsFixed(1)} m'
-                  : 'Đã tự lấy GPS';
-            });
-          }
-        }
-      }
-
+      final cap = await _gpsCollector.checkGpsCapability(requestPermission: true);
       final next = await ApiService.sendDeviceControl(
         deviceId: widget.deviceId,
         action: 'start_batch',
         targetSampleCount: 10,
-        latitude: lat,
-        longitude: lon,
-        locationAccuracyM: acc,
-        locationSource: source,
         zoneId: _selectedZoneId,
+        clientHasGps: cap.hasPreciseGps,
       );
-      if (mounted) {
-        setState(() => _esp32Control = next);
-        if (lat != null && lon != null) {
-          _showSnack('Đã bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây) và tự gắn vị trí!');
-        } else {
-          _showSnack(
-            'Chưa lấy được GPS — đã bật đo 1 lô 10 mẫu (5s/mẫu, ~45 giây), có thể ghim tay sau!',
+      if (!mounted) return;
+      setState(() => _esp32Control = next);
+
+      final int activeEpoch = next.controlEpoch;
+      int? activeBatchId = next.activeBatchId;
+      bool draftSent = false;
+      bool updatedDraftAtNine = false;
+      bool isSendingDraft = false;
+      _lastSavedDraft = null;
+
+      Future<SoilBatchItem?> sendDraft(FilteredGpsEstimate est) async {
+        if (isSendingDraft || est.accuracyM > 25.0) return null;
+        isSendingDraft = true;
+        try {
+          final b = await ApiService.putBatchLocationDraft(
+            deviceId: widget.deviceId,
+            controlEpoch: activeEpoch,
+            lat: est.lat,
+            lon: est.lon,
+            accuracyM: est.accuracyM,
+            zoneId: _selectedZoneId,
           );
+          activeBatchId ??= b.id;
+          draftSent = true;
+          if (_lastSavedDraft == null || est.accuracyM < _lastSavedDraft!.accuracyM) {
+            _lastSavedDraft = est;
+          }
+          return b;
+        } catch (_) {
+          return null;
+        } finally {
+          isSendingDraft = false;
         }
       }
+
+      if (cap.hasPreciseGps) {
+        setState(() {
+          _isSamplingGps = true;
+          _gpsEstimate = null;
+          _gpsStatusText = 'Đang thu cụm GNSS song song khi đo lô...';
+        });
+        final started = await _gpsCollector.start(
+          requestPermission: false,
+          onUpdate: (snap) {
+            if (!mounted) return;
+            setState(() {
+              _gpsEstimate = snap.estimate;
+              _gpsStatusText = snap.formattedStatus;
+              if (snap.estimate != null) {
+                _pinCenter = LatLng(snap.estimate!.lat, snap.estimate!.lon);
+                _isPinManuallyRefined = false;
+              }
+            });
+            final est = snap.estimate;
+            if (!draftSent &&
+                est != null &&
+                est.accuracyM <= 25.0 &&
+                snap.highPrecisionCount >= 25) {
+              unawaited(sendDraft(est));
+            }
+          },
+        );
+        if (!mounted) return;
+        if (started) {
+          _gpsDraftTimer?.cancel();
+          _gpsDraftTimer = Timer(const Duration(seconds: 38), () {
+            if (!mounted || draftSent) return;
+            final est = _gpsCollector.latestEstimate;
+            if (est != null && est.accuracyM <= 25.0) {
+              unawaited(sendDraft(est));
+            }
+          });
+          _showSnack('Đã bật đo 1 lô 10 mẫu (~45s) và lọc cụm GPS song song!');
+        } else {
+          setState(() {
+            _isSamplingGps = false;
+            _gpsStatusText =
+                _gpsCollector.snapshot.warning ?? 'Không thể kích hoạt GPS chính xác.';
+          });
+          _showSnack(_gpsStatusText, isError: true);
+        }
+      } else {
+        _showSnack(
+          cap.warning ?? 'Chưa có GPS chính xác — vẫn bật đo 1 lô, sẽ nằm ở Chờ gắn vị trí.',
+        );
+      }
+
       _batchPollTimer?.cancel();
       _isBatchPolling = false;
       int ticks = 0;
@@ -303,10 +418,8 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         ticks++;
         if (ticks >= maxTicks) {
           timer.cancel();
-          _showSnack(
-            'Quá thời gian chờ lô 10 mẫu — kiểm tra kết nối ESP32',
-            isError: true,
-          );
+          await _stopGpsCollector();
+          _showSnack('Quá thời gian chờ lô 10 mẫu — kiểm tra kết nối ESP32', isError: true);
           return;
         }
         _isBatchPolling = true;
@@ -314,19 +427,58 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           final ctrl = await ApiService.fetchDeviceControl(deviceId: widget.deviceId);
           if (!mounted) return;
           setState(() => _esp32Control = ctrl);
+          activeBatchId ??= ctrl.activeBatchId;
+
+          // Cập nhật draft 1 lần khi tiến độ chạm 9/10 nếu sai số GPS cải thiện hơn
+          if (ctrl.isMeasuring &&
+              ctrl.controlEpoch == activeEpoch &&
+              ctrl.collectedInBatch >= 9 &&
+              !updatedDraftAtNine) {
+            final est = _gpsCollector.latestEstimate;
+            final prevAcc = _lastSavedDraft?.accuracyM;
+            if (est != null &&
+                est.accuracyM <= 25.0 &&
+                (prevAcc == null || est.accuracyM < prevAcc)) {
+              updatedDraftAtNine = true;
+              unawaited(sendDraft(est));
+            }
+          }
+
           if (!ctrl.isMeasuring) {
             timer.cancel();
-            await _refreshZoneSummary();
-            if (mounted) {
-              if (_selectedMedianId != null) {
-                _showSnack('Đã đo xong lô 10 mẫu (TV #$_selectedMedianId) — sẵn sàng chốt điểm!');
-              } else {
-                _showSnack('Đã đo xong lô 10 mẫu và tự cập nhật bản đồ!');
+            final est = _gpsCollector.latestEstimate;
+            await _stopGpsCollector();
+            final double? prevAcc = _lastSavedDraft?.accuracyM;
+            if (est != null &&
+                est.accuracyM <= 25.0 &&
+                (!draftSent || (prevAcc != null && est.accuracyM < prevAcc))) {
+              await sendDraft(est);
+            }
+            final FilteredGpsEstimate? validDraft =
+                (_lastSavedDraft != null && _lastSavedDraft!.accuracyM <= 25.0)
+                    ? _lastSavedDraft
+                    : null;
+            await _refreshSurveyAndBatches();
+            if (mounted && activeBatchId != null && validDraft != null) {
+              final confirmed = await showPinConfirmationSheet(
+                context,
+                batchId: activeBatchId!,
+                title: 'Xác nhận vị trí lô đo #$activeBatchId',
+                initialLat: validDraft.lat,
+                initialLon: validDraft.lon,
+                initialAccuracyM: validDraft.accuracyM,
+                initialCoordSource: 'gps_filtered',
+                zoneId: _selectedZoneId,
+                enableTileLayer: widget.enableTileLayer,
+              );
+              if (confirmed != null) {
+                await _refreshSurveyAndBatches();
+                _showSnack('Đã xác nhận vị trí cho lô #$activeBatchId!');
               }
             }
           }
         } catch (_) {
-          // Bỏ qua lỗi mạng tạm thời, tiếp tục thử đến hết maxTicks
+          // Tiếp tục poll tới hết maxTicks
         } finally {
           _isBatchPolling = false;
         }
@@ -338,125 +490,59 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     }
   }
 
-  Future<void> _refreshZoneSummary() async {
-    if (!mounted) return;
-    setState(() => _isLoadingMap = true);
-    try {
-      ZoneMapSummary? summary;
-      if (_selectedZoneId != null) {
-        summary = await ApiService.fetchZoneMapSummary(_selectedZoneId!);
-      }
-      await _loadUnpinnedAndControl();
-      if (mounted) {
-        setState(() {
-          _mapSummary = _selectedZoneId == null ? null : (summary ?? _mapSummary);
-          _isLoadingMap = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isLoadingMap = false);
-        _showSnack('Lỗi tải dữ liệu vùng: ${e.toString().replaceAll('Exception: ', '')}', isError: true);
-      }
-    }
-  }
-
   Future<void> _startHighAccuracyGps() async {
     if (_isSamplingGps) {
-      _stopGpsStream();
-      return;
-    }
-
-    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-    if (!serviceEnabled) {
-      _showSnack('Vui lòng bật GPS (Location) trên điện thoại.', isError: true);
-      return;
-    }
-
-    LocationPermission permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
-    if (!mounted) return;
-    if (permission == LocationPermission.denied ||
-        permission == LocationPermission.deniedForever) {
-      _showSnack('Ứng dụng chưa được cấp quyền truy cập vị trí GPS chính xác.', isError: true);
+      await _stopGpsCollector();
       return;
     }
 
     setState(() {
       _isSamplingGps = true;
-      _gpsSamples.clear();
-      _latestAccuracyM = null;
-      _lockedAccuracyM = null;
+      _gpsEstimate = null;
       _isPinManuallyRefined = false;
-      _gpsStatusText = 'Đang thu tín hiệu GPS (yêu cầu <= 10.0 m)...';
+      _gpsStatusText = 'Đang thu cụm GNSS (bestForNavigation)...';
     });
 
-    const settings = LocationSettings(
-      accuracy: LocationAccuracy.bestForNavigation,
-      distanceFilter: 0,
-    );
-
-    _gpsSub = Geolocator.getPositionStream(locationSettings: settings).listen(
-      (Position pos) {
+    final ok = await _gpsCollector.start(
+      requestPermission: true,
+      onUpdate: (snap) {
         if (!mounted) return;
-        _gpsSamples.add(
-          GpsSample(latitude: pos.latitude, longitude: pos.longitude, accuracyM: pos.accuracy),
-        );
-
-        final median = computeMedianGps(
-          _gpsSamples,
-          maxAccuracyM: _maxAllowedAccuracyM,
-          maxSamples: _targetGpsSamples,
-        );
-
         setState(() {
-          _latestAccuracyM = pos.accuracy;
-          if (median != null) {
-            _pinCenter = LatLng(median.latitude, median.longitude);
-            _lockedAccuracyM = median.medianAccuracyM;
-            _gpsStatusText =
-                'GPS ±${median.medianAccuracyM.toStringAsFixed(1)} m (${median.usedSamples}/$_targetGpsSamples mẫu)';
-            _mapController.move(_pinCenter, 19.0);
-          } else {
-            _pinCenter = LatLng(pos.latitude, pos.longitude);
-            _gpsStatusText =
-                'Sai số ±${pos.accuracy.toStringAsFixed(1)} m (> 10m), đang chờ ổn định...';
-            _mapController.move(_pinCenter, 18.0);
+          _gpsEstimate = snap.estimate;
+          _gpsStatusText = snap.warning ?? snap.formattedStatus;
+          if (snap.estimate != null) {
+            _pinCenter = LatLng(snap.estimate!.lat, snap.estimate!.lon);
+            try {
+              _mapController.move(_pinCenter, 19.5);
+            } catch (_) {}
           }
         });
-
-        if (median != null && median.usedSamples >= _targetGpsSamples) {
-          _stopGpsStream();
-          setState(() {
-            _gpsStatusText =
-                'Đã khóa GPS ±${median.medianAccuracyM.toStringAsFixed(1)} m (10 mẫu).';
-          });
+        if (snap.highPrecisionCount >= 25) {
+          unawaited(_stopGpsCollector());
+          if (mounted) {
+            setState(() {
+              _gpsStatusText = 'Đã khóa cụm GPS (${snap.formattedStatus})';
+            });
+          }
         }
       },
-      onError: (Object err) {
-        _stopGpsStream();
-        _showSnack('Lỗi đọc GPS: $err', isError: true);
-      },
     );
 
-    _gpsTimeoutTimer = Timer(const Duration(seconds: 15), () {
-      if (!_isSamplingGps) return;
-      _stopGpsStream();
-      final median = computeMedianGps(_gpsSamples, maxAccuracyM: _maxAllowedAccuracyM);
-      if (mounted) {
-        setState(() {
-          if (median != null) {
-            _pinCenter = LatLng(median.latitude, median.longitude);
-            _lockedAccuracyM = median.medianAccuracyM;
-            _gpsStatusText =
-                'Đã khóa trung vị ${median.usedSamples} mẫu (±${median.medianAccuracyM.toStringAsFixed(1)} m).';
-          } else {
-            _gpsStatusText =
-                'GPS chưa đạt <= 10m (±${_latestAccuracyM?.toStringAsFixed(1) ?? "?"} m). Hãy kéo bản đồ để đặt ghim thủ công.';
-          }
-        });
+    if (!mounted) return;
+    if (!ok) {
+      setState(() {
+        _isSamplingGps = false;
+        _gpsStatusText =
+            _gpsCollector.snapshot.warning ?? 'Không thể kích hoạt GPS chính xác.';
+      });
+      _showSnack(_gpsStatusText, isError: true);
+      return;
+    }
+
+    _gpsDraftTimer?.cancel();
+    _gpsDraftTimer = Timer(const Duration(seconds: 38), () {
+      if (_isSamplingGps && mounted) {
+        unawaited(_stopGpsCollector());
       }
     });
   }
@@ -464,17 +550,17 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   Future<void> _confirmPinLocation() async {
     if (_isSubmitting) return;
     if (!_isPinManuallyRefined &&
-        (_lockedAccuracyM == null || _lockedAccuracyM! > _maxAllowedAccuracyM)) {
+        (_gpsEstimate == null || _gpsEstimate!.accuracyM > 25.0)) {
       _showSnack(
-        'Sai số GPS đang > 10m hoặc chưa khóa GPS. Bấm Định vị GPS hoặc kéo bản đồ đặt ghim thủ công.',
+        'Chưa khóa cụm GPS (<= 25 m). Bấm Định vị GPS hoặc kéo bản đồ đặt ghim thủ công.',
         isError: true,
       );
       return;
     }
 
-    if (_deployMode == 'PORTABLE' && _selectedMedianId == null) {
+    if (_deployMode == 'PORTABLE' && _selectedBatchId == null) {
       _showSnack(
-        'Chưa có bản ghi Trung vị mới chưa chốt — hãy bấm "Đo 1 lô" để đo 10 mẫu trước khi chốt điểm.',
+        'Chưa có lô chờ gắn vị trí — bấm "Đo 1 lô" để đo 10 mẫu trước khi chốt điểm.',
         isError: true,
       );
       return;
@@ -493,22 +579,21 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         _showSnack('Đã lưu vị trí cố định cho ${widget.deviceId}');
       } else {
         final label = _labelController.text.trim();
-        final envLabel = _envLabelController.text.trim();
-        final res = await ApiService.pinMeasurementPoint(
-          deviceId: widget.deviceId,
-          telemetryRecordId: _selectedMedianId,
+        final bool isManual = _isPinManuallyRefined || _gpsEstimate == null;
+        await ApiService.patchBatchLocation(
+          batchId: _selectedBatchId!,
+          locationStatus: 'CONFIRMED',
+          lat: _pinCenter.latitude,
+          lon: _pinCenter.longitude,
+          accuracyM: isManual ? null : _gpsEstimate!.accuracyM,
+          coordSource: isManual ? 'manual_pin' : 'gps_filtered',
           zoneId: _selectedZoneId,
-          latitude: _pinCenter.latitude,
-          longitude: _pinCenter.longitude,
-          gpsAccuracyM: _lockedAccuracyM ?? _latestAccuracyM,
           pointLabel: label.isEmpty ? null : label,
-          environmentLabel: envLabel.isEmpty ? null : envLabel,
         );
         _labelController.clear();
-        _envLabelController.clear();
-        _showSnack('Đã chốt 1-1 cho TV #${res['id']} (${res['sample_count']} mẫu)');
+        _showSnack('Đã xác nhận vị trí cho lô #$_selectedBatchId');
       }
-      await _refreshZoneSummary();
+      await _refreshSurveyAndBatches();
     } catch (e) {
       _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
     } finally {
@@ -522,9 +607,9 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       _showSnack('Hãy chọn hoặc tạo một lô trồng trước khi dựng diện tích.', isError: true);
       return;
     }
-    if (_mapSummary?.boundaryLocked == true) {
+    if (_zoneSummary?.boundaryLocked == true) {
       _showSnack(
-        'Ranh giới đang bị khóa. Hãy tắt "Khóa ranh giới" trong Tùy chọn trước khi dựng lại.',
+        'Ranh giới đang bị khóa. Hãy tắt "Khóa ranh giới" trước khi dựng lại.',
         isError: true,
       );
       return;
@@ -536,9 +621,8 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         mode: _boundaryMode,
       );
       final areaM2 = (res['area_m2'] as num?)?.toDouble() ?? 0.0;
-      final areaHa = (areaM2 / 10000).toStringAsFixed(4);
-      _showSnack('Đã dựng ranh giới: ${areaM2.toStringAsFixed(1)} m² ($areaHa ha)');
-      await _refreshZoneSummary();
+      _showSnack('Đã dựng ranh giới vùng: ${areaM2.toStringAsFixed(1)} m²');
+      await _refreshSurveyAndBatches();
     } catch (e) {
       _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
     } finally {
@@ -550,30 +634,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     if (_selectedZoneId == null || _isSubmitting) return false;
     setState(() => _isSubmitting = true);
     try {
-      final res = await ApiService.setZoneBoundaryLock(
-        zoneId: _selectedZoneId!,
-        locked: locked,
-      );
-      final current = _mapSummary;
-      if (mounted && current != null) {
-        setState(() {
-          _mapSummary = ZoneMapSummary(
-            zoneId: current.zoneId,
-            zoneName: current.zoneName,
-            areaM2: current.areaM2,
-            pointCount: current.pointCount,
-            boundarySource: (res['boundary_source'] ?? current.boundarySource).toString(),
-            boundaryLocked: res['boundary_locked'] == true,
-            boundaryPoints: current.boundaryPoints,
-            points: current.points,
-          );
-        });
-      }
-      await _refreshZoneSummary();
+      await ApiService.setZoneBoundaryLock(zoneId: _selectedZoneId!, locked: locked);
+      await _refreshSurveyAndBatches();
       _showSnack(
-        locked
-            ? 'Đã khóa ranh giới vùng (chống ghi đè khi dựng tự động).'
-            : 'Đã mở khóa ranh giới vùng.',
+        locked ? 'Đã khóa ranh giới vùng.' : 'Đã mở khóa ranh giới vùng.',
       );
       return true;
     } catch (e) {
@@ -624,6 +688,263 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     }
   }
 
+  Color _colorForMetricValue(String metric, double? val) {
+    if (val == null || !val.isFinite) return AppColors.inkMuted;
+    switch (metric) {
+      case 'moisture':
+        if (val >= 40 && val <= 75) return AppColors.optimalDot;
+        if ((val >= 25 && val < 40) || (val > 75 && val <= 85)) return AppColors.warningDot;
+        return AppColors.dangerDot;
+      case 'ph':
+        if (val >= 5.5 && val <= 7.2) return AppColors.optimalDot;
+        if ((val >= 5.0 && val < 5.5) || (val > 7.2 && val <= 7.8)) return AppColors.warningDot;
+        return AppColors.dangerDot;
+      case 'ec':
+        if (val >= 400 && val <= 1500) return AppColors.optimalDot;
+        if ((val >= 200 && val < 400) || (val > 1500 && val <= 2200)) return AppColors.warningDot;
+        return AppColors.dangerDot;
+      case 'nitrogen':
+        if (val >= 40 && val <= 120) return AppColors.optimalDot;
+        if ((val >= 20 && val < 40) || (val > 120 && val <= 180)) return AppColors.warningDot;
+        return AppColors.dangerDot;
+      case 'phosphorus':
+        if (val >= 20 && val <= 80) return AppColors.optimalDot;
+        if ((val >= 10 && val < 20) || (val > 80 && val <= 120)) return AppColors.warningDot;
+        return AppColors.dangerDot;
+      case 'potassium':
+        if (val >= 60 && val <= 180) return AppColors.optimalDot;
+        if ((val >= 30 && val < 60) || (val > 180 && val <= 260)) return AppColors.warningDot;
+        return AppColors.dangerDot;
+      case 'temperature':
+        if (val >= 20 && val <= 32) return AppColors.optimalDot;
+        if ((val >= 15 && val < 20) || (val > 32 && val <= 36)) return AppColors.warningDot;
+        return AppColors.dangerDot;
+      default:
+        return AppColors.optimalDot;
+    }
+  }
+
+  /// Vẽ đường nét đứt màu trắng cho biên `raw_hull` bằng `StrokePattern.dashed`.
+  List<Polyline> _buildDashedRawHullLines(List<List<LatLng>> rings) {
+    final lines = <Polyline>[];
+    for (final ring in rings) {
+      if (ring.length < 2) continue;
+      final closedPoints = List<LatLng>.from(ring);
+      if (closedPoints.first != closedPoints.last) {
+        closedPoints.add(closedPoints.first);
+      }
+      lines.add(
+        Polyline(
+          points: closedPoints,
+          color: Colors.white.withValues(alpha: 0.92),
+          strokeWidth: 1.8,
+          pattern: StrokePattern.dashed(segments: const [8, 6]),
+        ),
+      );
+    }
+    return lines;
+  }
+
+  void _handleMapTap(LatLng tapPoint) {
+    final area = _surveyArea;
+    if (area == null) return;
+    for (final cell in area.voronoiCells) {
+      if (cell.containsPoint(tapPoint)) {
+        final pt = area.findPointByBatchId(cell.batchId);
+        if (pt != null) {
+          _showSurveyPointDetailSheet(pt);
+          return;
+        }
+      }
+    }
+  }
+
+  void _showSurveyPointDetailSheet(SurveyPointData pt) {
+    final df = DateFormat('HH:mm:ss dd/MM/yyyy');
+    final m = pt.metrics;
+    final ai = pt.aiSummary;
+    final double? healthScore = (ai?['health_score'] as num?)?.toDouble();
+    final String? profileCode = ai?['soil_profile_code']?.toString();
+    final String? riskLevel = ai?['risk_level']?.toString();
+    final Color metricColor = pt.excludedLowAccuracy
+        ? AppColors.warningDot
+        : _colorForMetricValue(_selectedMetric, pt.metricValue(_selectedMetric));
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.location_on_rounded, color: metricColor),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      pt.pointLabel ?? 'Lô #${pt.batchId}',
+                      style: const TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.inkPrimary,
+                      ),
+                    ),
+                  ),
+                  StatusPill(
+                    label: pt.coordSource == 'manual_pin' ? 'Ghim tay' : 'GPS',
+                    tone: pt.excludedLowAccuracy ? StatusTone.warning : StatusTone.info,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Tọa độ: ${pt.lat.toStringAsFixed(6)}, ${pt.lon.toStringAsFixed(6)}'
+                '${pt.accuracyM != null ? " (±${pt.accuracyM!.toStringAsFixed(1)} m)" : ""}',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  color: AppColors.inkSecondary,
+                  fontFeatures: AppTheme.tabularFigures,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Nguồn: ${pt.coordSourceLabelVi}'
+                '${pt.measuredAt != null ? " · ${df.format(pt.measuredAt!)}" : ""}',
+                style: const TextStyle(fontSize: 12, color: AppColors.inkSecondary),
+              ),
+              if (pt.environmentLabel != null && pt.environmentLabel!.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  'Môi trường: ${pt.environmentLabel}',
+                  style: const TextStyle(fontSize: 12, color: AppColors.inkSecondary),
+                ),
+              ],
+              if (pt.excludedLowAccuracy) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.warningBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppColors.warningBorder),
+                  ),
+                  child: const Text(
+                    'Sai số GPS 15–25 m: điểm đang hiển thị mờ và chưa tính vào diện tích vùng khảo sát. Bấm "Chỉnh vị trí" để kéo ghim thủ công (manual_pin).',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.warningInk,
+                    ),
+                  ),
+                ),
+              ],
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Divider(),
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _metricChip('Độ ẩm', '${(m['moisture'] ?? 0).toStringAsFixed(1)}%'),
+                  _metricChip('Nhiệt độ', '${(m['temperature'] ?? 0).toStringAsFixed(1)}°C'),
+                  _metricChip('pH', (m['ph'] ?? 0).toStringAsFixed(1)),
+                  _metricChip('EC', '${(m['ec'] ?? 0).round()} µS/cm'),
+                  _metricChip('N', '${(m['nitrogen'] ?? 0).round()} mg/kg'),
+                  _metricChip('P', '${(m['phosphorus'] ?? 0).round()} mg/kg'),
+                  _metricChip('K', '${(m['potassium'] ?? 0).round()} mg/kg'),
+                ],
+              ),
+              if (healthScore != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.optimalBg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.optimalBorder),
+                  ),
+                  child: Text(
+                    'Chẩn đoán AI: ${healthScore.round()}/100'
+                    '${profileCode != null ? " — $profileCode" : ""}'
+                    '${riskLevel != null ? " ($riskLevel)" : ""}',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.optimalInk,
+                      fontFeatures: AppTheme.tabularFigures,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      icon: const Icon(Icons.edit_location_alt_rounded, size: 18),
+                      label: const Text('Chỉnh vị trí'),
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
+                        final updated = await showPinConfirmationSheet(
+                          context,
+                          batchId: pt.batchId,
+                          title: 'Chỉnh vị trí ${pt.pointLabel ?? "Lô #${pt.batchId}"}',
+                          initialLat: pt.lat,
+                          initialLon: pt.lon,
+                          initialAccuracyM: pt.accuracyM,
+                          initialCoordSource: 'manual_pin',
+                          initialPointLabel: pt.pointLabel,
+                          zoneId: _selectedZoneId,
+                          enableTileLayer: widget.enableTileLayer,
+                        );
+                        if (updated != null) {
+                          _showSnack('Đã cập nhật vị trí cho lô #${pt.batchId}');
+                          await _refreshSurveyAndBatches();
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.dangerInk,
+                      side: const BorderSide(color: AppColors.dangerBorder),
+                    ),
+                    icon: const Icon(Icons.location_off_outlined, size: 18),
+                    label: const Text('Gỡ vị trí'),
+                    onPressed: () async {
+                      Navigator.of(ctx).pop();
+                      try {
+                        await ApiService.patchBatchLocation(
+                          batchId: pt.batchId,
+                          locationStatus: 'UNLOCATED',
+                        );
+                        _showSnack('Đã đưa lô #${pt.batchId} về mục Chờ gắn vị trí.');
+                        await _refreshSurveyAndBatches();
+                      } catch (e) {
+                        _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _showMapOptionsSheet() {
     showModalBottomSheet<void>(
       context: context,
@@ -635,6 +956,8 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (sheetCtx, setSheetState) {
+            final int sampleCount = _surveyArea?.sampleCount ?? 0;
+            final bool canUseConcave = sampleCount >= 8;
             return Padding(
               padding: EdgeInsets.fromLTRB(
                 20,
@@ -659,7 +982,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                     ),
                     const SizedBox(height: 14),
                     const Text(
-                      'Tùy chọn chốt điểm và ranh giới',
+                      'Tùy chọn vùng khảo sát & ghim điểm',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w700,
@@ -667,6 +990,73 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                       ),
                     ),
                     const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Bán kính đệm vùng khảo sát',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.inkPrimary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${_bufferM.toStringAsFixed(1)} m',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.botanical,
+                            fontFeatures: AppTheme.tabularFigures,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: _bufferM.clamp(1.5, 3.0),
+                      min: 1.5,
+                      max: 3.0,
+                      divisions: 15,
+                      activeColor: AppColors.botanical,
+                      label: '${_bufferM.toStringAsFixed(1)} m',
+                      onChanged: (val) {
+                        setState(() => _bufferM = double.parse(val.toStringAsFixed(1)));
+                        setSheetState(() {});
+                      },
+                      onChangeEnd: (_) => _refreshSurveyAndBatches(),
+                    ),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      activeTrackColor: AppColors.botanical,
+                      title: const Text(
+                        'Bao lõm (Concave Hull)',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.inkPrimary,
+                        ),
+                      ),
+                      subtitle: Text(
+                        canUseConcave
+                            ? 'Bám sát hình chữ L / vùng uốn lượn'
+                            : 'Cần tối thiểu 8 mẫu đạt chuẩn (hiện có $sampleCount)',
+                        style: const TextStyle(fontSize: 11.5, color: AppColors.inkSecondary),
+                      ),
+                      value: _useConcave && canUseConcave,
+                      onChanged: canUseConcave
+                          ? (val) {
+                              setState(() => _useConcave = val);
+                              setSheetState(() {});
+                              _refreshSurveyAndBatches();
+                            }
+                          : null,
+                    ),
+                    const Divider(),
+                    const SizedBox(height: 10),
                     const Text(
                       'Chế độ thiết bị',
                       style: TextStyle(
@@ -690,33 +1080,16 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                     const SizedBox(height: 12),
                     TextField(
                       controller: _labelController,
+                      maxLength: 60,
                       decoration: const InputDecoration(
                         labelText: 'Nhãn điểm đo',
                         hintText: 'Ví dụ: Góc Tây Bắc',
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: _envLabelController,
-                      maxLength: 120,
-                      decoration: const InputDecoration(
-                        labelText: 'Nhãn môi trường đo (tùy chọn)',
-                        hintText: 'Để trống giữ nguyên nhãn của lô',
                         counterText: '',
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
                     const Divider(),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Dựng đa giác diện tích vùng',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.inkSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 10),
                     SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
                       title: const Text(
@@ -728,7 +1101,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                         ),
                       ),
                       subtitle: Text(
-                        (_mapSummary?.boundarySource == 'manual')
+                        (_zoneSummary?.boundarySource == 'manual')
                             ? 'Nguồn: Vẽ thủ công'
                             : 'Nguồn: Dựng tự động',
                         style: const TextStyle(
@@ -736,7 +1109,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                           color: AppColors.inkSecondary,
                         ),
                       ),
-                      value: _mapSummary?.boundaryLocked == true,
+                      value: _zoneSummary?.boundaryLocked == true,
                       onChanged: (_selectedZoneId == null || _isSubmitting)
                           ? null
                           : (val) async {
@@ -765,20 +1138,9 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                         }
                       },
                     ),
-                    if (_mapSummary?.boundaryLocked == true) ...[
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Ranh giới đang bị khóa — mở khóa trước khi dựng lại tự động.',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: AppColors.warningInk,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
                     const SizedBox(height: 10),
                     OutlinedButton.icon(
-                      onPressed: (_isSubmitting || _mapSummary?.boundaryLocked == true)
+                      onPressed: (_isSubmitting || _zoneSummary?.boundaryLocked == true)
                           ? null
                           : () {
                               Navigator.pop(sheetCtx);
@@ -794,150 +1156,6 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           },
         );
       },
-    );
-  }
-
-  Color _markerColor(ZoneMapPoint p) {
-    if (_colorMetric == 'health_score') {
-      final s = p.healthScore;
-      if (s == null) return AppColors.inkMuted;
-      if (s >= 75) return AppColors.optimalDot;
-      if (s >= 45) return AppColors.warningDot;
-      return AppColors.dangerDot;
-    }
-    if (_colorMetric == 'ph') {
-      if (p.ph < 5.5) return AppColors.dangerDot;
-      if (p.ph <= 7.2) return AppColors.optimalDot;
-      return AppColors.ecAccent;
-    }
-    if (_colorMetric == 'ec') {
-      if (p.ec < 400) return AppColors.warningDot;
-      if (p.ec <= 1500) return AppColors.optimalDot;
-      return AppColors.dangerDot;
-    }
-    if (p.moisture < 35) return AppColors.dangerDot;
-    if (p.moisture <= 75) return AppColors.optimalDot;
-    return AppColors.water;
-  }
-
-  void _showPointDetailSheet(ZoneMapPoint p) {
-    final df = DateFormat('HH:mm:ss dd/MM/yyyy');
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: AppColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.location_on_rounded, color: _markerColor(p)),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '${p.pointLabel ?? "Điểm đo"} (#${p.recordId})',
-                      style: const TextStyle(
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.inkPrimary,
-                      ),
-                    ),
-                  ),
-                  StatusPill(label: p.mode, tone: StatusTone.info),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Tọa độ: ${p.latitude.toStringAsFixed(6)}, ${p.longitude.toStringAsFixed(6)}'
-                '${p.gpsAccuracyM != null ? " (±${p.gpsAccuracyM!.toStringAsFixed(1)} m)" : ""}',
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  color: AppColors.inkSecondary,
-                  fontFeatures: AppTheme.tabularFigures,
-                ),
-              ),
-              if (p.measuredAt != null) ...[
-                const SizedBox(height: 2),
-                Text(
-                  'Thời gian: ${df.format(p.measuredAt!)} (Trung vị ${p.sampleCount} mẫu)',
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    color: AppColors.inkSecondary,
-                    fontFeatures: AppTheme.tabularFigures,
-                  ),
-                ),
-              ],
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
-                child: Divider(),
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  _metricChip('Độ ẩm', '${p.moisture.toStringAsFixed(1)}%'),
-                  _metricChip('Nhiệt độ', '${p.temperature.toStringAsFixed(1)}°C'),
-                  _metricChip('pH', p.ph.toStringAsFixed(1)),
-                  _metricChip('EC', '${p.ec.round()} µS/cm'),
-                  _metricChip('N', '${p.nitrogen.round()} mg/kg'),
-                  _metricChip('P', '${p.phosphorus.round()} mg/kg'),
-                  _metricChip('K', '${p.potassium.round()} mg/kg'),
-                ],
-              ),
-              if (p.healthScore != null) ...[
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.optimalBg,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.optimalBorder),
-                  ),
-                  child: Text(
-                    'Chẩn đoán AI: ${p.healthScore!.round()}/100'
-                    '${p.soilProfile != null ? " — ${p.soilProfile}" : ""}'
-                    '${p.riskLevel != null ? " (${p.riskLevel})" : ""}',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.optimalInk,
-                      fontFeatures: AppTheme.tabularFigures,
-                    ),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 14),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.dangerInk,
-                    side: const BorderSide(color: AppColors.dangerBorder),
-                  ),
-                  icon: const Icon(Icons.location_off_outlined, size: 18),
-                  label: const Text('Gỡ điểm này khỏi bản đồ (trả về chưa chốt)'),
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    try {
-                      await ApiService.removeSingleMapPoint(p.recordId);
-                      _showSnack('Đã gỡ điểm #${p.recordId} — bạn có thể chốt lại vị trí mới.');
-                      await _refreshZoneSummary();
-                    } catch (e) {
-                      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
-                    }
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
@@ -971,87 +1189,705 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     );
   }
 
-  String _formatArea(double? areaM2) {
-    if (areaM2 == null || areaM2 <= 0) return 'Chưa dựng đa giác';
-    final ha = (areaM2 / 10000).toStringAsFixed(4);
-    return '${areaM2.toStringAsFixed(1)} m² ($ha ha)';
+  String _formatAgeShort(DateTime? dt) {
+    if (dt == null) return 'vừa đo';
+    final diff = DateTime.now().difference(dt);
+    if (diff.inSeconds < 60) return 'vừa đo';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}p trước';
+    if (diff.inHours < 24) return '${diff.inHours}g trước';
+    return '${diff.inDays}ng trước';
+  }
+
+  StatusTone _batchStatusTone(String locationStatus) {
+    switch (locationStatus) {
+      case 'DRAFT':
+        return StatusTone.warning;
+      case 'PENDING_GPS':
+        return StatusTone.info;
+      case 'CONFIRMED':
+        return StatusTone.optimal;
+      case 'UNLOCATED':
+      default:
+        return StatusTone.neutral;
+    }
+  }
+
+  Widget _buildUnlocatedTabList() {
+    if (_unlocatedBatches.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.check_circle_outline_rounded, size: 44, color: AppColors.botanical),
+              const SizedBox(height: 10),
+              const Text(
+                'Không còn lô đo nào chờ gắn vị trí',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.inkPrimary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Tất cả lô đo hoàn tất đã được xác nhận trên bản đồ Vùng đã khảo sát.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12.5, color: AppColors.inkSecondary),
+              ),
+              const SizedBox(height: 14),
+              OutlinedButton.icon(
+                onPressed: _refreshSurveyAndBatches,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Tải lại danh sách'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: _refreshSurveyAndBatches,
+      color: AppColors.botanical,
+      child: ListView.separated(
+        padding: const EdgeInsets.all(12),
+        itemCount: _unlocatedBatches.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, index) {
+          final b = _unlocatedBatches[index];
+          final double? moisture = b.metricValue('moisture');
+          final double? ph = b.metricValue('ph');
+          final double? ec = b.metricValue('ec');
+          return SurfaceCard(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Lô #${b.id} · Lượt #${b.controlEpoch}'
+                        '${b.environmentLabel != null ? " (${b.environmentLabel})" : ""}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.inkPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    StatusPill(
+                      label: b.locationStatusLabelVi,
+                      tone: _batchStatusTone(b.locationStatus),
+                      showDot: true,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${_formatAgeShort(b.completedAt ?? b.startedAt)}'
+                  '${moisture != null ? " · Ẩm ${moisture.toStringAsFixed(1)}%" : ""}'
+                  '${ph != null ? " · pH ${ph.toStringAsFixed(1)}" : ""}'
+                  '${ec != null ? " · EC ${ec.round()}" : ""}'
+                  '${b.accuracyM != null ? " · GPS ±${b.accuracyM!.toStringAsFixed(1)} m" : ""}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.inkSecondary,
+                    fontFeatures: AppTheme.tabularFigures,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                        ),
+                        onPressed: () async {
+                          final updated = await showPinConfirmationSheet(
+                            context,
+                            batchId: b.id,
+                            title: 'Đặt ghim cho Lô #${b.id}',
+                            initialLat: b.lat ?? _pinCenter.latitude,
+                            initialLon: b.lon ?? _pinCenter.longitude,
+                            initialAccuracyM: b.accuracyM,
+                            initialCoordSource: b.locationStatus == 'DRAFT' ? b.coordSource : 'manual_pin',
+                            initialPointLabel: b.pointLabel,
+                            zoneId: b.zoneId ?? _selectedZoneId,
+                            startLiveGps: false,
+                            enableTileLayer: widget.enableTileLayer,
+                          );
+                          if (updated != null) {
+                            _showSnack('Đã gắn vị trí cho Lô #${b.id}');
+                            await _refreshSurveyAndBatches();
+                          }
+                        },
+                        icon: const Icon(Icons.push_pin_outlined, size: 16),
+                        label: Text(
+                          b.locationStatus == 'DRAFT' ? 'Xác nhận / Chỉnh' : 'Đặt ghim tay',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                        ),
+                        onPressed: () async {
+                          final updated = await showPinConfirmationSheet(
+                            context,
+                            batchId: b.id,
+                            title: 'Gắn GPS cho Lô #${b.id}',
+                            initialLat: b.lat ?? _pinCenter.latitude,
+                            initialLon: b.lon ?? _pinCenter.longitude,
+                            initialAccuracyM: b.accuracyM,
+                            initialCoordSource: b.coordSource,
+                            initialPointLabel: b.pointLabel,
+                            zoneId: b.zoneId ?? _selectedZoneId,
+                            startLiveGps: true,
+                            enableTileLayer: widget.enableTileLayer,
+                          );
+                          if (updated != null) {
+                            _showSnack('Đã gắn GPS cho Lô #${b.id}');
+                            await _refreshSurveyAndBatches();
+                          }
+                        },
+                        icon: const Icon(Icons.my_location_rounded, size: 16),
+                        label: const Text(
+                          'Gắn GPS cho mẫu này',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildMapCanvas() {
+    final area = _surveyArea;
+    final voronoiCells = area?.voronoiCells ?? const <VoronoiCellData>[];
+    final boundaryPolys = area?.boundaryPolygons ?? const <List<LatLng>>[];
+    final rawHullPolys = area?.rawHullPolygons ?? const <List<LatLng>>[];
+    final points = area?.points ?? const <SurveyPointData>[];
+    final outlierIds = area?.outlierBatchIds ?? const <int>[];
+    final int sampleCount = area?.sampleCount ?? 0;
+
+    final voronoiPolygons = <Polygon>[];
+    for (final cell in voronoiCells) {
+      final cellColor = _colorForMetricValue(_selectedMetric, cell.value);
+      for (final ring in cell.polygons) {
+        if (ring.length >= 3) {
+          voronoiPolygons.add(
+            Polygon(
+              points: ring,
+              color: cellColor.withValues(alpha: 0.48),
+              borderColor: Colors.white.withValues(alpha: 0.45),
+              borderStrokeWidth: 1.0,
+            ),
+          );
+        }
+      }
+    }
+
+    final boundaryOverlayPolygons = <Polygon>[
+      for (final ring in boundaryPolys)
+        if (ring.length >= 3)
+          Polygon(
+            points: ring,
+            color: voronoiPolygons.isEmpty
+                ? AppColors.botanical.withValues(alpha: 0.16)
+                : Colors.transparent,
+            borderColor: const Color(0xFF10B981),
+            borderStrokeWidth: 2.5,
+          ),
+    ];
+
+    final rawHullDashes = _buildDashedRawHullLines(rawHullPolys);
+
+    return Stack(
+      children: [
+        FlutterMap(
+          mapController: _mapController,
+          options: MapOptions(
+            initialCenter: _pinCenter,
+            initialZoom: 18.0,
+            minZoom: 4.0,
+            maxZoom: 22.0,
+            onTap: (_, point) => _handleMapTap(point),
+            onPositionChanged: (camera, hasGesture) {
+              if (hasGesture) {
+                setState(() {
+                  _pinCenter = camera.center;
+                  _isPinManuallyRefined = true;
+                });
+              }
+            },
+          ),
+          children: [
+            if (widget.enableTileLayer)
+              TileLayer(
+                urlTemplate: _isSatellite ? _esriSatelliteUrl : _osmStreetUrl,
+                userAgentPackageName: _userAgent,
+                maxNativeZoom: _isSatellite ? 17 : 19,
+                maxZoom: 22,
+              ),
+            if (voronoiPolygons.isNotEmpty) PolygonLayer(polygons: voronoiPolygons),
+            if (boundaryOverlayPolygons.isNotEmpty)
+              PolygonLayer(polygons: boundaryOverlayPolygons),
+            if (rawHullDashes.isNotEmpty) PolylineLayer(polylines: rawHullDashes),
+            if (points.isNotEmpty)
+              MarkerLayer(
+                markers: points.map((pt) {
+                  final color = pt.excludedLowAccuracy
+                      ? AppColors.warningDot
+                      : _colorForMetricValue(_selectedMetric, pt.metricValue(_selectedMetric));
+                  return Marker(
+                    point: LatLng(pt.lat, pt.lon),
+                    width: 30,
+                    height: 30,
+                    child: GestureDetector(
+                      onTap: () => _showSurveyPointDetailSheet(pt),
+                      child: Center(
+                        child: Opacity(
+                          opacity: pt.excludedLowAccuracy ? 0.45 : 1.0,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Container(
+                                width: 16,
+                                height: 16,
+                                decoration: BoxDecoration(
+                                  color: color,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: Colors.white, width: 2.2),
+                                  boxShadow: const [
+                                    BoxShadow(color: Colors.black38, blurRadius: 3),
+                                  ],
+                                ),
+                              ),
+                              if (pt.excludedLowAccuracy)
+                                Positioned(
+                                  right: -4,
+                                  top: -4,
+                                  child: Container(
+                                    width: 10,
+                                    height: 10,
+                                    decoration: const BoxDecoration(
+                                      color: AppColors.dangerDot,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Center(
+                                      child: Text(
+                                        '!',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 7,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+          ],
+        ),
+
+        // Tâm ghim cố định giữa bản đồ
+        IgnorePointer(
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface.withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: AppColors.borderStrong),
+                  ),
+                  child: Text(
+                    '${_pinCenter.latitude.toStringAsFixed(6)}, ${_pinCenter.longitude.toStringAsFixed(6)}',
+                    style: const TextStyle(
+                      color: AppColors.inkPrimary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: AppTheme.tabularFigures,
+                    ),
+                  ),
+                ),
+                const Icon(
+                  Icons.location_pin,
+                  size: 36,
+                  color: AppColors.warningDot,
+                  shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
+                ),
+                const SizedBox(height: 18),
+              ],
+            ),
+          ),
+        ),
+
+        // Banner cảnh báo điểm ngoại lai (> 25 m)
+        if (outlierIds.isNotEmpty)
+          Positioned(
+            top: 8,
+            left: 8,
+            right: 8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppColors.warningBg.withValues(alpha: 0.96),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.warningBorder),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded, size: 16, color: AppColors.warningDot),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Phát hiện ${outlierIds.length} điểm xa cụm (> 25 m).',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.warningInk,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      setState(() => _excludeOutliers = !_excludeOutliers);
+                      _refreshSurveyAndBatches();
+                    },
+                    child: Text(
+                      _excludeOutliers ? 'Hiện lại' : 'Loại ngoại lai',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.warningInk,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+        // Nút mở nhanh điều khiển Đệm (buffer_m) & Bao lõm (Concave Hull)
+        Positioned(
+          bottom: 8,
+          left: 8,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_showGeometryControls)
+                Container(
+                  width: 240,
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface.withValues(alpha: 0.96),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.borderStrong),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Đệm biên',
+                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            '${_bufferM.toStringAsFixed(1)} m',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.botanical,
+                              fontFeatures: AppTheme.tabularFigures,
+                            ),
+                          ),
+                        ],
+                      ),
+                      SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: 3,
+                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                          overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                        ),
+                        child: Slider(
+                          value: _bufferM.clamp(1.5, 3.0),
+                          min: 1.5,
+                          max: 3.0,
+                          divisions: 15,
+                          activeColor: AppColors.botanical,
+                          onChanged: (v) =>
+                              setState(() => _bufferM = double.parse(v.toStringAsFixed(1))),
+                          onChangeEnd: (_) => _refreshSurveyAndBatches(),
+                        ),
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              sampleCount >= 8
+                                  ? 'Bao lõm (Concave)'
+                                  : 'Bao lõm (cần >=8 mẫu)',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: sampleCount >= 8
+                                    ? AppColors.inkPrimary
+                                    : AppColors.inkMuted,
+                              ),
+                            ),
+                          ),
+                          Switch.adaptive(
+                            value: _useConcave && sampleCount >= 8,
+                            activeTrackColor: AppColors.botanical,
+                            onChanged: sampleCount >= 8
+                                ? (v) {
+                                    setState(() => _useConcave = v);
+                                    _refreshSurveyAndBatches();
+                                  }
+                                : null,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () => setState(() => _showGeometryControls = !_showGeometryControls),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface.withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: AppColors.borderStrong),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.tune_rounded, size: 14, color: AppColors.botanical),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Đệm ${_bufferM.toStringAsFixed(1)}m${_useConcave ? " · Lõm" : ""}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.inkPrimary,
+                          fontFeatures: AppTheme.tabularFigures,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        if (_isLoadingMap)
+          const Positioned(
+            top: 12,
+            right: 12,
+            child: SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2.5, color: AppColors.botanical),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildUnlocatedPickerRow() {
+    final isMeasuring = _esp32Control?.isMeasuring == true;
+    final collected = _esp32Control?.collectedInBatch ?? 0;
+    final target = _esp32Control?.targetSampleCount ?? _esp32Control?.batchSize ?? 10;
+
+    return Row(
+      children: [
+        Expanded(
+          child: DropdownButtonFormField<int>(
+            key: ValueKey<String>('${_selectedBatchId ?? "none"}_${_unlocatedBatches.length}'),
+            initialValue: _selectedBatchId,
+            isExpanded: true,
+            decoration: InputDecoration(
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              hintText: 'Chưa có lô chờ — bấm Đo 1 lô',
+              hintStyle: const TextStyle(fontSize: 12, color: AppColors.inkSecondary),
+              filled: true,
+              fillColor: AppColors.subtle,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: AppColors.border),
+              ),
+            ),
+            items: _unlocatedBatches.map((b) {
+              final ph = b.metricValue('ph');
+              final phText = ph != null ? ' · pH ${ph.toStringAsFixed(1)}' : '';
+              final label =
+                  'Lô #${b.id} (${b.locationStatusLabelVi}$phText)';
+              return DropdownMenuItem<int>(
+                value: b.id,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: AppColors.inkPrimary),
+                ),
+              );
+            }).toList(),
+            onChanged: (val) => setState(() => _selectedBatchId = val),
+          ),
+        ),
+        const SizedBox(width: 8),
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          ),
+          onPressed: (_isSubmitting || isMeasuring) ? null : _triggerQuickBatchMeasure,
+          icon: isMeasuring
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.bolt_rounded, size: 16),
+          label: Text(
+            isMeasuring ? '$collected/$target' : 'Đo 1 lô',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLegendItem(Color dot, String text) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          text,
+          style: const TextStyle(
+            fontSize: 10.5,
+            color: AppColors.inkSecondary,
+            fontFeatures: AppTheme.tabularFigures,
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _buildBody() {
-    final boundary = _mapSummary?.boundaryPoints ?? const <LatLng>[];
-    final points = _mapSummary?.points ?? const <ZoneMapPoint>[];
+    final area = _surveyArea;
+    final double areaM2 = area?.areaM2 ?? 0.0;
+    final int sampleCount = area?.sampleCount ?? 0;
+    final spec = _currentMetricSpec;
+
     final accuracyGood =
-        (_lockedAccuracyM != null && _lockedAccuracyM! <= _maxAllowedAccuracyM) ||
-        _isPinManuallyRefined;
+        (_gpsEstimate != null && _gpsEstimate!.accuracyM <= 15.0) || _isPinManuallyRefined;
 
     final effectiveZoneId =
         _zones.any((z) => z.id == _selectedZoneId) ? _selectedZoneId : null;
 
     return Column(
       children: [
-        // Thanh nổi gọn trên cùng: Chọn vùng + Tô màu + Đổi lớp + Tạo lô
+        // Thanh tiêu đề "Vùng đã khảo sát" + Chọn lô + Chuyển tab Chờ gắn vị trí
         Container(
-          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
           decoration: const BoxDecoration(
             color: AppColors.surface,
             border: Border(bottom: BorderSide(color: AppColors.border)),
           ),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
                   Expanded(
-                    child: DropdownButtonFormField<int>(
-                      key: ValueKey<String>(
-                        '${effectiveZoneId ?? "none"}_${_zones.length}',
-                      ),
+                    child: DropdownButtonFormField<int?>(
+                      key: ValueKey<String>('${effectiveZoneId ?? "all"}_${_zones.length}'),
                       initialValue: effectiveZoneId,
                       isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Lô trồng',
-                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                       ),
-                      items: _zones
-                          .map((z) => DropdownMenuItem<int>(
-                                value: z.id,
-                                child: Text(
-                                  z.displayLabel,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ))
-                          .toList(),
+                      items: [
+                        const DropdownMenuItem<int?>(
+                          value: null,
+                          child: Text(
+                            'Tất cả vùng khảo sát',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        ..._zones.map(
+                          (z) => DropdownMenuItem<int?>(
+                            value: z.id,
+                            child: Text(
+                              z.displayLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
                       onChanged: (val) {
                         setState(() => _selectedZoneId = val);
                         widget.onZoneChanged?.call(val);
-                        _refreshZoneSummary();
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  SizedBox(
-                    width: 108,
-                    child: DropdownButtonFormField<String>(
-                      key: ValueKey<String>(_colorMetric),
-                      initialValue: _colorMetric,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Chỉ số',
-                        contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                      ),
-                      items: const [
-                        DropdownMenuItem(value: 'moisture', child: Text('Độ ẩm', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 'ph', child: Text('pH', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 'ec', child: Text('EC', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                        DropdownMenuItem(value: 'health_score', child: Text('Điểm AI', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setState(() => _colorMetric = v);
+                        _refreshSurveyAndBatches(recenterIfAvailable: true);
                       },
                     ),
                   ),
                   IconButton(
-                    tooltip: _isSatellite ? 'Chuyển bản đồ đường (OSM)' : 'Chuyển ảnh vệ tinh (Esri)',
+                    tooltip: _isSatellite
+                        ? 'Chuyển bản đồ đường (OSM)'
+                        : 'Chuyển ảnh vệ tinh (Esri)',
                     icon: Icon(
                       _isSatellite ? Icons.map_outlined : Icons.satellite_alt_rounded,
                       color: AppColors.inkPrimary,
@@ -1061,382 +1897,246 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                   ),
                   IconButton(
                     tooltip: 'Tạo lô mới',
-                    icon: const Icon(Icons.add_location_alt_outlined, color: AppColors.botanical, size: 20),
+                    icon: const Icon(
+                      Icons.add_location_alt_outlined,
+                      color: AppColors.botanical,
+                      size: 20,
+                    ),
                     onPressed: _showCreateZoneDialog,
                   ),
                 ],
               ),
               const SizedBox(height: 6),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Expanded(
-                    child: Row(
-                      children: [
-                        if (_mapSummary?.boundaryLocked == true) ...[
-                          const Icon(
-                            Icons.lock_outline_rounded,
-                            size: 14,
-                            color: AppColors.warningInk,
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                        Flexible(
-                          child: Text(
-                            'Diện tích: ${_formatArea(_mapSummary?.areaM2)}'
-                            '${_mapSummary?.boundaryLocked == true ? " (Đã khóa)" : ""}',
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.inkPrimary,
-                              fontFeatures: AppTheme.tabularFigures,
-                            ),
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      'Vùng đã khảo sát: ${areaM2.toStringAsFixed(1)} m² · $sampleCount mẫu',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.inkPrimary,
+                        fontFeatures: AppTheme.tabularFigures,
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '${points.length} điểm (${_isSatellite ? "Vệ tinh" : "OSM"})',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: AppColors.inkSecondary,
-                      fontFeatures: AppTheme.tabularFigures,
+                  const SizedBox(width: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () => setState(() => _showUnlocatedView = !_showUnlocatedView),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: _showUnlocatedView
+                            ? AppColors.botanical
+                            : (_unlocatedBatches.isNotEmpty
+                                ? AppColors.warningBg
+                                : AppColors.subtle),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: _showUnlocatedView
+                              ? AppColors.botanical
+                              : (_unlocatedBatches.isNotEmpty
+                                  ? AppColors.warningBorder
+                                  : AppColors.borderStrong),
+                        ),
+                      ),
+                      child: Text(
+                        _showUnlocatedView
+                            ? 'Xem bản đồ'
+                            : 'Chờ gắn vị trí (${_unlocatedBatches.length})',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: _showUnlocatedView
+                              ? Colors.white
+                              : (_unlocatedBatches.isNotEmpty
+                                  ? AppColors.warningInk
+                                  : AppColors.inkSecondary),
+                        ),
+                      ),
                     ),
                   ),
                 ],
               ),
-            ],
-          ),
-        ),
-
-        // Vùng bản đồ rộng (~75% màn hình)
-        Expanded(
-          child: Stack(
-            children: [
-              FlutterMap(
-                mapController: _mapController,
-                options: MapOptions(
-                  initialCenter: _pinCenter,
-                  initialZoom: 17.0,
-                  minZoom: 4.0,
-                  maxZoom: 22.0,
-                  onPositionChanged: (camera, hasGesture) {
-                    if (hasGesture) {
-                      setState(() {
-                        _pinCenter = camera.center;
-                        _isPinManuallyRefined = true;
-                      });
-                    }
-                  },
-                ),
-                children: [
-                  if (widget.enableTileLayer)
-                    TileLayer(
-                      urlTemplate: _isSatellite ? _esriSatelliteUrl : _osmStreetUrl,
-                      userAgentPackageName: _userAgent,
-                      maxNativeZoom: _isSatellite ? 17 : 19,
-                      maxZoom: 22,
-                    ),
-                  if (boundary.length >= 3)
-                    PolygonLayer(
-                      polygons: [
-                        Polygon(
-                          points: boundary,
-                          color: AppColors.water.withValues(alpha: 0.18),
-                          borderColor: AppColors.water,
-                          borderStrokeWidth: 2.5,
-                        ),
-                      ],
-                    ),
-                  MarkerLayer(
-                    markers: points.map((p) {
-                      final color = _markerColor(p);
-                      return Marker(
-                        point: LatLng(p.latitude, p.longitude),
-                        width: 34,
-                        height: 34,
-                        child: GestureDetector(
-                          onTap: () => _showPointDetailSheet(p),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: color,
-                              shape: BoxShape.circle,
-                              border: Border.all(color: Colors.white, width: 2.5),
-                            ),
-                            child: const Icon(Icons.grass_rounded, size: 16, color: Colors.white),
+              if (!_showUnlocatedView) ...[
+                const SizedBox(height: 6),
+                SizedBox(
+                  height: 30,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _metricSpecs.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (context, idx) {
+                      final m = _metricSpecs[idx];
+                      final selected = m.key == _selectedMetric;
+                      return ChoiceChip(
+                        label: Text(
+                          m.label,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                            color: selected ? AppColors.optimalInk : AppColors.inkSecondary,
                           ),
                         ),
+                        selected: selected,
+                        selectedColor: AppColors.optimalBg,
+                        backgroundColor: AppColors.canvas,
+                        side: BorderSide(
+                          color: selected ? AppColors.botanical : AppColors.border,
+                        ),
+                        visualDensity: const VisualDensity(horizontal: -2, vertical: -4),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        showCheckmark: false,
+                        onSelected: (isSel) {
+                          if (!isSel || _selectedMetric == m.key) return;
+                          setState(() => _selectedMetric = m.key);
+                          _refreshSurveyAndBatches();
+                        },
                       );
-                    }).toList(),
+                    },
                   ),
-                ],
-              ),
-
-              // Tâm ghim cố định ở giữa bản đồ
-              IgnorePointer(
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
+                ),
+                const SizedBox(height: 4),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface.withValues(alpha: 0.94),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: AppColors.borderStrong),
-                        ),
-                        child: Text(
-                          '${_pinCenter.latitude.toStringAsFixed(6)}, ${_pinCenter.longitude.toStringAsFixed(6)}',
-                          style: const TextStyle(
-                            color: AppColors.inkPrimary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            fontFeatures: AppTheme.tabularFigures,
-                          ),
-                        ),
-                      ),
-                      const Icon(
-                        Icons.location_pin,
-                        size: 40,
-                        color: AppColors.warningDot,
-                        shadows: [Shadow(color: Colors.black54, blurRadius: 5)],
-                      ),
-                      const SizedBox(height: 22),
+                      _buildLegendItem(AppColors.optimalDot, 'Tốt ${spec.goodRangeText}'),
+                      const SizedBox(width: 10),
+                      _buildLegendItem(AppColors.warningDot, 'Chú ý ${spec.warnRangeText}'),
+                      const SizedBox(width: 10),
+                      _buildLegendItem(AppColors.dangerDot, 'Cảnh báo ${spec.dangerRangeText}'),
                     ],
                   ),
                 ),
-              ),
-
-              if (_isLoadingMap)
-                const Positioned(
-                  top: 12,
-                  right: 12,
-                  child: SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2.5, color: AppColors.botanical),
-                  ),
-                ),
-            ],
-          ),
-        ),
-
-        // Khay thao tác 1 chạm ở đáy
-        Container(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            border: Border(top: BorderSide(color: AppColors.border)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    accuracyGood ? Icons.gps_fixed_rounded : Icons.gps_not_fixed_rounded,
-                    size: 16,
-                    color: accuracyGood ? AppColors.optimalDot : AppColors.warningDot,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      _gpsStatusText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: accuracyGood ? AppColors.optimalInk : AppColors.warningInk,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: _showMapOptionsSheet,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: AppColors.subtle,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: AppColors.borderStrong),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _deployMode == 'FIXED' ? 'Cố định' : 'Di động',
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.inkPrimary,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          const Text(
-                            'Tùy chọn',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.botanical,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (_deployMode == 'PORTABLE') ...[
-                _buildUnpinnedPickerRow(),
-                const SizedBox(height: 8),
               ],
-              Row(
-                children: [
-                  Expanded(
-                    flex: 4,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                      ),
-                      onPressed: _startHighAccuracyGps,
-                      icon: Icon(_isSamplingGps ? Icons.stop_rounded : Icons.my_location_rounded, size: 17),
-                      label: Text(
-                        _isSamplingGps ? 'Dừng GPS' : 'Định vị GPS',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 5,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                      ),
-                      onPressed: (_isSubmitting ||
-                              (_deployMode == 'PORTABLE' && _selectedMedianId == null))
-                          ? null
-                          : _confirmPinLocation,
-                      icon: const Icon(Icons.push_pin_rounded, size: 17),
-                      label: Text(
-                        _deployMode == 'FIXED' ? 'Lưu vị trí cố định' : 'Xác nhận chốt điểm',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
             ],
           ),
         ),
-      ],
-    );
-  }
 
-  String _formatAgeShort(DateTime createdAt) {
-    final diff = DateTime.now().difference(createdAt);
-    if (diff.inSeconds < 60) return 'vừa đo';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}p trước';
-    if (diff.inHours < 24) return '${diff.inHours}g trước';
-    return '${diff.inDays}ng trước';
-  }
-
-  Widget _buildUnpinnedPickerRow() {
-    final isMeasuring = _esp32Control?.isMeasuring == true;
-    final collected = _esp32Control?.collectedInBatch ?? 0;
-    final target = _esp32Control?.targetSampleCount ?? _esp32Control?.batchSize ?? 10;
-
-    SoilData? selected;
-    for (final r in _unpinnedMedians) {
-      if (r.id == _selectedMedianId) {
-        selected = r;
-        break;
-      }
-    }
-    final isStale = selected != null &&
-        DateTime.now().difference(selected.createdAt).inMinutes >= 15;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: DropdownButtonFormField<int>(
-                key: ValueKey<String>(
-                  '${_selectedMedianId ?? "none"}_${_unpinnedMedians.length}',
-                ),
-                initialValue: _selectedMedianId,
-                isExpanded: true,
-                decoration: InputDecoration(
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  hintText: 'Chưa có lô mới — bấm Đo 1 lô',
-                  hintStyle: const TextStyle(fontSize: 12, color: AppColors.inkSecondary),
-                  filled: true,
-                  fillColor: AppColors.subtle,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: AppColors.border),
-                  ),
-                ),
-                items: _unpinnedMedians.map((r) {
-                  final env = (r.environmentLabel != null && r.environmentLabel!.isNotEmpty)
-                      ? '${r.environmentLabel} • '
-                      : '';
-                  final label =
-                      'TV #${r.id} • ${env}pH ${r.ph.toStringAsFixed(1)} (${_formatAgeShort(r.createdAt)})';
-                  return DropdownMenuItem<int>(
-                    value: r.id,
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, color: AppColors.inkPrimary),
-                    ),
-                  );
-                }).toList(),
-                onChanged: (val) => setState(() => _selectedMedianId = val),
-              ),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-              ),
-              onPressed: (_isSubmitting || isMeasuring) ? null : _triggerQuickBatchMeasure,
-              icon: isMeasuring
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.bolt_rounded, size: 16),
-              label: Text(
-                isMeasuring ? '$collected/$target' : 'Đo 1 lô',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ],
+        // Vùng chính: Bản đồ Voronoi "Vùng đã khảo sát" hoặc danh sách "Chờ gắn vị trí"
+        Expanded(
+          child: _showUnlocatedView ? _buildUnlocatedTabList() : _buildMapCanvas(),
         ),
-        if (isStale)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              'Lưu ý: TV #${selected.id} đo ${_formatAgeShort(selected.createdAt)} (cũ hơn 15 phút) — kiểm tra trước khi chốt.',
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
-                color: AppColors.warningInk,
-              ),
+
+        // Khay thao tác 1 chạm ở đáy (khi đang ở chế độ bản đồ)
+        if (!_showUnlocatedView)
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              border: Border(top: BorderSide(color: AppColors.border)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      accuracyGood ? Icons.gps_fixed_rounded : Icons.gps_not_fixed_rounded,
+                      size: 15,
+                      color: accuracyGood ? AppColors.optimalDot : AppColors.warningDot,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _gpsStatusText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          color: accuracyGood ? AppColors.optimalInk : AppColors.warningInk,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: _showMapOptionsSheet,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: AppColors.subtle,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: AppColors.borderStrong),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _deployMode == 'FIXED' ? 'Cố định' : 'Di động',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.inkPrimary,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            const Text(
+                              'Tùy chọn',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.botanical,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                if (_deployMode == 'PORTABLE') ...[
+                  _buildUnlocatedPickerRow(),
+                  const SizedBox(height: 6),
+                ],
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 4,
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                        ),
+                        onPressed: _startHighAccuracyGps,
+                        icon: Icon(
+                          _isSamplingGps ? Icons.stop_rounded : Icons.my_location_rounded,
+                          size: 17,
+                        ),
+                        label: Text(
+                          _isSamplingGps ? 'Dừng GPS' : 'Định vị GPS',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 5,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                        ),
+                        onPressed: (_isSubmitting ||
+                                (_deployMode == 'PORTABLE' && _selectedBatchId == null))
+                            ? null
+                            : _confirmPinLocation,
+                        icon: const Icon(Icons.push_pin_rounded, size: 17),
+                        label: Text(
+                          _deployMode == 'FIXED' ? 'Lưu vị trí cố định' : 'Xác nhận chốt điểm',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
       ],
@@ -1450,7 +2150,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Bản đồ khu đất', style: TextStyle(fontWeight: FontWeight.w700)),
+        title: const Text('Vùng đã khảo sát', style: TextStyle(fontWeight: FontWeight.w700)),
         actions: [
           IconButton(
             tooltip: 'Làm mới bản đồ',

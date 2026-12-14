@@ -1,9 +1,10 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from fastapi import BackgroundTasks, HTTPException, status
-from sqlalchemy import asc
+from sqlalchemy import asc, desc, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -12,7 +13,7 @@ from app.core.security import verify_device_api_key
 from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
 from app.modules.farms.models import Device, Zone
 from app.modules.recommendations.service import run_and_persist_ai_evaluation
-from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
+from app.modules.telemetry.models import RawTelemetryRecord, SoilBatch, TelemetryRecord
 from app.modules.telemetry.quality import (
     ENVIRONMENT_DEFAULT_LABELS,
     apply_calibration,
@@ -35,12 +36,55 @@ DEFAULT_POLL_INTERVAL_MS = 2000
 ONLINE_THRESHOLD_SECONDS = 15.0
 LAST_SEEN_WRITE_THROTTLE_SECONDS = 5.0
 LOCATION_STALE_SECONDS = 300.0
+MAX_RAW_AGE_MS = 600_000
+MAX_AUTO_GPS_ACCURACY_M = 25.0
 
 _BUILTIN_DEFAULT_LABELS = set(ENVIRONMENT_DEFAULT_LABELS.values()) | {
     "Đất trồng thực tế",
     "Mẫu thử nghiệm",
     "Môi trường thử nghiệm",
 }
+
+
+def _normalize_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _normalize_coord_source(source: Optional[str]) -> str:
+    src = (source or "").strip().lower()
+    if src in {"manual_pin", "pin_point", "fixed_device"}:
+        return "manual_pin"
+    if src in {"web_gps", "gps_web"}:
+        return "gps_web"
+    return "gps_filtered"
+
+
+def _get_active_batch_id(db: Session, device: Device) -> Optional[int]:
+    if not device.is_measuring:
+        return None
+    row = (
+        db.query(SoilBatch.id)
+        .filter(
+            SoilBatch.device_id == device.device_id,
+            SoilBatch.control_epoch == int(device.control_epoch or 1),
+            SoilBatch.sample_status == "COLLECTING",
+        )
+        .order_by(asc(SoilBatch.batch_seq))
+        .first()
+    )
+    return int(row[0]) if row else None
+
+
+def _count_valid_in_batch(db: Session, batch_id: int, unconsumed_only: bool = True) -> int:
+    q = db.query(RawTelemetryRecord).filter(
+        RawTelemetryRecord.batch_id == batch_id,
+        RawTelemetryRecord.data_quality != "HARDWARE_ERROR",
+    )
+    if unconsumed_only:
+        q = q.filter(RawTelemetryRecord.median_record_id.is_(None))
+    return int(q.count())
 
 
 def _default_env_label(is_field_soil: bool, env_type: Optional[str]) -> str:
@@ -107,6 +151,7 @@ def _serialize_control_state(
     device: Device,
     now: datetime,
     pending_wifi_command: Optional[Dict[str, Any]] = None,
+    active_batch_id: Optional[int] = None,
 ) -> DeviceControlState:
     if not device.is_measuring:
         mode = "OFF"
@@ -146,6 +191,7 @@ def _serialize_control_state(
         is_field_soil=is_field,
         last_seen_at=device.last_seen_at,
         is_online=is_online,
+        active_batch_id=active_batch_id,
         pending_wifi_command=(
             PendingWifiCommandPayload(**pending_wifi_command) if pending_wifi_command else None
         ),
@@ -188,7 +234,12 @@ def get_device_control_state(
             db.commit()
             db.refresh(device)
 
-        state = _serialize_control_state(device, now, pending_wifi_command=pending_wifi_command)
+        state = _serialize_control_state(
+            device,
+            now,
+            pending_wifi_command=pending_wifi_command,
+            active_batch_id=_get_active_batch_id(db, device),
+        )
         state.is_online = True
         return state
 
@@ -209,9 +260,15 @@ def get_device_control_state(
             is_field_soil=True,
             last_seen_at=None,
             is_online=False,
+            active_batch_id=None,
             pending_wifi_command=None,
         )
-    return _serialize_control_state(device, now, pending_wifi_command=None)
+    return _serialize_control_state(
+        device,
+        now,
+        pending_wifi_command=None,
+        active_batch_id=_get_active_batch_id(db, device),
+    )
 
 
 def apply_device_control_command(
@@ -220,6 +277,7 @@ def apply_device_control_command(
     cmd: DeviceControlCommand,
 ) -> DeviceControlState:
     now = datetime.now(timezone.utc)
+    # Thứ tự khóa cố định: Device (FOR UPDATE) trước, SoilBatch (FOR UPDATE) sau
     device = _ensure_device(db, device_id, lock_for_update=True)
 
     if cmd.zone_id is not None:
@@ -227,6 +285,11 @@ def apply_device_control_command(
         if not zone:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy khu vực (zone)")
         device.zone_id = cmd.zone_id
+
+    if cmd.session_id is not None:
+        sess = db.query(MeasurementSession).filter(MeasurementSession.id == cmd.session_id).first()
+        if not sess:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy phiên đo (session)")
 
     if cmd.sample_interval_ms is not None:
         device.sample_interval_ms = cmd.sample_interval_ms
@@ -258,7 +321,26 @@ def apply_device_control_command(
     if cmd.action == "set_environment":
         db.commit()
         db.refresh(device)
-        return _serialize_control_state(device, now)
+        return _serialize_control_state(
+            device,
+            now,
+            active_batch_id=_get_active_batch_id(db, device),
+        )
+
+    # Hủy mọi lô đang COLLECTING của epoch cũ trước khi mở epoch mới hoặc dừng đo
+    old_collecting = (
+        db.query(SoilBatch)
+        .filter(
+            SoilBatch.device_id == device_id,
+            SoilBatch.sample_status == "COLLECTING",
+        )
+        .order_by(asc(SoilBatch.id))
+        .with_for_update()
+        .all()
+    )
+    for old_batch in old_collecting:
+        old_batch.sample_status = "ABORTED"
+        old_batch.updated_at = now
 
     # Mọi lệnh chuyển trạng thái đều tăng control_epoch để tách sạch lô cũ/mới
     device.control_epoch = int(device.control_epoch or 1) + 1
@@ -275,24 +357,83 @@ def apply_device_control_command(
         device.target_sample_count = None
         device.current_location = None
 
+    active_batch_id: Optional[int] = None
     if cmd.action in ("start_batch", "start_continuous"):
-        if cmd.latitude is not None and cmd.longitude is not None:
-            device.current_location = {
-                "latitude": round(cmd.latitude, 7),
-                "longitude": round(cmd.longitude, 7),
-                "location_accuracy_m": cmd.location_accuracy_m,
-                "location_label": (cmd.location_label or "").strip() or None,
-                "location_source": (cmd.location_source or "").strip() or "auto_gps",
-                "zone_id": cmd.zone_id if cmd.zone_id is not None else device.zone_id,
-                "located_at": now.isoformat(),
-                "one_shot": (cmd.action == "start_batch"),
-            }
+        resolved_session_id = cmd.session_id
+        if resolved_session_id is None:
+            active_session = (
+                db.query(MeasurementSession)
+                .filter(
+                    MeasurementSession.device_id == device_id,
+                    MeasurementSession.is_active.is_(True),
+                )
+                .first()
+            )
+            if active_session is not None:
+                resolved_session_id = active_session.id
+
+        batch_zone_id = cmd.zone_id if cmd.zone_id is not None else device.zone_id
+        batch_lat: Optional[float] = None
+        batch_lon: Optional[float] = None
+        batch_acc: Optional[float] = None
+        batch_coord_source: Optional[str] = None
+
+        if cmd.client_has_gps:
+            device.current_location = None
+            loc_status = "PENDING_GPS"
+        elif cmd.latitude is not None and cmd.longitude is not None:
+            raw_src = (cmd.location_source or "").strip().lower()
+            is_ip = "ip" in raw_src
+            is_manual = raw_src in {"manual_pin", "pin_point", "fixed_device"}
+            acc_rejected = (
+                cmd.location_accuracy_m is not None
+                and cmd.location_accuracy_m > MAX_AUTO_GPS_ACCURACY_M
+            )
+            if is_ip or (not is_manual and acc_rejected):
+                device.current_location = None
+                loc_status = "UNLOCATED"
+            else:
+                # Tương thích ngược caller cũ truyền tọa độ hợp lệ trong POST /control
+                device.current_location = {
+                    "latitude": round(cmd.latitude, 7),
+                    "longitude": round(cmd.longitude, 7),
+                    "location_accuracy_m": cmd.location_accuracy_m,
+                    "location_label": (cmd.location_label or "").strip() or None,
+                    "location_source": (cmd.location_source or "").strip() or "auto_gps",
+                    "zone_id": batch_zone_id,
+                    "located_at": now.isoformat(),
+                    "one_shot": (cmd.action == "start_batch"),
+                }
+                loc_status = "CONFIRMED"
+                batch_lat = round(cmd.latitude, 7)
+                batch_lon = round(cmd.longitude, 7)
+                batch_acc = cmd.location_accuracy_m
+                batch_coord_source = _normalize_coord_source(cmd.location_source)
         else:
             device.current_location = None
+            loc_status = "UNLOCATED"
+
+        new_batch = SoilBatch(
+            device_id=device_id,
+            control_epoch=device.control_epoch,
+            batch_seq=0,
+            mode="SINGLE_BATCH" if cmd.action == "start_batch" else "CONTINUOUS",
+            zone_id=batch_zone_id,
+            session_id=resolved_session_id,
+            sample_status="COLLECTING",
+            location_status=loc_status,
+            lat=batch_lat,
+            lon=batch_lon,
+            accuracy_m=batch_acc,
+            coord_source=batch_coord_source,
+        )
+        db.add(new_batch)
+        db.flush()
+        active_batch_id = new_batch.id
 
     db.commit()
     db.refresh(device)
-    return _serialize_control_state(device, now)
+    return _serialize_control_state(device, now, active_batch_id=active_batch_id)
 
 
 def _resolve_batch_quality(rows: List[RawTelemetryRecord]) -> str:
@@ -304,14 +445,69 @@ def _resolve_batch_quality(rows: List[RawTelemetryRecord]) -> str:
     return "OUTLIER"
 
 
+def _build_duplicate_response(
+    db: Session,
+    device: Device,
+    existing: RawTelemetryRecord,
+    fallback_batch: Optional[SoilBatch],
+    raw_input_seq: Optional[int],
+    effective_batch_size: int,
+    target_epoch: int,
+    current_epoch: int,
+) -> Tuple[int, RawIngestionResponse]:
+    existing_batch = (
+        db.query(SoilBatch).filter(SoilBatch.id == existing.batch_id).first()
+        if existing.batch_id is not None
+        else fallback_batch
+    )
+    if existing_batch is not None:
+        is_ready = existing_batch.sample_status == "READY"
+        valid_count = _count_valid_in_batch(db, existing_batch.id, unconsumed_only=not is_ready)
+        b_status = existing_batch.sample_status
+        b_id = existing_batch.id
+        b_seq = existing_batch.batch_seq
+    else:
+        valid_count = int(device.collected_in_batch or 0)
+        b_status = "COLLECTING"
+        b_id = None
+        b_seq = None
+
+    progress = valid_count if target_epoch == current_epoch else 0
+    db.commit()
+    return (
+        status.HTTP_200_OK,
+        RawIngestionResponse(
+            status="duplicate",
+            raw_record_id=existing.id,
+            data_quality=existing.data_quality,
+            is_field_soil=bool(existing.is_field_soil),
+            environment_label=existing.environment_label,
+            median_record_id=existing.median_record_id,
+            raw_start_id=None,
+            raw_end_id=None,
+            batch_progress=progress,
+            batch_size=effective_batch_size,
+            should_measure=bool(device.is_measuring),
+            sample_interval_ms=int(device.sample_interval_ms or DEFAULT_SAMPLE_INTERVAL_MS),
+            control_epoch=current_epoch,
+            accepted_seq=raw_input_seq,
+            raw_count=valid_count,
+            batch_status=b_status,
+            batch_id=b_id,
+            batch_seq=b_seq,
+        ),
+    )
+
+
 def ingest_raw_sample(
     db: Session,
     payload: RawTelemetryCreate,
     background_tasks: BackgroundTasks,
     x_device_key: Optional[str] = None,
 ) -> Tuple[int, RawIngestionResponse]:
-    """Lưu 1 mẫu thô từ ESP32, tự gom trung vị mỗi 10 mẫu và trả lệnh Piggyback."""
+    """Lưu 1 mẫu thô từ ESP32 theo vòng đời SoilBatch, idempotent và trả lệnh Piggyback."""
     now = datetime.now(timezone.utc)
+    # Thứ tự khóa cố định: Device (FOR UPDATE) trước, SoilBatch (FOR UPDATE) sau
     device = _ensure_device(
         db,
         payload.device_id,
@@ -321,19 +517,16 @@ def ingest_raw_sample(
     )
     device.last_seen_at = now
     current_epoch = int(device.control_epoch or 1)
+    sample_interval_ms = int(device.sample_interval_ms or DEFAULT_SAMPLE_INTERVAL_MS)
+    raw_input_seq = payload.sample_seq
 
-    # Cổng chặn phía server: nếu đang TẮT, bỏ qua gói tin trễ, 0 dòng ghi vào DB
-    if not device.is_measuring:
-        paused_batch_size = (
-            min(DEFAULT_BATCH_SIZE, device.target_sample_count)
-            if device.target_sample_count is not None
-            else DEFAULT_BATCH_SIZE
-        )
+    # Chặn gói tin quá hạn > 10 phút từ ring buffer cũ -> trả 200 để ESP32 pop, 0 dòng ghi DB
+    if payload.age_ms > MAX_RAW_AGE_MS:
         db.commit()
         return (
             status.HTTP_200_OK,
             RawIngestionResponse(
-                status="ignored_paused",
+                status="expired_ignored",
                 raw_record_id=None,
                 data_quality=None,
                 is_field_soil=None,
@@ -341,19 +534,375 @@ def ingest_raw_sample(
                 raw_start_id=None,
                 raw_end_id=None,
                 batch_progress=0,
-                batch_size=paused_batch_size,
-                should_measure=False,
-                sample_interval_ms=int(device.sample_interval_ms or DEFAULT_SAMPLE_INTERVAL_MS),
+                batch_size=DEFAULT_BATCH_SIZE,
+                should_measure=bool(device.is_measuring),
+                sample_interval_ms=sample_interval_ms,
                 control_epoch=current_epoch,
+                accepted_seq=raw_input_seq,
+                raw_count=0,
+                batch_status="EXPIRED_IGNORED",
+                batch_id=None,
+                batch_seq=None,
             ),
         )
 
-    if device.target_sample_count is not None:
+    # Tương thích ngược firmware cũ gửi sample_seq 0-based (không truyền field age_ms)
+    is_legacy_seq = "age_ms" not in payload.model_fields_set
+    effective_seq: Optional[int] = None
+    if raw_input_seq is not None:
+        if is_legacy_seq:
+            effective_seq = raw_input_seq + 1
+        else:
+            if raw_input_seq < 1:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="sample_seq phải >= 1",
+                )
+            effective_seq = raw_input_seq
+
+    target_epoch = payload.control_epoch if payload.control_epoch is not None else current_epoch
+    measured_at = (
+        _normalize_utc(payload.timestamp)
+        if payload.timestamp is not None
+        else (now - timedelta(milliseconds=payload.age_ms))
+    )
+
+    # Xác định SoilBatch mục tiêu theo target_epoch & chế độ đo
+    batch: Optional[SoilBatch] = None
+    if target_epoch != current_epoch:
+        # Gói tin xả trễ từ epoch cũ: KHÔNG bao giờ sửa device.is_measuring của current_epoch
+        batch = (
+            db.query(SoilBatch)
+            .filter(
+                SoilBatch.device_id == payload.device_id,
+                SoilBatch.control_epoch == target_epoch,
+            )
+            .order_by(desc(SoilBatch.batch_seq))
+            .with_for_update()
+            .first()
+        )
+        if batch is None or batch.sample_status != "COLLECTING":
+            b_status = (
+                batch.sample_status
+                if (batch is not None and batch.sample_status in {"READY", "ABORTED"})
+                else "IGNORED"
+            )
+            db.commit()
+            return (
+                status.HTTP_200_OK,
+                RawIngestionResponse(
+                    status="ignored_batch",
+                    raw_record_id=None,
+                    data_quality=None,
+                    is_field_soil=None,
+                    median_record_id=None,
+                    raw_start_id=None,
+                    raw_end_id=None,
+                    batch_progress=0,
+                    batch_size=DEFAULT_BATCH_SIZE,
+                    should_measure=bool(device.is_measuring),
+                    sample_interval_ms=sample_interval_ms,
+                    control_epoch=current_epoch,
+                    accepted_seq=raw_input_seq,
+                    raw_count=0,
+                    batch_status=b_status,
+                    batch_id=batch.id if batch is not None else None,
+                    batch_seq=batch.batch_seq if batch is not None else None,
+                ),
+            )
+    else:
+        if not device.is_measuring:
+            latest_batch = (
+                db.query(SoilBatch)
+                .filter(
+                    SoilBatch.device_id == payload.device_id,
+                    SoilBatch.control_epoch == target_epoch,
+                )
+                .order_by(desc(SoilBatch.batch_seq))
+                .with_for_update()
+                .first()
+            )
+            # Nếu ESP32 gửi lại đúng gói đã ghi của lô vừa chốt READY -> phản hồi idempotent duplicate
+            if (
+                effective_seq is not None
+                and latest_batch is not None
+                and latest_batch.sample_status == "READY"
+            ):
+                existing = (
+                    db.query(RawTelemetryRecord)
+                    .filter(
+                        RawTelemetryRecord.device_id == payload.device_id,
+                        RawTelemetryRecord.control_epoch == target_epoch,
+                        RawTelemetryRecord.sample_seq == effective_seq,
+                    )
+                    .first()
+                )
+                if existing is not None:
+                    return _build_duplicate_response(
+                        db=db,
+                        device=device,
+                        existing=existing,
+                        fallback_batch=latest_batch,
+                        raw_input_seq=raw_input_seq,
+                        effective_batch_size=DEFAULT_BATCH_SIZE,
+                        target_epoch=target_epoch,
+                        current_epoch=current_epoch,
+                    )
+
+            if latest_batch is None or latest_batch.sample_status != "COLLECTING":
+                paused_batch_size = (
+                    min(DEFAULT_BATCH_SIZE, device.target_sample_count)
+                    if device.target_sample_count is not None
+                    else DEFAULT_BATCH_SIZE
+                )
+                b_status = (
+                    latest_batch.sample_status
+                    if (latest_batch is not None and latest_batch.sample_status in {"READY", "ABORTED"})
+                    else "IGNORED"
+                )
+                db.commit()
+                return (
+                    status.HTTP_200_OK,
+                    RawIngestionResponse(
+                        status="ignored_paused",
+                        raw_record_id=None,
+                        data_quality=None,
+                        is_field_soil=None,
+                        median_record_id=None,
+                        raw_start_id=None,
+                        raw_end_id=None,
+                        batch_progress=0,
+                        batch_size=paused_batch_size,
+                        should_measure=False,
+                        sample_interval_ms=sample_interval_ms,
+                        control_epoch=current_epoch,
+                        accepted_seq=raw_input_seq,
+                        raw_count=0,
+                        batch_status=b_status,
+                        batch_id=latest_batch.id if latest_batch is not None else None,
+                        batch_seq=latest_batch.batch_seq if latest_batch is not None else None,
+                    ),
+                )
+            batch = latest_batch
+        else:
+            if device.target_sample_count is not None:
+                if int(device.target_sample_count) <= DEFAULT_BATCH_SIZE:
+                    # SINGLE_BATCH chuẩn (<= 10 mẫu): ÉP CỨNG batch_seq = 0 (không chia theo sample_seq)
+                    batch = (
+                        db.query(SoilBatch)
+                        .filter(
+                            SoilBatch.device_id == payload.device_id,
+                            SoilBatch.control_epoch == target_epoch,
+                            SoilBatch.batch_seq == 0,
+                        )
+                        .with_for_update()
+                        .first()
+                    )
+                    if batch is None:
+                        batch = SoilBatch(
+                            device_id=payload.device_id,
+                            control_epoch=target_epoch,
+                            batch_seq=0,
+                            mode="SINGLE_BATCH",
+                            zone_id=device.zone_id,
+                            sample_status="COLLECTING",
+                            location_status="UNLOCATED",
+                        )
+                        db.add(batch)
+                        db.flush()
+                else:
+                    # Tương thích ngược SINGLE_BATCH đặt target_sample_count > 10 (vd 15 mẫu -> lô 0: 10, lô 1: 5)
+                    batch = (
+                        db.query(SoilBatch)
+                        .filter(
+                            SoilBatch.device_id == payload.device_id,
+                            SoilBatch.control_epoch == target_epoch,
+                            SoilBatch.sample_status == "COLLECTING",
+                        )
+                        .order_by(asc(SoilBatch.batch_seq))
+                        .with_for_update()
+                        .first()
+                    )
+                    if batch is None:
+                        if effective_seq is not None:
+                            existing = (
+                                db.query(RawTelemetryRecord)
+                                .filter(
+                                    RawTelemetryRecord.device_id == payload.device_id,
+                                    RawTelemetryRecord.control_epoch == target_epoch,
+                                    RawTelemetryRecord.sample_seq == effective_seq,
+                                )
+                                .first()
+                            )
+                            if existing is not None:
+                                return _build_duplicate_response(
+                                    db=db,
+                                    device=device,
+                                    existing=existing,
+                                    fallback_batch=None,
+                                    raw_input_seq=raw_input_seq,
+                                    effective_batch_size=DEFAULT_BATCH_SIZE,
+                                    target_epoch=target_epoch,
+                                    current_epoch=current_epoch,
+                                )
+
+                        latest = (
+                            db.query(SoilBatch)
+                            .filter(
+                                SoilBatch.device_id == payload.device_id,
+                                SoilBatch.control_epoch == target_epoch,
+                            )
+                            .order_by(desc(SoilBatch.batch_seq))
+                            .with_for_update()
+                            .first()
+                        )
+                        next_seq = (latest.batch_seq + 1) if latest is not None else 0
+                        batch = SoilBatch(
+                            device_id=payload.device_id,
+                            control_epoch=target_epoch,
+                            batch_seq=next_seq,
+                            mode="SINGLE_BATCH",
+                            zone_id=device.zone_id,
+                            session_id=latest.session_id if latest is not None else None,
+                            sample_status="COLLECTING",
+                            location_status="UNLOCATED",
+                        )
+                        db.add(batch)
+                        db.flush()
+            else:
+                # CONTINUOUS: gán vào lô COLLECTING hiện hành; chỉ mở batch_seq + 1 sau khi đủ 10 mẫu hợp lệ
+                batch = (
+                    db.query(SoilBatch)
+                    .filter(
+                        SoilBatch.device_id == payload.device_id,
+                        SoilBatch.control_epoch == target_epoch,
+                        SoilBatch.sample_status == "COLLECTING",
+                    )
+                    .order_by(asc(SoilBatch.batch_seq))
+                    .with_for_update()
+                    .first()
+                )
+                if batch is None:
+                    # Chống tạo SoilBatch(batch_seq + 1) rỗng khi ESP32 retry gói trùng sample_seq vừa chốt lô trước
+                    if effective_seq is not None:
+                        existing = (
+                            db.query(RawTelemetryRecord)
+                            .filter(
+                                RawTelemetryRecord.device_id == payload.device_id,
+                                RawTelemetryRecord.control_epoch == target_epoch,
+                                RawTelemetryRecord.sample_seq == effective_seq,
+                            )
+                            .first()
+                        )
+                        if existing is not None:
+                            return _build_duplicate_response(
+                                db=db,
+                                device=device,
+                                existing=existing,
+                                fallback_batch=None,
+                                raw_input_seq=raw_input_seq,
+                                effective_batch_size=DEFAULT_BATCH_SIZE,
+                                target_epoch=target_epoch,
+                                current_epoch=current_epoch,
+                            )
+
+                    latest = (
+                        db.query(SoilBatch)
+                        .filter(
+                            SoilBatch.device_id == payload.device_id,
+                            SoilBatch.control_epoch == target_epoch,
+                        )
+                        .order_by(desc(SoilBatch.batch_seq))
+                        .with_for_update()
+                        .first()
+                    )
+                    next_seq = (latest.batch_seq + 1) if latest is not None else 0
+
+                    inherited_loc_status = "UNLOCATED"
+                    inherited_lat: Optional[float] = None
+                    inherited_lon: Optional[float] = None
+                    inherited_acc: Optional[float] = None
+                    inherited_src: Optional[str] = None
+                    inherited_zone = device.zone_id
+                    inherited_session: Optional[int] = None
+
+                    if next_seq > 0:
+                        batch0 = (
+                            db.query(SoilBatch)
+                            .filter(
+                                SoilBatch.device_id == payload.device_id,
+                                SoilBatch.control_epoch == target_epoch,
+                                SoilBatch.batch_seq == 0,
+                            )
+                            .first()
+                        )
+                        if batch0 is not None:
+                            if batch0.zone_id is not None:
+                                inherited_zone = batch0.zone_id
+                            inherited_session = batch0.session_id
+                            if (
+                                batch0.location_status == "CONFIRMED"
+                                and batch0.lat is not None
+                                and batch0.lon is not None
+                            ):
+                                inherited_loc_status = "CONFIRMED"
+                                inherited_lat = batch0.lat
+                                inherited_lon = batch0.lon
+                                inherited_acc = batch0.accuracy_m
+                                inherited_src = batch0.coord_source
+
+                    batch = SoilBatch(
+                        device_id=payload.device_id,
+                        control_epoch=target_epoch,
+                        batch_seq=next_seq,
+                        mode="CONTINUOUS",
+                        zone_id=inherited_zone,
+                        session_id=inherited_session,
+                        sample_status="COLLECTING",
+                        location_status=inherited_loc_status,
+                        lat=inherited_lat,
+                        lon=inherited_lon,
+                        accuracy_m=inherited_acc,
+                        coord_source=inherited_src,
+                    )
+                    db.add(batch)
+                    db.flush()
+
+            if batch.sample_status != "COLLECTING":
+                db.commit()
+                return (
+                    status.HTTP_200_OK,
+                    RawIngestionResponse(
+                        status="ignored_batch",
+                        raw_record_id=None,
+                        data_quality=None,
+                        is_field_soil=None,
+                        median_record_id=None,
+                        raw_start_id=None,
+                        raw_end_id=None,
+                        batch_progress=0,
+                        batch_size=DEFAULT_BATCH_SIZE,
+                        should_measure=bool(device.is_measuring),
+                        sample_interval_ms=sample_interval_ms,
+                        control_epoch=current_epoch,
+                        accepted_seq=raw_input_seq,
+                        raw_count=0,
+                        batch_status=batch.sample_status,
+                        batch_id=batch.id,
+                        batch_seq=batch.batch_seq,
+                    ),
+                )
+
+    if (
+        batch.mode == "SINGLE_BATCH"
+        and target_epoch == current_epoch
+        and device.target_sample_count is not None
+    ):
         already_consumed = (
             db.query(RawTelemetryRecord)
             .filter(
                 RawTelemetryRecord.device_id == payload.device_id,
-                RawTelemetryRecord.control_epoch == current_epoch,
+                RawTelemetryRecord.control_epoch == target_epoch,
                 RawTelemetryRecord.median_record_id.is_not(None),
                 RawTelemetryRecord.data_quality != "HARDWARE_ERROR",
             )
@@ -363,38 +912,6 @@ def ingest_raw_sample(
         effective_batch_size = min(DEFAULT_BATCH_SIZE, remaining_target)
     else:
         effective_batch_size = DEFAULT_BATCH_SIZE
-
-    # Chống ghi trùng gói tin khi ESP32 retry cùng (device_id, control_epoch, sample_seq)
-    if payload.sample_seq is not None:
-        existing = (
-            db.query(RawTelemetryRecord)
-            .filter(
-                RawTelemetryRecord.device_id == payload.device_id,
-                RawTelemetryRecord.control_epoch == current_epoch,
-                RawTelemetryRecord.sample_seq == payload.sample_seq,
-            )
-            .first()
-        )
-        if existing is not None:
-            db.commit()
-            return (
-                status.HTTP_200_OK,
-                RawIngestionResponse(
-                    status="duplicate",
-                    raw_record_id=existing.id,
-                    data_quality=existing.data_quality,
-                    is_field_soil=bool(existing.is_field_soil),
-                    environment_label=existing.environment_label,
-                    median_record_id=existing.median_record_id,
-                    raw_start_id=None,
-                    raw_end_id=None,
-                    batch_progress=int(device.collected_in_batch or 0),
-                    batch_size=effective_batch_size,
-                    should_measure=bool(device.is_measuring),
-                    sample_interval_ms=int(device.sample_interval_ms or DEFAULT_SAMPLE_INTERVAL_MS),
-                    control_epoch=current_epoch,
-                ),
-            )
 
     active_session = (
         db.query(MeasurementSession)
@@ -440,31 +957,74 @@ def ingest_raw_sample(
         environment_type=env_type,
     )
 
-    raw_row = RawTelemetryRecord(
-        device_id=payload.device_id,
-        session_id=active_session.id if active_session else None,
-        control_epoch=current_epoch,
-        moisture=raw_dict["moisture"],
-        temperature=raw_dict["temperature"],
-        ec=raw_dict["ec"],
-        ph=raw_dict["ph"],
-        nitrogen=raw_dict["nitrogen"],
-        phosphorus=raw_dict["phosphorus"],
-        potassium=raw_dict["potassium"],
-        data_quality=data_quality,
-        is_field_soil=effective_is_field_soil,
-        sample_seq=payload.sample_seq,
-        environment_label=env_label,
-        median_record_id=None,
+    resolved_session_id = (
+        batch.session_id
+        if batch.session_id is not None
+        else (active_session.id if active_session is not None else None)
     )
-    if payload.timestamp is not None:
-        ts = payload.timestamp
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        raw_row.created_at = ts
+    created_at_val = measured_at if payload.timestamp is not None else now
 
-    db.add(raw_row)
-    db.flush()
+    insert_values = {
+        "device_id": payload.device_id,
+        "session_id": resolved_session_id,
+        "batch_id": batch.id,
+        "control_epoch": target_epoch,
+        "batch_seq": batch.batch_seq,
+        "moisture": raw_dict["moisture"],
+        "temperature": raw_dict["temperature"],
+        "ec": raw_dict["ec"],
+        "ph": raw_dict["ph"],
+        "nitrogen": raw_dict["nitrogen"],
+        "phosphorus": raw_dict["phosphorus"],
+        "potassium": raw_dict["potassium"],
+        "data_quality": data_quality,
+        "is_field_soil": effective_is_field_soil,
+        "sample_seq": effective_seq,
+        "environment_label": env_label,
+        "median_record_id": None,
+        "measured_at": measured_at,
+        "received_at": now,
+        "created_at": created_at_val,
+    }
+
+    # Chống ghi trùng gói tin idempotent bằng ON CONFLICT DO NOTHING
+    if effective_seq is not None:
+        stmt = (
+            pg_insert(RawTelemetryRecord)
+            .values(**insert_values)
+            .on_conflict_do_nothing(
+                index_elements=["device_id", "control_epoch", "sample_seq"],
+                index_where=text("sample_seq IS NOT NULL"),
+            )
+            .returning(RawTelemetryRecord.id)
+        )
+        raw_row_id = db.execute(stmt).scalar_one_or_none()
+        if raw_row_id is None:
+            existing = (
+                db.query(RawTelemetryRecord)
+                .filter(
+                    RawTelemetryRecord.device_id == payload.device_id,
+                    RawTelemetryRecord.control_epoch == target_epoch,
+                    RawTelemetryRecord.sample_seq == effective_seq,
+                )
+                .first()
+            )
+            if existing is not None:
+                return _build_duplicate_response(
+                    db=db,
+                    device=device,
+                    existing=existing,
+                    fallback_batch=batch,
+                    raw_input_seq=raw_input_seq,
+                    effective_batch_size=effective_batch_size,
+                    target_epoch=target_epoch,
+                    current_epoch=current_epoch,
+                )
+    else:
+        raw_row = RawTelemetryRecord(**insert_values)
+        db.add(raw_row)
+        db.flush()
+        raw_row_id = raw_row.id
 
     median_record_id: Optional[int] = None
     raw_start_id: Optional[int] = None
@@ -472,23 +1032,23 @@ def ingest_raw_sample(
     ai_trigger_record_id: Optional[int] = None
     batch_just_completed = False
     auto_boundary_rebuilt = False
-    progress_out = int(device.collected_in_batch or 0)
+
+    unconsumed = (
+        db.query(RawTelemetryRecord)
+        .filter(
+            RawTelemetryRecord.batch_id == batch.id,
+            RawTelemetryRecord.median_record_id.is_(None),
+            RawTelemetryRecord.data_quality != "HARDWARE_ERROR",
+        )
+        .order_by(asc(RawTelemetryRecord.measured_at), asc(RawTelemetryRecord.id))
+        .all()
+    )
+    remaining_unconsumed = len(unconsumed)
+    raw_count_out = remaining_unconsumed
+    progress_out = remaining_unconsumed
 
     # Chỉ bỏ qua HARDWARE_ERROR khỏi bộ đếm & phép tính trung vị (nhưng vẫn giữ dòng thô để debug)
     if data_quality != "HARDWARE_ERROR":
-        unconsumed = (
-            db.query(RawTelemetryRecord)
-            .filter(
-                RawTelemetryRecord.device_id == payload.device_id,
-                RawTelemetryRecord.control_epoch == current_epoch,
-                RawTelemetryRecord.median_record_id.is_(None),
-                RawTelemetryRecord.data_quality != "HARDWARE_ERROR",
-            )
-            .order_by(asc(RawTelemetryRecord.id))
-            .all()
-        )
-
-        remaining_unconsumed = len(unconsumed)
         if len(unconsumed) >= effective_batch_size:
             batch_rows = unconsumed[:effective_batch_size]
             med_raw = {
@@ -504,14 +1064,18 @@ def ingest_raw_sample(
             batch_is_field_soil = all(bool(r.is_field_soil) for r in batch_rows)
             calibrated = apply_calibration(med_raw, device.calibration_config)
 
-            lat = None
-            lon = None
-            loc_acc = None
-            loc_source = None
-            loc_label = None
-            loc_at = None
+            row_times = [_normalize_utc(r.measured_at or r.created_at) for r in batch_rows]
+            started_at = min(row_times)
+            completed_at = max(row_times)
+
+            lat: Optional[float] = None
+            lon: Optional[float] = None
+            loc_acc: Optional[float] = None
+            loc_source: Optional[str] = None
+            loc_label: Optional[str] = None
+            loc_at: Optional[datetime] = None
             is_pinned_point = False
-            rec_zone_id = device.zone_id
+            rec_zone_id = batch.zone_id if batch.zone_id is not None else device.zone_id
 
             if device.deployment_mode == "FIXED" and device.latitude is not None and device.longitude is not None:
                 lat = device.latitude
@@ -521,7 +1085,11 @@ def ingest_raw_sample(
                 loc_at = now
                 is_pinned_point = False
                 rec_zone_id = device.zone_id
-            elif isinstance(device.current_location, dict):
+            elif (
+                isinstance(device.current_location, dict)
+                and batch.location_status not in {"PENDING_GPS", "DRAFT"}
+                and (batch.batch_seq == 0 or batch.location_status == "CONFIRMED")
+            ):
                 cur = device.current_location
                 if cur.get("latitude") is not None and cur.get("longitude") is not None:
                     parsed_loc_at: Optional[datetime] = None
@@ -547,18 +1115,37 @@ def ingest_raw_sample(
                         loc_label = cur.get("location_label") or env_label
                         loc_at = parsed_loc_at
                         is_pinned_point = True
-                        rec_zone_id = cur.get("zone_id") if cur.get("zone_id") is not None else device.zone_id
+                        rec_zone_id = cur.get("zone_id") if cur.get("zone_id") is not None else rec_zone_id
+                        # Đồng bộ tọa độ đã chốt trên SoilBatch khi dùng luồng legacy checkin/control
+                        batch.lat = lat
+                        batch.lon = lon
+                        batch.accuracy_m = loc_acc
+                        batch.coord_source = _normalize_coord_source(loc_source)
+                        batch.location_status = "CONFIRMED"
                         if cur.get("one_shot", True):
                             device.current_location = None
                     else:
                         device.current_location = None
+                        batch.lat = None
+                        batch.lon = None
+                        batch.accuracy_m = None
+                        batch.coord_source = None
+                        batch.location_status = "UNLOCATED"
+            elif batch.location_status == "CONFIRMED" and batch.lat is not None and batch.lon is not None:
+                lat = round(float(batch.lat), 7)
+                lon = round(float(batch.lon), 7)
+                loc_acc = batch.accuracy_m
+                loc_source = batch.coord_source or "gps_filtered"
+                loc_label = env_label
+                loc_at = now
+                is_pinned_point = True
 
-            raw_start_id = batch_rows[0].id
-            raw_end_id = batch_rows[-1].id
+            raw_start_id = min(r.id for r in batch_rows)
+            raw_end_id = max(r.id for r in batch_rows)
 
             median_rec = TelemetryRecord(
                 device_id=payload.device_id,
-                session_id=active_session.id if active_session else None,
+                session_id=resolved_session_id,
                 zone_id=rec_zone_id,
                 moisture=med_raw["moisture"],
                 temperature=med_raw["temperature"],
@@ -587,6 +1174,12 @@ def ingest_raw_sample(
             db.add(median_rec)
             db.flush()
 
+            batch.telemetry_record_id = median_rec.id
+            batch.started_at = started_at
+            batch.completed_at = completed_at
+            batch.sample_status = "READY"
+            batch.updated_at = now
+
             if (
                 median_rec.latitude is not None
                 and median_rec.longitude is not None
@@ -602,15 +1195,22 @@ def ingest_raw_sample(
             median_record_id = median_rec.id
             batch_just_completed = True
             remaining_unconsumed = len(unconsumed) - len(batch_rows)
+            raw_count_out = len(batch_rows)
 
+            # Chạy AI nền kể cả khi batch chưa có tọa độ (UNLOCATED / PENDING_GPS / DRAFT)
             if batch_quality == "VALID" and batch_is_field_soil:
                 ai_trigger_record_id = median_rec.id
 
-        device.collected_in_batch = remaining_unconsumed
+        if target_epoch == current_epoch:
+            device.collected_in_batch = remaining_unconsumed
         progress_out = effective_batch_size if batch_just_completed else remaining_unconsumed
 
-        # Tự tắt nếu hoàn thành lô SINGLE_BATCH
-        if device.target_sample_count is not None:
+        # Chỉ hạ device.is_measuring khi SINGLE_BATCH hoàn thành đúng current_epoch
+        if (
+            batch.mode == "SINGLE_BATCH"
+            and target_epoch == current_epoch
+            and device.target_sample_count is not None
+        ):
             total_valid_in_epoch = (
                 db.query(RawTelemetryRecord)
                 .filter(
@@ -624,19 +1224,23 @@ def ingest_raw_sample(
                 device.is_measuring = False
                 device.target_sample_count = None
                 device.collected_in_batch = 0
-                device.control_epoch = current_epoch + 1
                 device.current_location = None
 
     db.commit()
 
     if ai_trigger_record_id is not None:
-        background_tasks.add_task(run_and_persist_ai_evaluation, ai_trigger_record_id, payload.device_id, db.get_bind())
+        background_tasks.add_task(
+            run_and_persist_ai_evaluation,
+            ai_trigger_record_id,
+            payload.device_id,
+            db.get_bind(),
+        )
 
     return (
         status.HTTP_201_CREATED,
         RawIngestionResponse(
             status="recorded",
-            raw_record_id=raw_row.id,
+            raw_record_id=raw_row_id,
             data_quality=data_quality,
             is_field_soil=effective_is_field_soil,
             environment_label=env_label,
@@ -646,9 +1250,14 @@ def ingest_raw_sample(
             batch_progress=progress_out,
             batch_size=effective_batch_size,
             should_measure=bool(device.is_measuring),
-            sample_interval_ms=int(device.sample_interval_ms or DEFAULT_SAMPLE_INTERVAL_MS),
+            sample_interval_ms=sample_interval_ms,
             control_epoch=int(device.control_epoch or 1),
             auto_boundary_rebuilt=auto_boundary_rebuilt,
+            accepted_seq=raw_input_seq,
+            raw_count=raw_count_out,
+            batch_status=batch.sample_status,
+            batch_id=batch.id,
+            batch_seq=batch.batch_seq,
         ),
     )
 
