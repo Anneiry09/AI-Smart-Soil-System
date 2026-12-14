@@ -1,0 +1,93 @@
+name: Build iOS Unsigned IPA (Sideloadly)
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_root:
+        description: 'API_ROOT URL (mặc định trỏ HTTPS VPS)'
+        required: false
+        default: 'https://smartsoil.duckdns.org/api/v1'
+        type: string
+      fallback_api_root:
+        description: 'FALLBACK_API_ROOT URL (tùy chọn, để trống nếu không dùng)'
+        required: false
+        default: ''
+        type: string
+  push:
+    tags:
+      - 'ios-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios-ipa:
+    name: Build Unsigned IPA
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mobile-app
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.7'
+          channel: 'stable'
+          cache: true
+
+      - name: Install Dart & Flutter dependencies
+        run: flutter pub get
+
+      - name: Analyze & run Flutter unit tests
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Build iOS release (no codesign)
+        env:
+          API_ROOT: ${{ inputs.api_root || 'https://smartsoil.duckdns.org/api/v1' }}
+          FALLBACK_API_ROOT: ${{ inputs.fallback_api_root || '' }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        run: |
+          set -euo pipefail
+          DART_DEFINES=(--dart-define="API_ROOT=${API_ROOT}")
+          if [ -n "${FALLBACK_API_ROOT}" ]; then
+            DART_DEFINES+=(--dart-define="FALLBACK_API_ROOT=${FALLBACK_API_ROOT}")
+          fi
+          if [ -n "${ADMIN_API_KEY}" ]; then
+            DART_DEFINES+=(--dart-define="ADMIN_API_KEY=${ADMIN_API_KEY}")
+          fi
+          flutter build ios --release --no-codesign "${DART_DEFINES[@]}"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/ios/iphoneos/Runner.app"
+          if [ ! -d "${APP_PATH}" ]; then
+            echo "Không tìm thấy ${APP_PATH} sau khi build." >&2
+            exit 1
+          fi
+          STAGE_DIR="build/ios/ipa-stage"
+          IPA_OUT="build/ios/SmartSoilAI-ios-unsigned.ipa"
+          rm -rf "${STAGE_DIR}" "${IPA_OUT}"
+          mkdir -p "${STAGE_DIR}/Payload"
+          ditto "${APP_PATH}" "${STAGE_DIR}/Payload/Runner.app"
+          (cd "${STAGE_DIR}" && zip -r -y -9 "../SmartSoilAI-ios-unsigned.ipa" Payload)
+          ls -lh "${IPA_OUT}"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartSoilAI-ios-unsigned-run-${{ github.run_number }}
+          path: mobile-app/build/ios/SmartSoilAI-ios-unsigned.ipa
+          retention-days: 14
+          if-no-files-found: error

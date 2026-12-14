@@ -11,7 +11,7 @@ import '../models/zone_map_summary.dart';
 class ApiService {
   static const String primaryRoot = String.fromEnvironment(
     'API_ROOT',
-    defaultValue: 'http://smartsoil.duckdns.org/api/v1',
+    defaultValue: 'https://smartsoil.duckdns.org/api/v1',
   );
   static const String fallbackRoot = String.fromEnvironment(
     'FALLBACK_API_ROOT',
