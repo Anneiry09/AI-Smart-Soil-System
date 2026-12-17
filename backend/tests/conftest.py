@@ -54,12 +54,17 @@ def resolve_test_database_url(raw_url: str | None = None) -> str:
     return url_str
 
 
+os.environ.setdefault("JWT_SECRET_KEY", "pytest-smart-soil-jwt-secret-key-32bytes!")
 _load_backend_env_defaults()
 TEST_DB_URL = resolve_test_database_url()
 # Gán DATABASE_URL = TEST_DATABASE_URL TRƯỚC khi import app/config/database để lifespan không chạm DB thật
 os.environ["DATABASE_URL"] = TEST_DB_URL
 os.environ["ADMIN_API_KEY"] = ""
 os.environ["ENFORCE_DEVICE_KEY"] = "false"
+if not os.environ.get("JWT_SECRET_KEY", "").strip():
+    os.environ["JWT_SECRET_KEY"] = "pytest-smart-soil-jwt-secret-key-32bytes!"
+os.environ["ADMIN_SEED_EMAIL"] = ""
+os.environ["ADMIN_SEED_PASSWORD"] = ""
 
 from app.core.database import Base, engine as app_engine, get_db  # noqa: E402
 import app.modules.auth.models  # noqa: E402, F401

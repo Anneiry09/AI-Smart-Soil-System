@@ -43,6 +43,19 @@ class Settings:
     AUTO_CREATE_TABLES: bool = os.getenv("AUTO_CREATE_TABLES", "false").strip().lower() in ("1", "true", "yes")
     DB_POOL_SIZE: int = int(os.getenv("DB_POOL_SIZE", "5"))
     ADMIN_API_KEY: str = os.getenv("ADMIN_API_KEY", "").strip()
+    JWT_SECRET_KEY: str = (
+        os.getenv("JWT_SECRET_KEY", "").strip()
+        or "dev-smartsoil-jwt-secret-change-in-production-32b"
+    )
+    JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256").strip() or "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
+    REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "14"))
+    ADMIN_SEED_EMAIL: str = os.getenv("ADMIN_SEED_EMAIL", "").strip()
+    ADMIN_SEED_PASSWORD: str = os.getenv("ADMIN_SEED_PASSWORD", "").strip()
+    ADMIN_SEED_FULL_NAME: str = (
+        os.getenv("ADMIN_SEED_FULL_NAME", "Quản trị viên Hệ thống").strip()
+        or "Quản trị viên Hệ thống"
+    )
     CORS_ALLOW_ORIGINS: List[str] = _parse_cors_origins(
         os.getenv(
             "CORS_ALLOW_ORIGINS",

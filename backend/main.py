@@ -6,7 +6,9 @@ from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
 
 from app.core.config import settings
-from app.core.database import engine, Base
+from app.core.database import engine, Base, SessionLocal
+from app.modules.auth.router import router as auth_router
+from app.modules.auth.service import seed_default_admin
 from app.modules.telemetry.router import router as telemetry_router
 from app.modules.telemetry.batches_router import router as batches_router
 from app.modules.telemetry.sessions_router import router as sessions_router
@@ -28,6 +30,11 @@ async def lifespan(app: FastAPI):
     # Chỉ tự động tạo bảng khi bật AUTO_CREATE_TABLES=true (production dùng Alembic)
     if settings.AUTO_CREATE_TABLES:
         Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+    try:
+        seed_default_admin(db)
+    finally:
+        db.close()
     print("\n" + "=" * 54)
     print("  AI Smart Soil System da san sang!")
     print("  -> Dashboard Local : http://127.0.0.1:8000")
@@ -54,7 +61,8 @@ app.add_middleware(
 os.makedirs(STATIC_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-# Đăng ký router telemetry, recommendations và soil_ai
+# Đăng ký router auth, telemetry, recommendations và soil_ai
+app.include_router(auth_router, prefix="/api/v1")
 app.include_router(telemetry_router, prefix="/api/v1")
 app.include_router(batches_router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")
