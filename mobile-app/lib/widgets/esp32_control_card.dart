@@ -7,6 +7,7 @@ import '../utils/farmer_labels.dart';
 class Esp32ControlCard extends StatefulWidget {
   final DeviceControlState? state;
   final bool isBusy;
+  final bool isEnabled;
   final List<FarmZoneItem> zones;
   final int? selectedZoneId;
   final ValueChanged<int?>? onZoneChanged;
@@ -27,6 +28,7 @@ class Esp32ControlCard extends StatefulWidget {
     super.key,
     required this.state,
     required this.isBusy,
+    this.isEnabled = true,
     this.zones = const [],
     this.selectedZoneId,
     this.onZoneChanged,
@@ -44,23 +46,18 @@ class Esp32ControlCard extends StatefulWidget {
 }
 
 class _Esp32ControlCardState extends State<Esp32ControlCard> {
-  static const List<(String, bool)> _quickSuggestions = [
-    ('Đất vườn thực tế', true),
-    ('Gốc cây bệnh', true),
-    ('Vùng trũng', true),
-    ('Nước máy test', false),
-    ('Nước cất', false),
-    ('Ngoài không khí', false),
+  static const List<String> _quickSuggestions = [
+    'Đất vườn thực tế',
+    'Gốc cây bệnh',
+    'Vùng trũng',
   ];
 
-  late bool _isFieldSoil;
   late TextEditingController _envLabelCtrl;
   bool _userDirty = false;
 
   @override
   void initState() {
     super.initState();
-    _isFieldSoil = widget.state?.isFieldSoil ?? true;
     _envLabelCtrl = TextEditingController(
       text: widget.state?.currentEnvironmentLabel ?? 'Đất trồng thực tế',
     );
@@ -71,7 +68,6 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
     super.didUpdateWidget(oldWidget);
     final nextState = widget.state;
     if (nextState != null && !_userDirty) {
-      _isFieldSoil = nextState.isFieldSoil;
       if (nextState.currentEnvironmentLabel != null &&
           nextState.currentEnvironmentLabel!.isNotEmpty) {
         _envLabelCtrl.text = nextState.currentEnvironmentLabel!;
@@ -89,7 +85,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
     await widget.onCommand(
       action,
       targetCount,
-      _isFieldSoil,
+      true,
       _envLabelCtrl.text.trim(),
     );
     if (mounted) {
@@ -222,48 +218,6 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
                     ),
                     const SizedBox(height: 16),
                     const Divider(),
-                    const SizedBox(height: 8),
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      activeTrackColor: AppColors.botanical,
-                      title: const Text(
-                        'Đất trồng thực tế (chạy AI)',
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.inkPrimary,
-                        ),
-                      ),
-                      subtitle: Text(
-                        _isFieldSoil
-                            ? 'Dùng kết quả này để AI chẩn đoán và gợi ý chăm sóc'
-                            : 'Mẫu thử nghiệm — chỉ lưu số đo, không chạy AI',
-                        style: const TextStyle(
-                          fontSize: 15,
-                          color: AppColors.inkSecondary,
-                        ),
-                      ),
-                      value: _isFieldSoil,
-                      onChanged: widget.isBusy
-                          ? null
-                          : (val) {
-                              if (mounted) {
-                                setState(() {
-                                  _userDirty = true;
-                                  _isFieldSoil = val;
-                                  final cur = _envLabelCtrl.text.trim();
-                                  if (cur.isEmpty ||
-                                      cur == 'Đất trồng thực tế' ||
-                                      cur == 'Mẫu thử nghiệm') {
-                                    _envLabelCtrl.text = val
-                                        ? 'Đất trồng thực tế'
-                                        : 'Mẫu thử nghiệm';
-                                  }
-                                });
-                              }
-                              setSheetState(() {});
-                            },
-                    ),
                     const SizedBox(height: 10),
                     TextField(
                       controller: _envLabelCtrl,
@@ -280,7 +234,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
                         setSheetState(() {});
                       },
                       decoration: const InputDecoration(
-                        labelText: 'Nhãn môi trường đo',
+                        labelText: 'Nhãn vị trí hoặc loại đất',
                         hintText: 'Ví dụ: Gốc sầu riêng vàng lá',
                         labelStyle: TextStyle(
                           fontSize: 15,
@@ -303,9 +257,9 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
                       runSpacing: 8,
                       children: _quickSuggestions
                           .map(
-                            (item) => ActionChip(
+                            (label) => ActionChip(
                               label: Text(
-                                item.$1,
+                                label,
                                 style: const TextStyle(
                                   fontSize: 15,
                                   color: AppColors.inkPrimary,
@@ -315,14 +269,13 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
                                 horizontal: 8,
                                 vertical: 6,
                               ),
-                              onPressed: widget.isBusy
+                              onPressed: (widget.isBusy || !widget.isEnabled)
                                   ? null
                                   : () {
                                       if (mounted) {
                                         setState(() {
                                           _userDirty = true;
-                                          _envLabelCtrl.text = item.$1;
-                                          _isFieldSoil = item.$2;
+                                          _envLabelCtrl.text = label;
                                         });
                                       }
                                       setSheetState(() {});
@@ -362,14 +315,17 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
   Widget _buildIdleBody(BuildContext context) {
     final envSummary = _envLabelCtrl.text.trim().isNotEmpty
         ? _envLabelCtrl.text.trim()
-        : (_isFieldSoil ? 'Đất trồng thực tế' : 'Mẫu thử nghiệm');
+        : 'Đất trồng thực tế';
+    final bool canTrigger = widget.isEnabled && !widget.isBusy;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text(
-          FarmerLabels.measurePreHint,
-          style: TextStyle(
+        Text(
+          widget.isEnabled
+              ? FarmerLabels.measurePreHint
+              : 'Hãy kết nối máy đo bằng mã QR trước khi bấm đo đất.',
+          style: const TextStyle(
             fontSize: 15,
             height: 1.35,
             color: AppColors.inkSecondary,
@@ -377,6 +333,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
         ),
         const SizedBox(height: 14),
         ElevatedButton.icon(
+          key: const Key('measure-primary-cta'),
           style: ElevatedButton.styleFrom(
             backgroundColor: AppColors.botanical,
             foregroundColor: Colors.white,
@@ -389,7 +346,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
               fontWeight: FontWeight.w700,
             ),
           ),
-          onPressed: widget.isBusy ? null : () => _trigger('start_batch', 10),
+          onPressed: canTrigger ? () => _trigger('start_batch', 10) : null,
           icon: const Icon(Icons.sensors_rounded, size: 24),
           label: const Text(FarmerLabels.measurePrimaryCta),
         ),
@@ -474,7 +431,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              onPressed: widget.isBusy ? null : _openSettingsSheet,
+              onPressed: canTrigger ? _openSettingsSheet : null,
               icon: const Icon(Icons.tune_rounded, size: 19),
               label: const Text('Tùy chỉnh'),
             ),

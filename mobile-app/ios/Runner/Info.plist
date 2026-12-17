@@ -26,6 +26,8 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Ứng dụng cần quyền truy cập camera để quét mã QR trên hộp máy đo đất khi kết nối thiết bị.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Ứng dụng cần quyền truy cập vị trí chính xác (GPS) để gắn tọa độ cho từng điểm đo đất trên bản đồ trang trại.</string>
 	<key>UIApplicationSceneManifest</key>

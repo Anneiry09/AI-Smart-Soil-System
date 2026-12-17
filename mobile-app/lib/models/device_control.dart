@@ -33,7 +33,7 @@ class DeviceControlState {
 
   factory DeviceControlState.fromJson(Map<String, dynamic> json) {
     return DeviceControlState(
-      deviceId: (json['device_id'] ?? 'ESP32_SOIL_01').toString(),
+      deviceId: (json['device_id'] ?? '').toString(),
       isMeasuring: json['is_measuring'] == true,
       mode: (json['mode'] ?? 'OFF').toString(),
       targetSampleCount: (json['target_sample_count'] as num?)?.toInt(),
@@ -98,7 +98,7 @@ class RawSoilData {
     }
     return RawSoilData(
       id: (json['id'] as num).toInt(),
-      deviceId: (json['device_id'] ?? 'ESP32_SOIL_01').toString(),
+      deviceId: (json['device_id'] ?? '').toString(),
       controlEpoch: (json['control_epoch'] as num?)?.toInt() ?? 1,
       moisture: (json['moisture'] as num?)?.toDouble() ?? 0.0,
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.0,

@@ -65,15 +65,11 @@ jobs:
         env:
           API_ROOT: ${{ inputs.api_root || 'https://smartsoil.duckdns.org/api/v1' }}
           FALLBACK_API_ROOT: ${{ inputs.fallback_api_root || '' }}
-          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
         run: |
           set -euo pipefail
           DART_DEFINES=(--dart-define="API_ROOT=${API_ROOT}")
           if [ -n "${FALLBACK_API_ROOT}" ]; then
             DART_DEFINES+=(--dart-define="FALLBACK_API_ROOT=${FALLBACK_API_ROOT}")
-          fi
-          if [ -n "${ADMIN_API_KEY}" ]; then
-            DART_DEFINES+=(--dart-define="ADMIN_API_KEY=${ADMIN_API_KEY}")
           fi
           flutter build ios --release --no-codesign "${DART_DEFINES[@]}"
 

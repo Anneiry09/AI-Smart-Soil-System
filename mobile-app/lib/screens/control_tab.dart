@@ -1,14 +1,20 @@
 import 'package:flutter/material.dart';
+import '../models/auth_models.dart';
 import '../models/device_control.dart';
-import '../models/measurement_session.dart';
 import '../models/wifi_management.dart';
 import '../models/zone_map_summary.dart';
 import '../theme/app_theme.dart';
 import '../widgets/esp32_control_card.dart';
-import '../widgets/session_control_card.dart';
 import '../widgets/wifi_control_card.dart';
 
 class ControlTab extends StatelessWidget {
+  final bool hasActiveDevice;
+  final bool hasHistoricalData;
+  final List<OwnedDevice> ownedDevices;
+  final OwnedDevice? activeDevice;
+  final ValueChanged<String>? onSelectDevice;
+  final VoidCallback? onPairDevice;
+  final VoidCallback? onUnbindDevice;
   final DeviceControlState? controlState;
   final bool isControlBusy;
   final List<FarmZoneItem> zones;
@@ -20,8 +26,6 @@ class ControlTab extends StatelessWidget {
   final double? gpsAccuracyM;
   final bool gpsReducedAccuracy;
   final bool gpsAvailable;
-  final MeasurementSession? activeSession;
-  final bool isSessionBusy;
   final WifiOverview? wifiOverview;
   final bool isWifiBusy;
   final Future<void> Function(
@@ -30,8 +34,6 @@ class ControlTab extends StatelessWidget {
     bool isFieldSoil,
     String envLabel,
   ) onDeviceCommand;
-  final Future<bool> Function(String name, bool isFieldSoil) onStartSession;
-  final Future<void> Function(int sessionId) onStopSession;
   final Future<bool> Function(
     String action,
     String ssid,
@@ -42,6 +44,13 @@ class ControlTab extends StatelessWidget {
 
   const ControlTab({
     super.key,
+    this.hasActiveDevice = true,
+    this.hasHistoricalData = false,
+    this.ownedDevices = const [],
+    this.activeDevice,
+    this.onSelectDevice,
+    this.onPairDevice,
+    this.onUnbindDevice,
     required this.controlState,
     required this.isControlBusy,
     this.zones = const [],
@@ -53,16 +62,155 @@ class ControlTab extends StatelessWidget {
     this.gpsAccuracyM,
     this.gpsReducedAccuracy = false,
     this.gpsAvailable = true,
-    required this.activeSession,
-    required this.isSessionBusy,
     this.wifiOverview,
     this.isWifiBusy = false,
     required this.onDeviceCommand,
-    required this.onStartSession,
-    required this.onStopSession,
     this.onWifiCommand,
     required this.onRefresh,
   });
+
+  Widget _buildDeviceOwnershipCard(BuildContext context) {
+    if (!hasActiveDevice) {
+      final isHistoryMode = hasHistoricalData;
+      return SurfaceCard(
+        padding: const EdgeInsets.all(16),
+        backgroundColor: isHistoryMode ? AppColors.warningBg : AppColors.surface,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  isHistoryMode ? Icons.history_rounded : Icons.qr_code_scanner_rounded,
+                  color: isHistoryMode ? AppColors.warningDot : AppColors.water,
+                  size: 22,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isHistoryMode
+                        ? 'Thiết bị đã ngắt kết nối — Đang xem dữ liệu lịch sử'
+                        : 'Chưa có máy đo được kết nối',
+                    style: const TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.inkPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              isHistoryMode
+                  ? 'Các nút bấm đo trực tiếp tạm khóa. Quét mã QR trên hộp máy đo mới để tiếp tục đo ngoài vườn.'
+                  : 'Quét mã QR dán trên hộp máy đo hoặc nhập mã ghép nối (ví dụ NT-8492K7) để bắt đầu sử dụng.',
+              style: const TextStyle(
+                fontSize: 13.5,
+                color: AppColors.inkSecondary,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 12),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 48),
+                backgroundColor: AppColors.botanical,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: onPairDevice,
+              icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
+              label: const Text('Kết nối thiết bị (Quét QR)'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final current = activeDevice ?? (ownedDevices.isNotEmpty ? ownedDevices.first : null);
+    return SurfaceCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.memory_rounded, color: AppColors.botanical, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  current?.displayLabel ?? 'Máy đo đang kết nối',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.inkPrimary,
+                  ),
+                ),
+              ),
+              if (current != null)
+                StatusPill(
+                  label: current.isOnline ? 'Trực tuyến' : 'Ngoại tuyến',
+                  tone: current.isOnline ? StatusTone.optimal : StatusTone.neutral,
+                  showDot: true,
+                ),
+            ],
+          ),
+          if (ownedDevices.length > 1 && current != null) ...[
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              key: ValueKey<String>('dev-${current.deviceId}-${ownedDevices.length}'),
+              initialValue: current.deviceId,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Chọn máy đo đang thao tác',
+                contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              ),
+              items: ownedDevices
+                  .map(
+                    (d) => DropdownMenuItem<String>(
+                      value: d.deviceId,
+                      child: Text(
+                        d.displayLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (val) {
+                if (val != null) onSelectDevice?.call(val);
+              },
+            ),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (onPairDevice != null)
+                OutlinedButton.icon(
+                  onPressed: onPairDevice,
+                  icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                  label: const Text('Kết nối thêm máy'),
+                ),
+              if (onUnbindDevice != null)
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.dangerInk,
+                    side: const BorderSide(color: AppColors.dangerBorder),
+                  ),
+                  onPressed: onUnbindDevice,
+                  icon: const Icon(Icons.link_off_rounded, size: 18),
+                  label: const Text('Hủy kết nối thiết bị'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -73,9 +221,14 @@ class ControlTab extends StatelessWidget {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
         children: [
+          if (!hasActiveDevice || ownedDevices.isNotEmpty || onPairDevice != null || onUnbindDevice != null) ...[
+            _buildDeviceOwnershipCard(context),
+            const SizedBox(height: 16),
+          ],
           Esp32ControlCard(
-            state: controlState,
+            state: hasActiveDevice ? controlState : null,
             isBusy: isControlBusy,
+            isEnabled: hasActiveDevice,
             zones: zones,
             selectedZoneId: selectedZoneId,
             onZoneChanged: onZoneChanged,
@@ -88,18 +241,12 @@ class ControlTab extends StatelessWidget {
             onCommand: onDeviceCommand,
           ),
           const SizedBox(height: 16),
-          SessionControlCard(
-            activeSession: activeSession,
-            isBusy: isSessionBusy,
-            onStart: onStartSession,
-            onStop: onStopSession,
-          ),
-          const SizedBox(height: 16),
           WifiControlCard(
-            overview: wifiOverview,
-            isBusy: isWifiBusy,
-            onWifiCommand: onWifiCommand ??
-                (String _, String _, String? _, bool _) async => false,
+            overview: hasActiveDevice ? wifiOverview : null,
+            isBusy: isWifiBusy || !hasActiveDevice,
+            onWifiCommand: hasActiveDevice && onWifiCommand != null
+                ? onWifiCommand!
+                : (String _, String _, String? _, bool _) async => false,
           ),
         ],
       ),

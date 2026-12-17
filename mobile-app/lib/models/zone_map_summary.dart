@@ -136,7 +136,7 @@ class ZoneMapPoint {
         (json['is_pinned_point'] == true ? 'PORTABLE' : 'FIXED');
     return ZoneMapPoint(
       recordId: ((json['record_id'] ?? json['id']) as num?)?.toInt() ?? 0,
-      deviceId: (json['device_id'] ?? 'ESP32_SOIL_01').toString(),
+      deviceId: (json['device_id'] ?? '').toString(),
       mode: modeValue.toString(),
       pointLabel: json['point_label']?.toString(),
       latitude: (json['latitude'] as num).toDouble(),

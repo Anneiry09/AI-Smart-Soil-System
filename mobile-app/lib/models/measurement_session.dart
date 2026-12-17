@@ -30,7 +30,7 @@ class MeasurementSession {
 
     return MeasurementSession(
       id: (json['id'] as num).toInt(),
-      deviceId: json['device_id']?.toString() ?? 'ESP32_SOIL_01',
+      deviceId: json['device_id']?.toString() ?? '',
       sessionName: json['session_name']?.toString() ?? '',
       environmentType: json['environment_type']?.toString() ?? 'field_production',
       isFieldSoil: json['is_field_soil'] != false,

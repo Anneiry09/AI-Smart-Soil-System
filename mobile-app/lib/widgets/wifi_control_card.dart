@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/wifi_management.dart';
 import '../theme/app_theme.dart';
+import 'app_toast.dart';
 import '../utils/qr_matrix.dart';
 
 class WifiControlCard extends StatefulWidget {
@@ -62,34 +63,30 @@ class _WifiControlCardState extends State<WifiControlCard> {
   }
 
   Future<void> _submitForm(String action) async {
-    final messenger = ScaffoldMessenger.of(context);
     final ssid = _ssidController.text.trim();
     final password = _passwordController.text;
 
     if (ssid.isEmpty) {
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('Vui lòng nhập tên mạng Wi-Fi 2.4 GHz (SSID).'),
-          backgroundColor: AppColors.warningDot,
-        ),
+      AppToast.show(
+        context,
+        'Vui lòng nhập tên mạng Wi-Fi 2.4 GHz (SSID).',
+        tone: AppToastTone.warning,
       );
       return;
     }
     if (utf8.encode(ssid).length > 32) {
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('Tên Wi-Fi (SSID) tối đa 32 byte UTF-8.'),
-          backgroundColor: AppColors.warningDot,
-        ),
+      AppToast.show(
+        context,
+        'Tên Wi-Fi (SSID) tối đa 32 byte UTF-8.',
+        tone: AppToastTone.warning,
       );
       return;
     }
     if (password.isNotEmpty && (password.length < 8 || password.length > 63)) {
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('Mật khẩu Wi-Fi để trống (mạng mở) hoặc dài 8–63 ký tự.'),
-          backgroundColor: AppColors.warningDot,
-        ),
+      AppToast.show(
+        context,
+        'Mật khẩu Wi-Fi để trống (mạng mở) hoặc dài 8–63 ký tự.',
+        tone: AppToastTone.warning,
       );
       return;
     }
@@ -138,27 +135,22 @@ class _WifiControlCardState extends State<WifiControlCard> {
   }
 
   Future<void> _openWifiSettings() async {
-    final messenger = ScaffoldMessenger.of(context);
     try {
       await _wifiSettingsChannel.invokeMethod<void>('openWifiSettings');
     } on MissingPluginException {
       if (mounted) {
-        messenger.showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Nền tảng này không hỗ trợ mở nhanh Cài đặt Wi-Fi — hãy mở Cài đặt Wi-Fi thủ công.',
-            ),
-          ),
+        AppToast.show(
+          context,
+          'Nền tảng này không hỗ trợ mở nhanh Cài đặt Wi-Fi — hãy mở Cài đặt Wi-Fi thủ công.',
+          tone: AppToastTone.info,
         );
       }
     } on PlatformException catch (e) {
       if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(
-              e.message ?? 'Không mở được Cài đặt Wi-Fi — hãy mở thủ công trên thiết bị.',
-            ),
-          ),
+        AppToast.show(
+          context,
+          e.message ?? 'Không mở được Cài đặt Wi-Fi — hãy mở thủ công trên thiết bị.',
+          tone: AppToastTone.warning,
         );
       }
     }
@@ -263,16 +255,15 @@ class _WifiControlCardState extends State<WifiControlCard> {
                         Expanded(
                           child: OutlinedButton.icon(
                             onPressed: () async {
-                              final messenger = ScaffoldMessenger.of(context);
                               await Clipboard.setData(
                                 ClipboardData(text: apPassCtrl.text),
                               );
                               if (mounted) {
-                                messenger.showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Đã sao chép mật khẩu AP'),
-                                    duration: Duration(seconds: 2),
-                                  ),
+                                AppToast.show(
+                                  context,
+                                  'Đã sao chép mật khẩu AP',
+                                  tone: AppToastTone.success,
+                                  duration: const Duration(milliseconds: 1800),
                                 );
                               }
                             },
