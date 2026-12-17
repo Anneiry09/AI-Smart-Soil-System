@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.core.database import engine, Base, SessionLocal
 from app.modules.auth.router import router as auth_router
 from app.modules.auth.service import seed_default_admin
+from app.modules.devices.router import router as devices_router
 from app.modules.telemetry.router import router as telemetry_router
 from app.modules.telemetry.batches_router import router as batches_router
 from app.modules.telemetry.sessions_router import router as sessions_router
@@ -61,8 +62,9 @@ app.add_middleware(
 os.makedirs(STATIC_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-# Đăng ký router auth, telemetry, recommendations và soil_ai
+# Đăng ký router auth, devices, telemetry, recommendations và soil_ai
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(devices_router, prefix="/api/v1")
 app.include_router(telemetry_router, prefix="/api/v1")
 app.include_router(batches_router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")
