@@ -22,6 +22,9 @@ from app.core.database import engine as default_engine  # noqa: E402
 
 DATA_TABLES_ORDER = [
     "raw_telemetry_records",
+    "soil_batches",
+    "device_wifi_commands",
+    "device_ownership_logs",
     "care_actions",
     "ai_evaluations",
     "telemetry_records",
@@ -35,7 +38,11 @@ ENTITY_TABLES_ORDER = [
 ]
 
 
-def reset_all_data(db_engine: Engine, keep_devices: bool = False) -> Dict[str, int]:
+def reset_all_data(
+    db_engine: Engine,
+    keep_devices: bool = False,
+    keep_users: bool = True,
+) -> Dict[str, int]:
     """
     Xóa sạch dữ liệu trong các bảng và đặt lại bộ đếm ID về 1.
     Trả về số lượng bản ghi đã xóa ở từng bảng.
@@ -44,6 +51,8 @@ def reset_all_data(db_engine: Engine, keep_devices: bool = False) -> Dict[str, i
     target_tables = list(DATA_TABLES_ORDER)
     if not keep_devices:
         target_tables.extend(ENTITY_TABLES_ORDER)
+        if not keep_users:
+            target_tables.append("users")
     tables_to_clear = [t for t in target_tables if t in existing_tables]
 
     deleted_counts: Dict[str, int] = {}
@@ -79,13 +88,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Xóa sạch toàn bộ dữ liệu trong Database (yêu cầu --confirm).")
     parser.add_argument("--confirm", action="store_true", help="Bắt buộc xác nhận trước khi xóa dữ liệu")
     parser.add_argument("--keep-devices", action="store_true", help="Giữ lại danh sách devices/zones/farms")
+    parser.add_argument(
+        "--keep-users",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Giữ lại bảng users (mặc định: giữ; truyền --no-keep-users để xóa cả users khi không giữ devices)",
+    )
     args = parser.parse_args()
 
     if not args.confirm:
         print("[ABORT] Vui lòng truyền thêm cờ --confirm để xác nhận xóa toàn bộ dữ liệu!")
         sys.exit(1)
 
-    summary = reset_all_data(default_engine, keep_devices=args.keep_devices)
+    summary = reset_all_data(
+        default_engine,
+        keep_devices=args.keep_devices,
+        keep_users=args.keep_users,
+    )
     print(f"[OK] Đã làm sạch Database ({default_engine.dialect.name}):", summary)
 
 

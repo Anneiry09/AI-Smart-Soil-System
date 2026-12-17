@@ -62,6 +62,7 @@ os.environ["ADMIN_API_KEY"] = ""
 os.environ["ENFORCE_DEVICE_KEY"] = "false"
 
 from app.core.database import Base, engine as app_engine, get_db  # noqa: E402
+import app.modules.auth.models  # noqa: E402, F401
 import app.modules.farms.models  # noqa: E402, F401
 import app.modules.telemetry.models  # noqa: E402, F401
 import app.modules.telemetry.session_models  # noqa: E402, F401

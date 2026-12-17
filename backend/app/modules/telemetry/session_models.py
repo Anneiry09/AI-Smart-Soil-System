@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func, text, true
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, desc, func, text, true
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
@@ -19,6 +19,11 @@ class MeasurementSession(Base):
         nullable=False,
         index=True,
     )
+    owner_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     session_name: Mapped[str] = mapped_column(String(120), nullable=False)
     environment_type: Mapped[str] = mapped_column(String(40), nullable=False, default="field_production")
     is_field_soil: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
@@ -35,4 +40,5 @@ class MeasurementSession(Base):
             unique=True,
             postgresql_where=text("is_active = true"),
         ),
+        Index("idx_sessions_owner_started", "owner_user_id", desc("started_at")),
     )

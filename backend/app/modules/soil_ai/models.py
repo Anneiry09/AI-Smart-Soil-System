@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, desc, func
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JSONVariant
 
@@ -18,6 +18,9 @@ class AIEvaluation(Base):
     )
     device_id: Mapped[str] = mapped_column(
         String(50), ForeignKey("devices.device_id", onupdate="CASCADE"), nullable=False, index=True
+    )
+    owner_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     model_a_version: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     model_b_version: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
@@ -38,6 +41,7 @@ class AIEvaluation(Base):
     __table_args__ = (
         Index("idx_ai_eval_device_created", "device_id", "created_at"),
         Index("idx_ai_eval_telemetry_created", "telemetry_id", "created_at"),
+        Index("idx_ai_eval_owner_created", "owner_user_id", desc("created_at")),
     )
 
 

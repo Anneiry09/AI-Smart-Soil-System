@@ -14,6 +14,7 @@ from app.modules.farms.router import router as farms_router
 from app.modules.geo_map.router import router as geo_map_router
 from app.modules.recommendations.router import router as recommendations_router
 from app.modules.soil_ai.router import router as soil_ai_router
+import app.modules.auth.models  # noqa: F401
 import app.modules.farms.models  # noqa: F401
 import app.modules.telemetry.models  # noqa: F401
 import app.modules.telemetry.session_models  # noqa: F401
