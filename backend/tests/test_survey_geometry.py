@@ -16,6 +16,7 @@ from app.modules.farms.models import Device, Farm, Zone
 from app.modules.geo_map.survey_geometry import SurveyInputPoint, build_survey_area_geometry
 from app.modules.soil_ai.models import AIEvaluation
 from app.modules.telemetry.models import SoilBatch, TelemetryRecord
+from tests.conftest import create_auth_user
 
 BASE_LAT = 21.0285
 BASE_LON = 105.8542
@@ -287,7 +288,9 @@ def test_survey_geometry_accuracy_threshold_15m_vs_25m():
 
 def test_api_get_survey_area_integration(client, db_session):
     now = datetime.now(timezone.utc)
-    farm = Farm(name="Trang trại thử nghiệm AEQD")
+    owner, auth_headers = create_auth_user(db_session, email="survey.owner@smartsoil.vn")
+
+    farm = Farm(owner_user_id=owner.id, name="Trang trại thử nghiệm AEQD")
     db_session.add(farm)
     db_session.flush()
 
@@ -295,7 +298,13 @@ def test_api_get_survey_area_integration(client, db_session):
     db_session.add(zone)
     db_session.flush()
 
-    device = Device(device_id="ESP32_SURVEY_01", name="Survey Probe 01", zone_id=zone.id)
+    device = Device(
+        device_id="ESP32_SURVEY_01",
+        name="Survey Probe 01",
+        zone_id=zone.id,
+        owner_user_id=owner.id,
+        claimed_at=now,
+    )
     db_session.add(device)
     db_session.flush()
 
@@ -315,6 +324,7 @@ def test_api_get_survey_area_integration(client, db_session):
         lat, lon = _xy_to_latlon(dx_m, dy_m)
         rec = TelemetryRecord(
             device_id=device.device_id,
+            owner_user_id=owner.id,
             zone_id=zone.id,
             moisture=moisture,
             temperature=27.0,
@@ -333,6 +343,7 @@ def test_api_get_survey_area_integration(client, db_session):
 
         batch = SoilBatch(
             device_id=device.device_id,
+            owner_user_id=owner.id,
             control_epoch=1,
             batch_seq=seq,
             mode="SINGLE_BATCH",
@@ -355,6 +366,7 @@ def test_api_get_survey_area_integration(client, db_session):
                 AIEvaluation(
                     telemetry_id=rec.id,
                     device_id=device.device_id,
+                    owner_user_id=owner.id,
                     health_code="MODERATE",
                     health_score=70.0,
                     soil_profile_code="LOAM",
@@ -366,6 +378,7 @@ def test_api_get_survey_area_integration(client, db_session):
                 AIEvaluation(
                     telemetry_id=rec.id,
                     device_id=device.device_id,
+                    owner_user_id=owner.id,
                     health_code="GOOD",
                     health_score=88.5,
                     soil_profile_code="ALLUVIAL",
@@ -399,6 +412,7 @@ def test_api_get_survey_area_integration(client, db_session):
     resp = client.get(
         "/api/v1/map/survey-area",
         params={"zone_id": zone.id, "buffer_m": 1.5, "metric": "moisture"},
+        headers=auth_headers,
     )
     assert resp.status_code == 200, resp.text
     data = resp.json()

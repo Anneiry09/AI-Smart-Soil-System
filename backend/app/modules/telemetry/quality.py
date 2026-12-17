@@ -78,11 +78,12 @@ def apply_calibration(raw: Dict[str, Optional[float]], calibration_config: Optio
     m_off = float(cfg.get("moisture_offset", 0.0))
     t_off = float(cfg.get("temp_offset", 0.0))
     ph_off = float(cfg.get("ph_offset", 0.0))
+    ph_scale = float(cfg.get("ph_scale", 1.0))
     ec_scale = float(cfg.get("ec_scale", 1.0))
 
     moisture = round(max(0.0, min(100.0, float(raw["moisture"]) + m_off)), 2)
     temperature = round(float(raw["temperature"]) + t_off, 2)
-    ph = round(max(0.0, min(14.0, float(raw["ph"]) + ph_off)), 2)
+    ph = round(max(0.0, min(14.0, float(raw["ph"]) * ph_scale + ph_off)), 2)
     ec = round(max(0.0, float(raw["ec"]) * ec_scale), 2)
 
     return {

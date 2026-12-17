@@ -4,13 +4,15 @@ bắt buộc tên DB kết thúc bằng '_test' và ghi đè DATABASE_URL trư�
 chạm vào database production/dev chính.
 """
 
+from datetime import datetime, timezone
 import os
 import sys
+from typing import Dict, Optional, Tuple
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine.url import make_url
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
@@ -130,3 +132,95 @@ def client(test_engine, db_session):
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
+
+
+from app.core.security import (  # noqa: E402
+    create_access_token,
+    generate_claim_code,
+    generate_device_api_key,
+    hash_api_key,
+    hash_password,
+)
+from app.modules.auth.models import User  # noqa: E402
+from app.modules.farms.models import Device  # noqa: E402
+
+_CACHED_TEST_PASSWORD_HASH: Optional[str] = None
+
+
+def _fast_test_password_hash() -> str:
+    global _CACHED_TEST_PASSWORD_HASH
+    if _CACHED_TEST_PASSWORD_HASH is None:
+        _CACHED_TEST_PASSWORD_HASH = hash_password("TestPass#2026")
+    return _CACHED_TEST_PASSWORD_HASH
+
+
+def create_auth_user(
+    db_session: Session,
+    email: str = "farmer@smartsoil.vn",
+    role: str = "USER",
+    full_name: str = "Test Farmer",
+    is_active: bool = True,
+) -> Tuple[User, Dict[str, str]]:
+    """Tạo nhanh User kèm header Authorization Bearer JWT hợp lệ cho kiểm thử."""
+    user = User(
+        email=email.strip().lower(),
+        password_hash=_fast_test_password_hash(),
+        full_name=full_name,
+        role=role,
+        is_active=is_active,
+        token_version=1,
+    )
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+    token = create_access_token(user.id, user.role, user.token_version)
+    return user, {"Authorization": f"Bearer {token}"}
+
+
+def seed_devices_for_user(
+    db_session: Session,
+    owner: Optional[User],
+    *device_ids: str,
+    issue_api_key: bool = False,
+) -> Dict[str, Tuple[Device, Optional[str]]]:
+    """Đăng ký sẵn (và gán quyền sở hữu nếu có owner) cho danh sách thiết bị ESP32 trong test."""
+    now = datetime.now(timezone.utc)
+    out: Dict[str, Tuple[Device, Optional[str]]] = {}
+    for did in device_ids:
+        existing = db_session.query(Device).filter(Device.device_id == did).first()
+        if existing is not None:
+            out[did] = (existing, None)
+            continue
+
+        plain_key: Optional[str] = None
+        key_hash: Optional[str] = None
+        if issue_api_key:
+            plain_key = generate_device_api_key()
+            key_hash = hash_api_key(plain_key)
+
+        claim_code = generate_claim_code()
+        while db_session.query(Device.id).filter(Device.claim_code == claim_code).first() is not None:
+            claim_code = generate_claim_code()
+
+        dev = Device(
+            device_id=did,
+            name=f"Node {did}",
+            claim_code=claim_code,
+            api_key_hash=key_hash,
+            owner_user_id=owner.id if owner is not None else None,
+            claimed_at=now if owner is not None else None,
+            is_measuring=False,
+            is_field_soil=True,
+            current_environment_type="field_production",
+            current_environment_label="Đất trồng thực tế",
+            is_active=True,
+        )
+        db_session.add(dev)
+        db_session.flush()
+        out[did] = (dev, plain_key)
+
+    db_session.commit()
+    for did, (dev, key) in list(out.items()):
+        db_session.refresh(dev)
+        out[did] = (dev, key)
+    return out

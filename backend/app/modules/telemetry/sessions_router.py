@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.modules.auth.dependencies import require_admin
-from app.modules.auth.models import User
+from app.modules.auth.models import DeviceOwnershipLog, User
 from app.modules.farms.models import Device
 from app.modules.telemetry.quality import resolve_is_field_soil
 from app.modules.telemetry.schemas import SessionResponse, SessionStartRequest
@@ -29,7 +29,12 @@ def start_measurement_session(
 ):
     now = datetime.now(timezone.utc)
 
-    device = db.query(Device).filter(Device.device_id == payload.device_id).first()
+    device = (
+        db.query(Device)
+        .filter(Device.device_id == payload.device_id)
+        .with_for_update()
+        .first()
+    )
     if not device:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -45,6 +50,19 @@ def start_measurement_session(
             status_code=status.HTTP_409_CONFLICT,
             detail="Thiết bị đang thuộc quyền sử dụng của người dùng khác. Không thể mở phiên thử nghiệm.",
         )
+    if device.owner_user_id is None:
+        device.owner_user_id = current_admin.id
+        device.claimed_at = now
+        db.add(
+            DeviceOwnershipLog(
+                device_id=device.device_id,
+                user_id=current_admin.id,
+                action="CLAIMED",
+                performed_by_user_id=current_admin.id,
+                note="Admin session calibration",
+            )
+        )
+        db.flush()
 
     # Tự động đóng phiên đang mở trước đó của thiết bị (đảm bảo tối đa 1 phiên active)
     active_sessions = (

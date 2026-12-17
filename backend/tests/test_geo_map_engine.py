@@ -1,5 +1,27 @@
 import math
 
+import pytest
+
+from tests.conftest import create_auth_user, seed_devices_for_user
+
+
+@pytest.fixture(autouse=True)
+def _setup_geo_user_and_devices(request):
+    if "client" not in request.fixturenames:
+        return
+    client = request.getfixturevalue("client")
+    db_session = request.getfixturevalue("db_session")
+    user, headers = create_auth_user(db_session, email="geo.farmer@smartsoil.vn", role="USER")
+    seed_devices_for_user(
+        db_session,
+        user,
+        "ESP32_GEO_01",
+        "ESP32_MAP_01",
+        "ESP32_ONESHOT",
+        "ESP32_COL_01",
+    )
+    client.headers.update(headers)
+
 
 def test_telemetry_ingest_and_query_persists_geo_and_sample_count(client):
     payload = {

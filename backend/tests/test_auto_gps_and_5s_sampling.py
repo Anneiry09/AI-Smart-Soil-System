@@ -1,7 +1,37 @@
 from datetime import datetime, timedelta, timezone
 import math
 
+import pytest
+
 from app.modules.farms.models import Device, Zone
+from tests.conftest import create_auth_user, seed_devices_for_user
+
+
+@pytest.fixture(autouse=True)
+def _setup_auto_gps_owner_and_devices(request):
+    if "client" not in request.fixturenames:
+        return
+    client = request.getfixturevalue("client")
+    db_session = request.getfixturevalue("db_session")
+    owner, headers = create_auth_user(
+        db_session, email="autogps.owner@smartsoil.vn", role="ADMIN"
+    )
+    seed_devices_for_user(
+        db_session,
+        owner,
+        "ESP32_5S_HB",
+        "ESP32_AUTO_01",
+        "ESP32_HULL_01",
+        "ESP32_LOCK_01",
+        "ESP32_NF_01",
+        "ESP32_CONT_GPS",
+        "ESP32_STOP_GPS",
+        "ESP32_PIN_AUTO",
+        "ESP32_EXCL_01",
+        "ESP32_LEAK_01",
+        "ESP32_PARTIAL_01",
+    )
+    client.headers.update(headers)
 
 
 def _valid_raw(device_id="ESP32_AUTO_01", moisture=55.0, temp=27.5, ec=800.0, ph=6.5, n=40.0, p=25.0, k=60.0):
@@ -29,12 +59,15 @@ def _send_batch_raws(client, device_id="ESP32_AUTO_01", count=10, **kwargs):
 
 
 def test_default_sample_interval_is_5000ms(client):
-    # 1. Unregistered device read-only control state
-    ctrl_ro = client.get("/api/v1/farms/devices/ESP32_5S_NEW/control?heartbeat=false")
+    # 1. Unregistered device read-only control state -> 404 (no auto-provision)
+    ctrl_unreg = client.get("/api/v1/farms/devices/ESP32_5S_NEW/control?heartbeat=false")
+    assert ctrl_unreg.status_code == 404
+
+    ctrl_ro = client.get("/api/v1/farms/devices/ESP32_5S_HB/control?heartbeat=false")
     assert ctrl_ro.status_code == 200
     assert ctrl_ro.json()["sample_interval_ms"] == 5000
 
-    # 2. Auto-provisioned device via heartbeat=true
+    # 2. Registered device via heartbeat=true
     ctrl_hb = client.get("/api/v1/farms/devices/ESP32_5S_HB/control?heartbeat=true")
     assert ctrl_hb.status_code == 200
     assert ctrl_hb.json()["sample_interval_ms"] == 5000
