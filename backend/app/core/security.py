@@ -7,7 +7,7 @@ from typing import Any, Dict, Literal, Optional
 from urllib.parse import quote
 
 import bcrypt
-from fastapi import Header, HTTPException, status
+from fastapi import HTTPException, status
 import jwt
 
 from app.core.config import settings
@@ -177,42 +177,3 @@ def build_claim_qr_uri(device_id: str, claim_code: str) -> str:
     encoded_id = quote(device_id, safe="")
     encoded_code = quote(claim_code, safe="")
     return f"smartsoil://claim?device_id={encoded_id}&claim_code={encoded_code}"
-
-
-def verify_admin_api_key(expected_key: str, provided_key: Optional[str]) -> bool:
-    """So khớp hằng số thời gian (constant-time) cho khóa quản trị ADMIN_API_KEY (tạm giữ tới Task 5)."""
-    if not expected_key or not provided_key:
-        return False
-    return hmac.compare_digest(expected_key, provided_key)
-
-
-def require_admin_auth(
-    x_admin_key: Optional[str] = Header(None, alias="X-Admin-Key"),
-    authorization: Optional[str] = Header(None),
-) -> None:
-    """FastAPI dependency tạm thời giữ tương thích cho các router cũ tới Task 5."""
-    expected = (settings.ADMIN_API_KEY or "").strip()
-    if not expected:
-        return None
-
-    provided: Optional[str] = None
-    if x_admin_key is not None and x_admin_key.strip():
-        provided = x_admin_key.strip()
-    elif authorization:
-        auth_val = authorization.strip()
-        if auth_val.lower().startswith("bearer "):
-            token = auth_val[7:].strip()
-            if token:
-                provided = token
-
-    if not provided:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Thiếu xác thực quản trị (X-Admin-Key hoặc Bearer token)",
-        )
-    if not verify_admin_api_key(expected, provided):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Khóa quản trị không hợp lệ",
-        )
-    return None

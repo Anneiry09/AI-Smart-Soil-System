@@ -144,15 +144,20 @@ class TestNoAutoProvisionAndSmartDeviceKeyGuard:
         )
         assert r_wifi_ack.status_code == 404
 
+        probe_user = _register_user(client, email="rogue_probe_user@example.com")
+        probe_headers = _auth_headers(probe_user["access_token"])
+
         r_ctrl_cmd = client.post(
             "/api/v1/farms/devices/ESP32_ROGUE_99/control",
             json={"action": "start_batch", "target_sample_count": 10},
+            headers=probe_headers,
         )
         assert r_ctrl_cmd.status_code == 404
 
         r_wifi_enqueue = client.post(
             "/api/v1/farms/devices/ESP32_ROGUE_99/wifi/commands",
             json={"action": "add", "ssid": "TestSSID", "password": "Password123"},
+            headers=probe_headers,
         )
         assert r_wifi_enqueue.status_code == 404
 
@@ -278,6 +283,7 @@ class TestNoAutoProvisionAndSmartDeviceKeyGuard:
             client.post(
                 "/api/v1/farms/devices/ESP32_INACTIVE_01/control",
                 json={"action": "start_batch", "target_sample_count": 10},
+                headers=_auth_headers(user_a["access_token"]),
             ).status_code
             == 403
         )
@@ -350,9 +356,9 @@ class TestUnclaimedDeviceSafeIgnore:
         b_hb = r_hb.json()
         assert b_hb["is_measuring"] is False
         assert b_hb["mode"] == "OFF"
-        assert b_hb["active_batch_id"] is None
         assert b_hb["pending_wifi_command"] is None
-        assert b_hb["is_online"] is True
+        assert "active_batch_id" not in b_hb
+        assert "is_online" not in b_hb
 
         db_session.expire_all()
         refreshed_dev = db_session.query(Device).filter(Device.device_id == "ESP32_SOIL_01").first()
@@ -393,6 +399,7 @@ class TestStaleRingBufferCrossOwnerProtection:
         start_a = client.post(
             "/api/v1/farms/devices/ESP32_SOIL_01/control",
             json={"action": "start_batch", "target_sample_count": 10},
+            headers=_auth_headers(user_a["access_token"]),
         )
         assert start_a.status_code == 200
         epoch_a = start_a.json()["control_epoch"]
@@ -459,6 +466,7 @@ class TestStaleRingBufferCrossOwnerProtection:
         start_b = client.post(
             "/api/v1/farms/devices/ESP32_SOIL_01/control",
             json={"action": "start_batch", "target_sample_count": 10},
+            headers=_auth_headers(user_b["access_token"]),
         )
         assert start_b.status_code == 200
         epoch_b = start_b.json()["control_epoch"]
@@ -534,6 +542,7 @@ class TestOwnerStampingAndAiMedianIsolation:
                     "target_sample_count": 10,
                     "zone_id": zone_a.id,
                 },
+                headers=_auth_headers(user_a["access_token"]),
             )
             assert ctrl.status_code == 200
             ep = ctrl.json()["control_epoch"]
@@ -610,6 +619,7 @@ class TestOwnerStampingAndAiMedianIsolation:
         ctrl_b = client.post(
             "/api/v1/farms/devices/ESP32_SOIL_01/control",
             json={"action": "start_batch", "target_sample_count": 10},
+            headers=_auth_headers(user_b["access_token"]),
         )
         assert ctrl_b.status_code == 200
         ep_b = ctrl_b.json()["control_epoch"]
@@ -704,6 +714,7 @@ class TestOwnerStampingAndAiMedianIsolation:
         ctrl_sb = client.post(
             "/api/v1/farms/devices/ESP32_SOIL_01/control",
             json={"action": "start_batch", "target_sample_count": 10},
+            headers=_auth_headers(user_a["access_token"]),
         )
         assert ctrl_sb.status_code == 200
         ep_sb = ctrl_sb.json()["control_epoch"]
@@ -732,6 +743,7 @@ class TestOwnerStampingAndAiMedianIsolation:
                 "location_accuracy_m": 6.5,
                 "location_source": "mobile_gps",
             },
+            headers=_auth_headers(user_a["access_token"]),
         )
         assert ctrl_cont.status_code == 200
         ep_cont = ctrl_cont.json()["control_epoch"]

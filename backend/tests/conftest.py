@@ -59,7 +59,6 @@ _load_backend_env_defaults()
 TEST_DB_URL = resolve_test_database_url()
 # Gán DATABASE_URL = TEST_DATABASE_URL TRƯỚC khi import app/config/database để lifespan không chạm DB thật
 os.environ["DATABASE_URL"] = TEST_DB_URL
-os.environ["ADMIN_API_KEY"] = ""
 os.environ["ENFORCE_DEVICE_KEY"] = "false"
 if not os.environ.get("JWT_SECRET_KEY", "").strip():
     os.environ["JWT_SECRET_KEY"] = "pytest-smart-soil-jwt-secret-key-32bytes!"

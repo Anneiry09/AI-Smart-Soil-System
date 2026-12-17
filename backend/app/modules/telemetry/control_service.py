@@ -22,6 +22,7 @@ from app.modules.telemetry.quality import (
 from app.modules.telemetry.schemas import (
     DeviceControlCommand,
     DeviceControlState,
+    Esp32HardwareControlResponse,
     PendingWifiCommandPayload,
     RawDeleteResponse,
     RawIngestionResponse,
@@ -319,12 +320,42 @@ def get_device_control_state(
     return state
 
 
+def get_hardware_control_state(
+    db: Session,
+    device_id: str,
+    x_device_key: Optional[str] = None,
+) -> Esp32HardwareControlResponse:
+    """Trả về payload điều khiển tối thiểu cho mạch ESP32 (heartbeat=true), không lộ ngữ cảnh người dùng."""
+    state = get_device_control_state(
+        db=db,
+        device_id=device_id,
+        touch_last_seen=True,
+        x_device_key=x_device_key,
+    )
+    return Esp32HardwareControlResponse(
+        device_id=state.device_id,
+        is_measuring=state.is_measuring,
+        mode=state.mode,
+        target_sample_count=state.target_sample_count if state.is_measuring else None,
+        sample_interval_ms=state.sample_interval_ms,
+        poll_interval_ms=state.poll_interval_ms,
+        control_epoch=state.control_epoch,
+        pending_wifi_command=state.pending_wifi_command,
+    )
+
+
 def apply_device_control_command(
     db: Session,
     device_id: str,
     cmd: DeviceControlCommand,
+    enforce_field_only: bool = False,
 ) -> DeviceControlState:
     now = datetime.now(timezone.utc)
+    if enforce_field_only:
+        cmd.is_field_soil = True
+        cmd.environment_type = "field_production"
+        cmd.session_id = None
+
     # Thứ tự khóa cố định: Device (FOR UPDATE) trước, SoilBatch (FOR UPDATE) sau
     device = get_registered_device(db, device_id, lock_for_update=True)
 
@@ -408,7 +439,7 @@ def apply_device_control_command(
     active_batch_id: Optional[int] = None
     if cmd.action in ("start_batch", "start_continuous"):
         resolved_session_id = cmd.session_id
-        if resolved_session_id is None:
+        if resolved_session_id is None and not enforce_field_only:
             active_session = (
                 db.query(MeasurementSession)
                 .filter(
@@ -1395,11 +1426,20 @@ def ingest_raw_sample(
     )
 
 
-def delete_single_raw_record(db: Session, raw_id: int) -> RawDeleteResponse:
-    """Xóa 1 dòng dữ liệu đo thô. Giữ nguyên bản ghi Trung vị nếu dòng đã chốt."""
+def delete_single_raw_record(
+    db: Session,
+    raw_id: int,
+    owner_user_id: Optional[int] = None,
+) -> RawDeleteResponse:
+    """Xóa 1 dòng dữ liệu đo thô của đúng chủ sở hữu. Giữ nguyên bản ghi Trung vị nếu dòng đã chốt."""
     row = db.query(RawTelemetryRecord).filter(RawTelemetryRecord.id == raw_id).first()
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Không tìm thấy bản ghi thô #{raw_id}")
+    if owner_user_id is not None and row.owner_user_id != owner_user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không có quyền xóa bản ghi dữ liệu thô này.",
+        )
 
     device = (
         db.query(Device)
@@ -1411,17 +1451,16 @@ def delete_single_raw_record(db: Session, raw_id: int) -> RawDeleteResponse:
     db.flush()
 
     remaining = 0
-    if device is not None:
-        remaining = (
-            db.query(RawTelemetryRecord)
-            .filter(
-                RawTelemetryRecord.device_id == device.device_id,
-                RawTelemetryRecord.control_epoch == int(device.control_epoch or 1),
-                RawTelemetryRecord.median_record_id.is_(None),
-                RawTelemetryRecord.data_quality != "HARDWARE_ERROR",
-            )
-            .count()
+    if device is not None and (owner_user_id is None or device.owner_user_id == owner_user_id):
+        rem_q = db.query(RawTelemetryRecord).filter(
+            RawTelemetryRecord.device_id == device.device_id,
+            RawTelemetryRecord.control_epoch == int(device.control_epoch or 1),
+            RawTelemetryRecord.median_record_id.is_(None),
+            RawTelemetryRecord.data_quality != "HARDWARE_ERROR",
         )
+        if owner_user_id is not None:
+            rem_q = rem_q.filter(RawTelemetryRecord.owner_user_id == owner_user_id)
+        remaining = rem_q.count()
         device.collected_in_batch = remaining
 
     db.commit()
@@ -1432,17 +1471,22 @@ def delete_raw_records_bulk(
     db: Session,
     device_id: Optional[str] = None,
     scope: str = "unconsumed",
+    owner_user_id: Optional[int] = None,
 ) -> RawDeleteResponse:
-    """Xóa hàng loạt cột thô: 'unconsumed' (đang gom dở) hoặc 'all' (toàn bộ cột thô). Giữ nguyên Trung vị."""
+    """Xóa hàng loạt cột thô theo chủ sở hữu: 'unconsumed' (đang gom dở) hoặc 'all' (toàn bộ cột thô)."""
     if scope not in {"unconsumed", "all"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="scope phải là 'unconsumed' hoặc 'all'")
 
     dev_q = db.query(Device)
+    if owner_user_id is not None:
+        dev_q = dev_q.filter(Device.owner_user_id == owner_user_id)
     if device_id:
         dev_q = dev_q.filter(Device.device_id == device_id)
     locked_devices = dev_q.order_by(asc(Device.id)).with_for_update().all()
 
     query = db.query(RawTelemetryRecord)
+    if owner_user_id is not None:
+        query = query.filter(RawTelemetryRecord.owner_user_id == owner_user_id)
     if device_id:
         query = query.filter(RawTelemetryRecord.device_id == device_id)
     if scope == "unconsumed":

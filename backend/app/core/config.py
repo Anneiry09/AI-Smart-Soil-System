@@ -42,7 +42,6 @@ class Settings:
     ENFORCE_DEVICE_KEY: bool = os.getenv("ENFORCE_DEVICE_KEY", "false").strip().lower() in ("1", "true", "yes")
     AUTO_CREATE_TABLES: bool = os.getenv("AUTO_CREATE_TABLES", "false").strip().lower() in ("1", "true", "yes")
     DB_POOL_SIZE: int = int(os.getenv("DB_POOL_SIZE", "5"))
-    ADMIN_API_KEY: str = os.getenv("ADMIN_API_KEY", "").strip()
     JWT_SECRET_KEY: str = (
         os.getenv("JWT_SECRET_KEY", "").strip()
         or "dev-smartsoil-jwt-secret-change-in-production-32b"

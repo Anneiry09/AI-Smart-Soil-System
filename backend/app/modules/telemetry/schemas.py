@@ -209,6 +209,17 @@ class PendingWifiCommandPayload(BaseModel):
     expires_at: datetime
 
 
+class Esp32HardwareControlResponse(BaseModel):
+    device_id: str
+    is_measuring: bool
+    mode: Literal["OFF", "CONTINUOUS", "SINGLE_BATCH"]
+    target_sample_count: Optional[int] = None
+    sample_interval_ms: int = 5000
+    poll_interval_ms: int = 2000
+    control_epoch: int = 1
+    pending_wifi_command: Optional[PendingWifiCommandPayload] = None
+
+
 class DeviceControlState(BaseModel):
     device_id: str
     is_measuring: bool

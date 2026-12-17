@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import decode_jwt_token
 from app.modules.auth.models import User
+from app.modules.farms.models import Device, Farm, Zone
 
 
 def extract_bearer_token(authorization: Optional[str] = Header(None)) -> str:
@@ -64,3 +65,62 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
             detail="Yêu cầu quyền Quản trị viên (ADMIN).",
         )
     return current_user
+
+
+def assert_farm_owner(db: Session, farm_id: int, user: User) -> Farm:
+    """Kiểm tra tồn tại vườn (404) và quyền sở hữu của user hiện tại (403)."""
+    farm = db.query(Farm).filter(Farm.id == farm_id).first()
+    if farm is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy vườn.",
+        )
+    if farm.owner_user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không có quyền truy cập vườn này.",
+        )
+    return farm
+
+
+def assert_zone_owner(db: Session, zone_id: int, user: User) -> Zone:
+    """Kiểm tra tồn tại khu vực/lô trồng (404) và quyền sở hữu qua Farm (403)."""
+    row = (
+        db.query(Zone, Farm)
+        .join(Farm, Zone.farm_id == Farm.id)
+        .filter(Zone.id == zone_id)
+        .first()
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy khu vực (zone).",
+        )
+    zone, farm = row
+    if farm.owner_user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không có quyền truy cập khu vực (zone) này.",
+        )
+    return zone
+
+
+def assert_active_device_owner(db: Session, device_id: str, user: User) -> Device:
+    """Kiểm tra thiết bị đã đăng ký (404), đang hoạt động (403) và thuộc quyền sở hữu của user (403)."""
+    device = db.query(Device).filter(Device.device_id == device_id).first()
+    if device is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Thiết bị '{device_id}' chưa được đăng ký trong hệ thống.",
+        )
+    if not device.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Thiết bị đang bị vô hiệu hóa.",
+        )
+    if device.owner_user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không phải chủ sở hữu hiện tại của thiết bị này.",
+        )
+    return device
