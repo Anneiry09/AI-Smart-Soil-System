@@ -7,9 +7,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import require_admin_auth, verify_device_api_key
+from app.core.security import require_admin_auth
 from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
 from app.modules.farms.models import Device
 from app.modules.recommendations.service import run_and_persist_ai_evaluation
@@ -17,6 +16,7 @@ from app.modules.telemetry.control_service import (
     delete_raw_records_bulk,
     delete_single_raw_record,
     ingest_raw_sample,
+    verify_hardware_device,
 )
 from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
 from app.modules.telemetry.quality import (
@@ -46,6 +46,7 @@ router = APIRouter(prefix="/telemetry", tags=["Telemetry Ingestion"])
 )
 def ingest_telemetry(
     payload: TelemetryCreate,
+    response: Response,
     background_tasks: BackgroundTasks,
     x_device_key: Optional[str] = Header(None, alias="X-Device-Key"),
     db: Session = Depends(get_db),
@@ -53,25 +54,31 @@ def ingest_telemetry(
     """Endpoint nhận dữ liệu JSON 7-in-1 từ ESP32, gắn cờ chất lượng, áp dụng hiệu chuẩn và ghi DB."""
     now = datetime.now(timezone.utc)
 
-    # Auto-provision device nếu chưa có (chỉ khi không bật ENFORCE_DEVICE_KEY)
-    device = db.query(Device).filter(Device.device_id == payload.device_id).first()
-    if settings.ENFORCE_DEVICE_KEY:
-        if not x_device_key:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Thiếu header X-Device-Key")
-        if not device or not device.is_active or not verify_device_api_key(device.api_key_hash, x_device_key):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="X-Device-Key không hợp lệ")
-    elif not device:
-        device = Device(device_id=payload.device_id, name=payload.device_id, calibration_config={})
-        db.add(device)
-        db.flush()
-
+    device = verify_hardware_device(db, payload.device_id, x_device_key=x_device_key)
     device.last_seen_at = now
+
+    if device.owner_user_id is None:
+        db.commit()
+        response.status_code = status.HTTP_200_OK
+        return IngestionSuccessResponse(
+            status="unclaimed_ignored",
+            message="Device is unclaimed; telemetry not recorded",
+            record_id=None,
+            device_id=device.device_id,
+            data_quality=None,
+            is_field_soil=None,
+        )
 
     active_session = (
         db.query(MeasurementSession)
         .filter(MeasurementSession.device_id == payload.device_id, MeasurementSession.is_active.is_(True))
         .first()
     )
+    if active_session is not None and active_session.owner_user_id not in (
+        None,
+        device.owner_user_id,
+    ):
+        active_session = None
     if payload.is_field_soil is not None:
         effective_is_field_soil = bool(payload.is_field_soil)
     elif active_session is not None:
@@ -153,6 +160,7 @@ def ingest_telemetry(
 
     new_record = TelemetryRecord(
         device_id=payload.device_id,
+        owner_user_id=device.owner_user_id,
         session_id=active_session.id if active_session else None,
         zone_id=rec_zone_id,
         moisture=raw_dict["moisture"],
@@ -188,7 +196,13 @@ def ingest_telemetry(
     db.refresh(new_record)
 
     if new_record.data_quality == "VALID" and new_record.is_field_soil:
-        background_tasks.add_task(run_and_persist_ai_evaluation, new_record.id, new_record.device_id, db.get_bind())
+        background_tasks.add_task(
+            run_and_persist_ai_evaluation,
+            new_record.id,
+            new_record.device_id,
+            db.get_bind(),
+            new_record.owner_user_id,
+        )
 
     return IngestionSuccessResponse(
         status="success",

@@ -75,7 +75,7 @@ class PinPointRequest(BaseModel):
 class IngestionSuccessResponse(BaseModel):
     status: str = "success"
     message: str = "Data recorded successfully"
-    record_id: int
+    record_id: Optional[int] = None
     device_id: str
     data_quality: Optional[str] = None
     is_field_soil: Optional[bool] = None
@@ -149,7 +149,14 @@ class RawTelemetryResponse(BaseModel):
 
 
 class RawIngestionResponse(BaseModel):
-    status: Literal["recorded", "ignored_paused", "duplicate", "expired_ignored", "ignored_batch"]
+    status: Literal[
+        "recorded",
+        "ignored_paused",
+        "duplicate",
+        "expired_ignored",
+        "ignored_batch",
+        "unclaimed_ignored",
+    ]
     raw_record_id: Optional[int] = None
     data_quality: Optional[str] = None
     is_field_soil: Optional[bool] = None
