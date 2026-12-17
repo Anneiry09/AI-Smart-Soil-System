@@ -254,7 +254,7 @@ def test_web_dashboard_contains_esp32_control_and_dual_columns(client):
     html = client.get("/").text
     tel_js = client.get("/static/js/telemetry.js").text
     assert 'id="esp32-control-card"' in html
-    assert 'id="esp32-env-type"' in html
+    assert 'id="esp32-env-type"' not in html
     assert 'id="esp32-env-label"' in html
     assert '/api/v1/telemetry/export-xlsx' in html
     assert '/api/v1/telemetry/raw/export-xlsx' in html
@@ -263,7 +263,8 @@ def test_web_dashboard_contains_esp32_control_and_dual_columns(client):
     assert 'id="raw-logs-tbody"' in html
     assert 'id="logs-tbody"' in html
     assert "sendEsp32Control(" in html
-    assert "/api/v1/farms/devices/ESP32_SOIL_01/control" in tel_js
+    assert "/api/v1/farms/devices/${encodeURIComponent(" in tel_js
+    assert "/control" in tel_js
     assert "/api/v1/telemetry/raw/history" in tel_js
     assert "deleteRawRecord" in tel_js
     assert "environment_label" in tel_js

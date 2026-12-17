@@ -814,7 +814,7 @@
 
   async function loadUnlocatedBatches() {
     try {
-      const res = await fetch('/api/v1/batches/unlocated?device_id=ESP32_SOIL_01&limit=50');
+      const res = await SD.authFetch(`/api/v1/batches/unlocated?limit=50${SD.deviceQuery('&')}`);
       if (!res.ok) return;
       const list = await res.json();
       cachedUnlocatedBatches = Array.isArray(list) ? list : [];
@@ -1210,7 +1210,7 @@
         payload.point_label = labelVal.slice(0, 60);
       }
 
-      const res = await SD.adminFetch(
+      const res = await SD.authFetch(
         `/api/v1/batches/${encodeURIComponent(modalState.batchId)}/location`,
         {
           method: 'PATCH',
@@ -1268,7 +1268,7 @@
       return;
     }
     try {
-      const res = await SD.adminFetch(`/api/v1/batches/${encodeURIComponent(batchId)}/location`, {
+      const res = await SD.authFetch(`/api/v1/batches/${encodeURIComponent(batchId)}/location`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ location_status: 'UNLOCATED' }),
@@ -1341,7 +1341,7 @@
     if (!sel) return;
     const prevVal = sel.value;
     try {
-      const res = await fetch('/api/v1/telemetry/unpinned-medians?device_id=ESP32_SOIL_01&limit=20');
+      const res = await SD.authFetch(`/api/v1/telemetry/unpinned-medians?limit=20${SD.deviceQuery('&')}`);
       if (!res.ok) return;
       const list = await res.json();
       cachedUnpinnedMedians = Array.isArray(list) ? list : [];
@@ -1400,7 +1400,7 @@
     if (!sel) return;
     const prevVal = sel.value;
     try {
-      const zRes = await fetch('/api/v1/farms/zones');
+      const zRes = await SD.authFetch('/api/v1/farms/zones');
       if (!zRes.ok) return;
       const zones = await zRes.json();
       cachedZones = Array.isArray(zones) ? zones : [];
@@ -1427,11 +1427,11 @@
     if (!zoneName || !zoneName.trim()) return;
     try {
       let farms = [];
-      const fRes = await fetch('/api/v1/farms/');
+      const fRes = await SD.authFetch('/api/v1/farms/');
       if (fRes.ok) farms = await fRes.json();
       let farmId = farms.length > 0 ? farms[0].id : null;
       if (!farmId) {
-        const createFarmRes = await SD.adminFetch('/api/v1/farms/', {
+        const createFarmRes = await SD.authFetch('/api/v1/farms/', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: 'Trang trại chính', location: 'Việt Nam' }),
@@ -1440,7 +1440,7 @@
         const createdFarm = await createFarmRes.json();
         farmId = createdFarm.id;
       }
-      const zRes = await SD.adminFetch(`/api/v1/farms/${farmId}/zones`, {
+      const zRes = await SD.authFetch(`/api/v1/farms/${farmId}/zones`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: zoneName.trim() }),
@@ -1517,12 +1517,18 @@
       return;
     }
 
+    const activeDeviceId = SD.getActiveDeviceId();
+    if (!activeDeviceId) {
+      setStatusMessage('Chưa có máy đo được kết nối để lưu vị trí. Hãy ghép nối máy đo trước.', 'warn');
+      return;
+    }
+
     isPinSubmitting = true;
     if (btn) btn.disabled = true;
     setStatusMessage('Đang lưu vị trí điểm đo…', '');
     try {
       if (mode === 'FIXED') {
-        const res = await SD.adminFetch('/api/v1/farms/devices/ESP32_SOIL_01/location', {
+        const res = await SD.authFetch(`/api/v1/farms/devices/${encodeURIComponent(activeDeviceId)}/location`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1537,7 +1543,7 @@
         setStatusMessage('Đã lưu vị trí cắm cố định cho máy đo.', 'ok');
       } else {
         const pinPayload = {
-          device_id: 'ESP32_SOIL_01',
+          device_id: activeDeviceId,
           telemetry_record_id: selectedRecordId,
           zone_id: zoneId,
           latitude: lat,
@@ -1548,7 +1554,7 @@
         if (envLabel) {
           pinPayload.environment_label = envLabel;
         }
-        const res = await SD.adminFetch('/api/v1/telemetry/pin-point', {
+        const res = await SD.authFetch('/api/v1/telemetry/pin-point', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(pinPayload),
@@ -1748,7 +1754,7 @@
       return;
     }
     try {
-      const res = await SD.adminFetch(`/api/v1/farms/zones/${zoneIdRaw}/boundary`, {
+      const res = await SD.authFetch(`/api/v1/farms/zones/${zoneIdRaw}/boundary`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1781,7 +1787,7 @@
     }
     const nextLocked = !currentZoneBoundaryLocked;
     try {
-      const res = await SD.adminFetch(`/api/v1/farms/zones/${zoneIdRaw}/boundary/lock`, {
+      const res = await SD.authFetch(`/api/v1/farms/zones/${zoneIdRaw}/boundary/lock`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ boundary_locked: nextLocked }),
@@ -1821,7 +1827,7 @@
     }
     const mode = document.getElementById('geo-boundary-mode')?.value || 'convex_hull';
     try {
-      const res = await SD.adminFetch(`/api/v1/farms/zones/${zoneIdRaw}/boundary/rebuild`, {
+      const res = await SD.authFetch(`/api/v1/farms/zones/${zoneIdRaw}/boundary/rebuild`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode }),
@@ -1843,7 +1849,7 @@
 
   async function removeSingleMapPoint(recordId) {
     try {
-      const res = await SD.adminFetch(`/api/v1/map/points/${recordId}`, { method: 'DELETE' });
+      const res = await SD.authFetch(`/api/v1/map/points/${recordId}`, { method: 'DELETE' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setStatusMessage(
@@ -1871,7 +1877,7 @@
       return;
     }
     try {
-      const res = await SD.adminFetch('/api/v1/map/points?device_id=ESP32_SOIL_01&source=pin_point', {
+      const res = await SD.authFetch(`/api/v1/map/points?source=pin_point${SD.deviceQuery('&')}`, {
         method: 'DELETE',
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1900,7 +1906,7 @@
       return;
     }
     try {
-      const res = await fetch(`/api/v1/farms/zones/${encodeURIComponent(zoneIdRaw)}/map-summary`);
+      const res = await SD.authFetch(`/api/v1/farms/zones/${encodeURIComponent(zoneIdRaw)}/map-summary`);
       if (!res.ok) return;
       const summary = await res.json();
       currentZoneBoundaryLocked = Boolean(summary.boundary_locked);
@@ -1934,7 +1940,7 @@
 
     try {
       const [surveyRes] = await Promise.all([
-        fetch(`/api/v1/map/survey-area?${params.toString()}`),
+        SD.authFetch(`/api/v1/map/survey-area?${params.toString()}`),
         syncZoneBoundaryMeta(zoneIdRaw),
       ]);
       if (surveyRes.ok) {

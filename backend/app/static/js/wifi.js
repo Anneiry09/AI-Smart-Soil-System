@@ -2,7 +2,7 @@
   'use strict';
 
   const SD = window.SoilDashboard;
-  const DEVICE_ID = 'ESP32_SOIL_01';
+  const deviceId = () => SD.getActiveDeviceId();
   const OFFLINE_PORTAL_URL = 'http://192.168.4.1';
 
   const WIFI_ERROR_VI = {
@@ -572,8 +572,9 @@
   }
 
   async function fetchWifiOverview() {
+    if (!deviceId()) return;
     try {
-      const res = await fetch(`/api/v1/farms/devices/${encodeURIComponent(DEVICE_ID)}/wifi`);
+      const res = await SD.authFetch(`/api/v1/farms/devices/${encodeURIComponent(deviceId())}/wifi`);
       if (!res.ok) return;
       const data = await res.json();
       renderWifiOverview(data);
@@ -584,6 +585,10 @@
 
   async function submitWifiCommand(action) {
     if (isWifiSubmitting) return;
+    if (!deviceId()) {
+      setWifiFeedback('Chưa có máy đo được kết nối để gửi lệnh Wi-Fi.', 'warn');
+      return;
+    }
     const ssidEl = document.getElementById('wifi-ssid-input');
     const passEl = document.getElementById('wifi-password-input');
     const ssid = (ssidEl?.value || '').trim();
@@ -611,7 +616,7 @@
     );
 
     try {
-      const res = await SD.adminFetch(`/api/v1/farms/devices/${encodeURIComponent(DEVICE_ID)}/wifi/commands`, {
+      const res = await SD.authFetch(`/api/v1/farms/devices/${encodeURIComponent(deviceId())}/wifi/commands`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -640,7 +645,7 @@
   }
 
   async function forgetWifiNetwork(ssid, isSoleConnected) {
-    if (!ssid || isWifiSubmitting) return;
+    if (!ssid || isWifiSubmitting || !deviceId()) return;
     const msg = isSoleConnected
       ? `CẢNH BÁO: "${ssid}" là mạng Wi-Fi DUY NHẤT đang kết nối! Xóa mạng này sẽ ngắt kết nối ESP32 và chuyển thiết bị sang chế độ Captive Portal (${lastOverview?.wifi_status?.ap_ssid || 'SmartSoil-Setup-XXXX'}). Bạn chắc chắn muốn tiếp tục?`
       : `Xóa mạng Wi-Fi "${ssid}" khỏi bộ nhớ ESP32?`;
@@ -649,7 +654,7 @@
     isWifiSubmitting = true;
     setWifiFeedback(`Đang gửi lệnh quên mạng "${ssid}"...`, '');
     try {
-      const res = await SD.adminFetch(`/api/v1/farms/devices/${encodeURIComponent(DEVICE_ID)}/wifi/commands`, {
+      const res = await SD.authFetch(`/api/v1/farms/devices/${encodeURIComponent(deviceId())}/wifi/commands`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

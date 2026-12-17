@@ -400,9 +400,10 @@
     renderActionPlan(ai.action_plan || []);
   }
 
-  async function fetchAIDiagnostic() {
+  async function fetchAIDiagnostic(deviceId) {
+    if (!deviceId) return;
     try {
-      const aiRes = await fetch('/api/v1/recommendations/ESP32_SOIL_01');
+      const aiRes = await SD.authFetch(`/api/v1/recommendations/${encodeURIComponent(deviceId)}`);
       const aiData = await aiRes.json();
       if (aiData.status === 'NO_DATA') return;
       if (aiRes.ok && aiData) {

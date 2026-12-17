@@ -1,11 +1,20 @@
 (function () {
   'use strict';
 
-  const VALID_TABS = ['overview', 'analytics', 'map', 'system'];
+  const VALID_TABS = ['overview', 'analytics', 'map', 'system', 'admin'];
+  const ACCESS_KEY = 'smartsoil_access_token';
+  const REFRESH_KEY = 'smartsoil_refresh_token';
+  const ACTIVE_DEVICE_KEY = 'smartsoil_active_device';
+  const sessionExpiredListeners = [];
+  let refreshPromise = null;
+  let currentUser = null;
+  let deviceSummary = { devices: [], has_historical_data: false };
+  let activeDeviceId = null;
   const tabListeners = [];
   const modules = {};
   let activeTab = 'overview';
   let pollingStarted = false;
+  let tabEventsBound = false;
   let deviceIsMeasuring = false;
   let telemetryTimerId = null;
   let mapTimerId = null;
@@ -44,48 +53,176 @@
       .replace(/'/g, '&#39;');
   }
 
-  function _readStoredAdminKey() {
+  function _storageGet(key) {
     try {
-      return (window.localStorage.getItem('smartsoil_admin_key') || '').trim();
+      return (window.localStorage.getItem(key) || '').trim();
     } catch (_) {
       return '';
     }
   }
 
-  function _saveStoredAdminKey(key) {
+  function _storageSet(key, value) {
     try {
-      if (key) {
-        window.localStorage.setItem('smartsoil_admin_key', key);
+      if (value) {
+        window.localStorage.setItem(key, value);
       } else {
-        window.localStorage.removeItem('smartsoil_admin_key');
+        window.localStorage.removeItem(key);
       }
     } catch (_) {
       // Bỏ qua nếu trình duyệt chặn localStorage
     }
   }
 
-  async function adminFetch(url, options = {}) {
-    const buildInit = (adminKey) => {
+  function getAccessToken() {
+    return _storageGet(ACCESS_KEY);
+  }
+
+  function getRefreshToken() {
+    return _storageGet(REFRESH_KEY);
+  }
+
+  function saveTokens(data) {
+    if (!data) return;
+    if (data.access_token) _storageSet(ACCESS_KEY, data.access_token);
+    if (data.refresh_token) _storageSet(REFRESH_KEY, data.refresh_token);
+  }
+
+  function clearSession() {
+    _storageSet(ACCESS_KEY, '');
+    _storageSet(REFRESH_KEY, '');
+    currentUser = null;
+  }
+
+  function onSessionExpired(listener) {
+    if (typeof listener === 'function') sessionExpiredListeners.push(listener);
+  }
+
+  function notifySessionExpired() {
+    stopDashboard();
+    clearSession();
+    sessionExpiredListeners.forEach((fn) => {
+      try {
+        fn();
+      } catch (err) {
+        console.warn('Session expired listener warning:', err);
+      }
+    });
+  }
+
+  // Single-flight: nhiều request cùng nhận 401 chỉ gọi /auth/refresh đúng 1 lần
+  function refreshAccessToken() {
+    if (refreshPromise) return refreshPromise;
+    const refreshToken = getRefreshToken();
+    if (!refreshToken) return Promise.resolve(null);
+    refreshPromise = (async () => {
+      try {
+        const res = await fetch('/api/v1/auth/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+        if (!res.ok) return null;
+        const data = await res.json();
+        saveTokens(data);
+        return data.access_token || null;
+      } catch (_) {
+        return null;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+    return refreshPromise;
+  }
+
+  async function authFetch(url, options = {}) {
+    const buildInit = (token) => {
       const headers = new Headers(options.headers || {});
-      if (adminKey) {
-        headers.set('X-Admin-Key', adminKey);
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`);
       }
       return { ...options, headers };
     };
 
-    const storedKey = _readStoredAdminKey();
-    let res = await fetch(url, buildInit(storedKey));
-    if (res.status === 401 || res.status === 403) {
-      const entered = window.prompt('Nhập mã quản trị (ADMIN_API_KEY) để thực hiện thao tác này:');
-      if (entered && entered.trim()) {
-        const cleanKey = entered.trim();
-        _saveStoredAdminKey(cleanKey);
-        res = await fetch(url, buildInit(cleanKey));
+    let res = await fetch(url, buildInit(getAccessToken()));
+    if (res.status === 401) {
+      const freshToken = await refreshAccessToken();
+      if (freshToken) {
+        res = await fetch(url, buildInit(freshToken));
+      }
+      if (!freshToken || res.status === 401) {
+        notifySessionExpired();
       }
     }
     return res;
   }
 
+  async function downloadAuthenticatedFile(url, fallbackFilename) {
+    const res = await authFetch(url);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
+    const filename = match ? decodeURIComponent(match[1]) : fallbackFilename || 'smart-soil-export';
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+  }
+
+  function getCurrentUser() {
+    return currentUser;
+  }
+
+  function setCurrentUser(user) {
+    currentUser = user || null;
+  }
+
+  function isAdmin() {
+    return Boolean(currentUser && currentUser.role === 'ADMIN');
+  }
+
+  function getActiveDeviceId() {
+    return activeDeviceId;
+  }
+
+  function getDeviceSummary() {
+    return deviceSummary;
+  }
+
+  // Cập nhật danh sách thiết bị của tài khoản và chọn thiết bị đang dùng (nhớ lựa chọn cũ nếu còn hợp lệ)
+  function setDeviceSummary(summary) {
+    deviceSummary = {
+      devices: Array.isArray(summary && summary.devices) ? summary.devices : [],
+      has_historical_data: Boolean(summary && summary.has_historical_data),
+    };
+    const remembered = _storageGet(ACTIVE_DEVICE_KEY);
+    const ids = deviceSummary.devices.map((d) => d.device_id);
+    if (activeDeviceId && ids.includes(activeDeviceId)) {
+      // giữ nguyên
+    } else if (remembered && ids.includes(remembered)) {
+      activeDeviceId = remembered;
+    } else {
+      activeDeviceId = ids.length > 0 ? ids[0] : null;
+    }
+    _storageSet(ACTIVE_DEVICE_KEY, activeDeviceId || '');
+  }
+
+  function setActiveDevice(deviceId) {
+    const ids = deviceSummary.devices.map((d) => d.device_id);
+    activeDeviceId = ids.includes(deviceId) ? deviceId : activeDeviceId;
+    _storageSet(ACTIVE_DEVICE_KEY, activeDeviceId || '');
+  }
+
+  // Chuỗi query lọc theo thiết bị đang chọn (rỗng nếu chưa có máy: backend tự lọc theo chủ sở hữu)
+  function deviceQuery(prefix) {
+    return activeDeviceId ? `${prefix}device_id=${encodeURIComponent(activeDeviceId)}` : '';
+  }
   function getActiveTab() {
     return activeTab;
   }
@@ -97,7 +234,7 @@
   }
 
   function activateTab(tabName, updateHash = true) {
-    const nextTab = VALID_TABS.includes(tabName) ? tabName : 'overview';
+    const nextTab = VALID_TABS.includes(tabName) && (tabName !== 'admin' || isAdmin()) ? tabName : 'overview';
     activeTab = nextTab;
 
     VALID_TABS.forEach((name) => {
@@ -130,7 +267,16 @@
     });
 
     if (pollingStarted && !document.hidden) {
-      if (nextTab === 'map') {
+      if (nextTab === 'admin') {
+        if (telemetryTimerId !== null) {
+          clearTimeout(telemetryTimerId);
+          telemetryTimerId = null;
+        }
+        if (mapTimerId !== null) {
+          clearTimeout(mapTimerId);
+          mapTimerId = null;
+        }
+      } else if (nextTab === 'map') {
         refreshMapData().then(() => scheduleMapPoll());
       } else {
         if (mapTimerId !== null) {
@@ -147,6 +293,8 @@
   }
 
   function bindTabEvents() {
+    if (tabEventsBound) return;
+    tabEventsBound = true;
     const buttons = VALID_TABS.map((t) => document.getElementById(`tab-btn-${t}`)).filter(Boolean);
     buttons.forEach((btn, idx) => {
       btn.addEventListener('click', () => {
@@ -304,12 +452,20 @@
     }
   }
 
+  function stopDashboard() {
+    pollingStarted = false;
+    pendingTabRefresh = false;
+    clearPollingTimers();
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }
+
   function startDashboard() {
     if (pollingStarted) return;
 
     bindTabEvents();
     const initialHash = (window.location.hash || '').replace('#', '');
-    activateTab(VALID_TABS.includes(initialHash) ? initialHash : 'overview', false);
+    const allowedHash = VALID_TABS.includes(initialHash) && (initialHash !== 'admin' || isAdmin());
+    activateTab(allowedHash ? initialHash : 'overview', false);
     pollingStarted = true;
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -333,7 +489,23 @@
     formatTime,
     getRelativeTimeString,
     escapeHtml,
-    adminFetch,
+    authFetch,
+    downloadAuthenticatedFile,
+    onSessionExpired,
+    saveTokens,
+    clearSession,
+    getAccessToken,
+    getRefreshToken,
+    getCurrentUser,
+    setCurrentUser,
+    isAdmin,
+    getActiveDeviceId,
+    getDeviceSummary,
+    setDeviceSummary,
+    setActiveDevice,
+    deviceQuery,
+    startDashboard,
+    stopDashboard,
     registerModule,
     manualRefresh,
     setDeviceMeasuring,
@@ -341,9 +513,5 @@
 
   window.manualRefresh = manualRefresh;
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', startDashboard);
-  } else {
-    startDashboard();
-  }
+  // startDashboard được auth.js gọi sau khi đăng nhập thành công (không tự chạy khi chưa xác thực)
 })();

@@ -62,6 +62,8 @@ def test_index_html_has_four_tabs_and_clean_structure(client):
         "ai.js",
         "map.js",
         "wifi.js",
+        "auth.js",
+        "admin.js",
     ):
         assert f"/static/js/{script}" in html
 
@@ -100,8 +102,10 @@ def test_core_js_exposes_tab_navigation_and_polling_contract(client):
         "formatTime",
         "escapeHtml",
         "manualRefresh",
-        "adminFetch",
-        "X-Admin-Key",
+        "authFetch",
+        "/api/v1/auth/refresh",
+        "getActiveDeviceId",
+        "downloadAuthenticatedFile",
         "visibilitychange",
         "setDeviceMeasuring",
         "pendingTabRefresh",
@@ -126,7 +130,7 @@ def test_telemetry_js_uses_light_chart_palette_and_handles_empty_states(client):
         "badge-optimal",
         "badge-warning",
         "badge-danger",
-        "SD.adminFetch",
+        "SD.authFetch",
     ):
         assert symbol in js
     assert "rgba(15, 25, 43" not in js
@@ -187,7 +191,7 @@ def test_map_js_handles_tab_activation_and_light_popups(client):
         "vertex_count",
         "soil_profile_code",
         "syncInputs",
-        "SD.adminFetch",
+        "SD.authFetch",
         "centerMapToMyLocation",
         "fitMapToAllPoints",
         "marker-low-accuracy-dashed",
@@ -248,7 +252,7 @@ def test_wifi_js_and_index_wifi_management_card_contracts(client):
         "forgetWifiNetwork",
         "fetchWifiOverview",
         "http://192.168.4.1",
-        "SD.adminFetch",
+        "SD.authFetch",
     ):
         assert symbol in js, f"Thiếu symbol trong wifi.js: {symbol}"
 
@@ -358,6 +362,8 @@ def test_all_dashboard_js_files_have_valid_syntax():
         "ai.js",
         "map.js",
         "wifi.js",
+        "auth.js",
+        "admin.js",
     ):
         proc = subprocess.run(
             [node_bin, "--check", str(js_dir / name)],
@@ -365,3 +371,83 @@ def test_all_dashboard_js_files_have_valid_syntax():
             text=True,
         )
         assert proc.returncode == 0, f"Lỗi cú pháp JS ở {name}: {proc.stderr}"
+
+
+FORBIDDEN_LEGACY_TOKENS = ("smartsoil_admin_key", "X-Admin-Key", "ADMIN_API_KEY", "ESP32_SOIL_01", "adminFetch")
+
+
+def test_no_legacy_admin_key_or_hardcoded_device_in_html_and_js(client):
+    html = client.get("/").text
+    assets = {"index.html": html}
+    for js_path in sorted((STATIC_DIR / "js").glob("*.js")):
+        assets[js_path.name] = js_path.read_text(encoding="utf-8")
+    for name, content in assets.items():
+        for token in FORBIDDEN_LEGACY_TOKENS:
+            assert token not in content, f"Còn sót '{token}' trong {name}"
+    assert "window.prompt" not in assets["core.js"]
+    assert 'id="esp32-env-type"' not in html
+    assert "esp32-env-type" not in assets["telemetry.js"] or "onEsp32EnvTypeChange" in assets["telemetry.js"]
+
+
+def test_index_html_has_auth_screen_claim_modal_and_hidden_admin_panel(client):
+    html = client.get("/").text
+    for token in (
+        'id="auth-screen"',
+        'id="login-form"',
+        'id="register-form"',
+        'id="claim-modal"',
+        'id="claim-code-input"',
+        'id="device-state-banner"',
+        'id="tab-btn-admin"',
+        'id="panel-admin"',
+        'id="btn-logout"',
+    ):
+        assert token in html, f"Thiếu phần tử giao diện: {token}"
+
+    assert re.search(r'id="panel-admin"[^>]*\bhidden\b', html)
+    assert re.search(r'id="tab-btn-admin"[^>]*\bhidden\b', html)
+    # Không còn link tải file tĩnh không kèm Bearer token
+    assert not re.search(r'<a[^>]+href="/api/v1/telemetry/[^"]*export', html)
+    assert "/api/v1/telemetry/export-xlsx" in html
+    assert "/api/v1/telemetry/raw/export-xlsx" in html
+
+    pos_wifi = html.index("/static/js/wifi.js")
+    assert pos_wifi < html.index("/static/js/auth.js") < html.index("/static/js/admin.js")
+
+
+def test_auth_js_and_admin_js_contracts(client):
+    auth_js = client.get("/static/js/auth.js").text
+    for symbol in (
+        "/api/v1/auth/login",
+        "/api/v1/auth/register",
+        "/api/v1/auth/logout",
+        "/api/v1/auth/me",
+        "/api/v1/devices/my",
+        "/api/v1/devices/claim",
+        "/unbind",
+        "startDashboard",
+    ):
+        assert symbol in auth_js, f"Thiếu symbol trong auth.js: {symbol}"
+
+    admin_js = client.get("/static/js/admin.js").text
+    for symbol in (
+        "/api/v1/admin/devices",
+        "/api/v1/admin/users",
+        "/api/v1/admin/overview",
+        "/force-unbind",
+        "/ownership-logs",
+        "/calibration",
+        "/test-mode",
+        "ph_scale",
+        "plain_api_key",
+        "renderQrSvg",
+        "SD.authFetch",
+    ):
+        assert symbol in admin_js, f"Thiếu symbol trong admin.js: {symbol}"
+
+
+def test_core_js_authfetch_single_flight_refresh_contract(client):
+    js = client.get("/static/js/core.js").text
+    assert "refreshPromise" in js
+    assert "Authorization" in js
+    assert "Bearer" in js

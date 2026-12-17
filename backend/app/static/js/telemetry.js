@@ -280,7 +280,7 @@
       const url = `/api/v1/batches/${encodeURIComponent(session.deviceId)}/${encodeURIComponent(
         session.controlEpoch
       )}/location-draft`;
-      const res = await SD.adminFetch(url, {
+      const res = await SD.authFetch(url, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -314,7 +314,7 @@
 
     if (session.batchId != null) {
       try {
-        await SD.adminFetch(`/api/v1/batches/${encodeURIComponent(session.batchId)}/location`, {
+        await SD.authFetch(`/api/v1/batches/${encodeURIComponent(session.batchId)}/location`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ location_status: 'UNLOCATED' }),
@@ -347,7 +347,7 @@
       const url = `/api/v1/batches?device_id=${encodeURIComponent(
         deviceId
       )}&control_epoch=${encodeURIComponent(controlEpoch)}&limit=1`;
-      const res = await fetch(url);
+      const res = await SD.authFetch(url);
       if (!res.ok) return null;
       const rows = await res.json();
       return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
@@ -400,7 +400,7 @@
     if (!ctrl || !ctrl.is_measuring) return;
 
     const session = {
-      deviceId: ctrl.device_id || 'ESP32_SOIL_01',
+      deviceId: ctrl.device_id || SD.getActiveDeviceId(),
       controlEpoch: ctrl.control_epoch || 1,
       batchId: ctrl.active_batch_id ?? null,
       mode: ctrl.mode || 'SINGLE_BATCH',
@@ -614,7 +614,7 @@
 
   async function fetchLatest() {
     try {
-      const res = await fetch('/api/v1/telemetry/latest?device_id=ESP32_SOIL_01');
+      const res = await SD.authFetch(`/api/v1/telemetry/latest${SD.deviceQuery('?')}`);
       const json = await res.json();
 
       if (!res.ok || json.status === 'NO_DATA') {
@@ -696,7 +696,7 @@
       notifyIfNewMedian(data.id);
 
       if (SD.ai && typeof SD.ai.fetchAIDiagnostic === 'function') {
-        await SD.ai.fetchAIDiagnostic();
+        await SD.ai.fetchAIDiagnostic(data.device_id);
       }
     } catch (err) {
       console.error('Lỗi tải dữ liệu telemetry:', err);
@@ -841,7 +841,7 @@
 
   async function fetchRawHistoryAndRender() {
     try {
-      const res = await fetch('/api/v1/telemetry/raw/history?device_id=ESP32_SOIL_01&limit=30');
+      const res = await SD.authFetch(`/api/v1/telemetry/raw/history?limit=30${SD.deviceQuery('&')}`);
       if (!res.ok) return;
       const list = await res.json();
       renderRawHistoryTable(Array.isArray(list) ? list : []);
@@ -1001,7 +1001,9 @@
 
   async function fetchDeviceControl() {
     try {
-      const res = await fetch('/api/v1/farms/devices/ESP32_SOIL_01/control?heartbeat=false');
+      const activeDeviceId = SD.getActiveDeviceId();
+      if (!activeDeviceId) return;
+      const res = await SD.authFetch(`/api/v1/farms/devices/${encodeURIComponent(activeDeviceId)}/control?heartbeat=false`);
       if (!res.ok) return;
       const ctrl = await res.json();
       renderDeviceControlState(ctrl);
@@ -1016,6 +1018,11 @@
     const envSel = document.getElementById('esp32-env-type');
     const envInp = document.getElementById('esp32-env-label');
     const isStartAction = action === 'start_batch' || action === 'start_continuous';
+    const activeDeviceId = SD.getActiveDeviceId();
+    if (!activeDeviceId) {
+      if (noteEl) noteEl.textContent = 'Chưa có máy đo được kết nối. Hãy ghép nối máy đo trước khi đo.';
+      return;
+    }
 
     if (action === 'stop') {
       lastControlMode = 'OFF';
@@ -1056,7 +1063,7 @@
         }
       }
 
-      const res = await SD.adminFetch('/api/v1/farms/devices/ESP32_SOIL_01/control', {
+      const res = await SD.authFetch(`/api/v1/farms/devices/${encodeURIComponent(activeDeviceId)}/control`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -1099,7 +1106,7 @@
       return;
     }
     try {
-      const res = await SD.adminFetch(`/api/v1/telemetry/raw/${encodeURIComponent(rawId)}`, {
+      const res = await SD.authFetch(`/api/v1/telemetry/raw/${encodeURIComponent(rawId)}`, {
         method: 'DELETE',
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1116,8 +1123,8 @@
         : 'Xóa tất cả mẫu thô đang gom dở (chưa chốt trung vị)?';
     if (!window.confirm(msg)) return;
     try {
-      const res = await SD.adminFetch(
-        `/api/v1/telemetry/raw?device_id=ESP32_SOIL_01&scope=${encodeURIComponent(scope)}`,
+      const res = await SD.authFetch(
+        `/api/v1/telemetry/raw?scope=${encodeURIComponent(scope)}${SD.deviceQuery('&')}`,
         { method: 'DELETE' }
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1173,7 +1180,7 @@
 
   async function fetchHistoryAndRender() {
     try {
-      const res = await fetch('/api/v1/telemetry/history?limit=30&device_id=ESP32_SOIL_01');
+      const res = await SD.authFetch(`/api/v1/telemetry/history?limit=30${SD.deviceQuery('&')}`);
       if (!res.ok) return;
       const list = await res.json();
       if (!Array.isArray(list) || list.length === 0) {
