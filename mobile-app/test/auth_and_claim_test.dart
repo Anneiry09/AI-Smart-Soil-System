@@ -95,6 +95,7 @@ void main() {
       MaterialApp(
         theme: AppTheme.lightTheme(),
         home: AuthScreen(
+          initialAuthConfig: const AuthConfig.fallback(),
           onAuthenticated: (_) {},
         ),
       ),
@@ -367,5 +368,219 @@ void main() {
     expect(find.byType(WelcomeOnboardingScreen), findsNothing);
     expect(find.byType(AuthScreen), findsNothing);
     expect(find.byType(AppShellScreen), findsOneWidget);
+  });
+
+  group('Auth OTP & Google OAuth models', () {
+    test('AuthConfig.fromJson parses flags, client id, TTL and fallback defaults', () {
+      final cfg = AuthConfig.fromJson({
+        'email_enabled': true,
+        'sms_enabled': true,
+        'google_enabled': true,
+        'google_web_client_id': ' 123-abc.apps.googleusercontent.com ',
+        'otp_expire_seconds': 300,
+      });
+      expect(cfg.emailEnabled, isTrue);
+      expect(cfg.smsEnabled, isTrue);
+      expect(cfg.googleEnabled, isTrue);
+      expect(cfg.googleWebClientId, '123-abc.apps.googleusercontent.com');
+      expect(cfg.otpExpireSeconds, 300);
+
+      final empty = AuthConfig.fromJson({
+        'email_enabled': false,
+        'sms_enabled': false,
+        'google_enabled': false,
+        'google_web_client_id': '   ',
+      });
+      expect(empty.emailEnabled, isFalse);
+      expect(empty.smsEnabled, isFalse);
+      expect(empty.googleEnabled, isFalse);
+      expect(empty.googleWebClientId, isNull);
+      expect(empty.otpExpireSeconds, 300);
+
+      const fallback = AuthConfig.fallback();
+      expect(fallback.emailEnabled, isTrue);
+      expect(fallback.smsEnabled, isFalse);
+      expect(fallback.googleEnabled, isFalse);
+      expect(fallback.googleWebClientId, isNull);
+      expect(fallback.otpExpireSeconds, 300);
+    });
+
+    test('OtpChallengeResponse.fromJson parses fields and safe defaults', () {
+      final res = OtpChallengeResponse.fromJson({
+        'requires_verification': true,
+        'channel': 'sms',
+        'masked_destination': '8490***567',
+        'expires_in_seconds': 300,
+        'resend_after_seconds': 60,
+        'message': 'Đã gửi mã OTP',
+      });
+      expect(res.requiresVerification, isTrue);
+      expect(res.channel, 'sms');
+      expect(res.maskedDestination, '8490***567');
+      expect(res.expiresInSeconds, 300);
+      expect(res.resendAfterSeconds, 60);
+      expect(res.message, 'Đã gửi mã OTP');
+
+      final defaulted = OtpChallengeResponse.fromJson({});
+      expect(defaulted.requiresVerification, isTrue);
+      expect(defaulted.channel, 'email');
+      expect(defaulted.expiresInSeconds, 300);
+      expect(defaulted.resendAfterSeconds, 60);
+    });
+
+    test('AuthUser parses verification fields with backward-compatible defaults', () {
+      final user = AuthUser.fromJson({
+        'id': 1,
+        'email': 'g@example.com',
+        'full_name': 'Google User',
+        'role': 'USER',
+        'is_active': true,
+        'email_verified': true,
+        'phone_verified': false,
+        'preferred_otp_channel': 'sms',
+        'has_password': false,
+      });
+      expect(user.emailVerified, isTrue);
+      expect(user.phoneVerified, isFalse);
+      expect(user.preferredOtpChannel, 'sms');
+      expect(user.hasPassword, isFalse);
+      final encoded = user.toJson();
+      expect(encoded['email_verified'], isTrue);
+      expect(encoded['phone_verified'], isFalse);
+      expect(encoded['preferred_otp_channel'], 'sms');
+      expect(encoded['has_password'], isFalse);
+
+      final legacy = AuthUser.fromJson({
+        'id': 2,
+        'email': 'old@example.com',
+        'full_name': 'Old User',
+        'role': 'USER',
+        'is_active': true,
+      });
+      expect(legacy.emailVerified, isFalse);
+      expect(legacy.phoneVerified, isFalse);
+      expect(legacy.preferredOtpChannel, 'email');
+      expect(legacy.hasPassword, isTrue);
+    });
+  });
+
+  testWidgets('AuthScreen disables SMS channel when smsEnabled is false and requires phone when enabled',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: AuthScreen(
+          initialIsRegister: true,
+          initialAuthConfig: const AuthConfig(
+            emailEnabled: true,
+            smsEnabled: false,
+            googleEnabled: false,
+          ),
+          onAuthenticated: (_) {},
+        ),
+      ),
+    );
+
+    expect(find.byKey(const Key('auth-channel-email')), findsOneWidget);
+    expect(find.byKey(const Key('auth-channel-sms')), findsOneWidget);
+
+    final smsInkWell = tester.widget<InkWell>(
+      find.descendant(
+        of: find.byKey(const Key('auth-channel-sms')),
+        matching: find.byType(InkWell),
+      ),
+    );
+    expect(smsInkWell.onTap, isNull);
+    expect(find.text('Số điện thoại (không bắt buộc)'), findsOneWidget);
+
+    // Khi smsEnabled = true -> chọn SMS cho phép bấm và yêu cầu số điện thoại
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: AuthScreen(
+          key: const ValueKey('sms-enabled'),
+          initialIsRegister: true,
+          initialAuthConfig: const AuthConfig(
+            emailEnabled: true,
+            smsEnabled: true,
+            googleEnabled: false,
+          ),
+          onAuthenticated: (_) {},
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('auth-channel-sms')));
+    await tester.pump();
+    expect(find.text('Số điện thoại'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('auth-fullname-field')), 'Nông dân B');
+    await tester.enterText(find.byKey(const Key('auth-email-field')), 'b@farm.vn');
+    await tester.enterText(find.byKey(const Key('auth-password-field')), 'password123');
+    await tester.tap(find.byKey(const Key('auth-submit-btn')));
+    await tester.pump();
+    expect(find.textContaining('số điện thoại'), findsWidgets);
+  });
+
+  testWidgets('AuthScreen toggles to forgot-password view and returns to login', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: AuthScreen(
+          initialAuthConfig: const AuthConfig.fallback(),
+          onAuthenticated: (_) {},
+        ),
+      ),
+    );
+
+    await tester.enterText(find.byKey(const Key('auth-email-field')), 'farmer@nongthinh.vn');
+    await tester.tap(find.byKey(const Key('auth-forgot-btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Quên mật khẩu'), findsOneWidget);
+    expect(find.byKey(const Key('auth-forgot-identifier-field')), findsOneWidget);
+    expect(find.text('Gửi mã khôi phục'), findsOneWidget);
+    expect(find.text('farmer@nongthinh.vn'), findsOneWidget);
+
+    await tester.tap(find.text('Quay lại đăng nhập'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('auth-password-field')), findsOneWidget);
+  });
+
+  testWidgets('AuthScreen hides Google button when disabled and shows when configured',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: AuthScreen(
+          initialAuthConfig: const AuthConfig(
+            emailEnabled: true,
+            smsEnabled: false,
+            googleEnabled: false,
+            googleWebClientId: null,
+          ),
+          onAuthenticated: (_) {},
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('auth-google-btn')), findsNothing);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: AuthScreen(
+          key: const ValueKey('google-enabled'),
+          initialAuthConfig: const AuthConfig(
+            emailEnabled: true,
+            smsEnabled: false,
+            googleEnabled: true,
+            googleWebClientId: 'web-client-id.apps.googleusercontent.com',
+          ),
+          onAuthenticated: (_) {},
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('auth-google-btn')), findsOneWidget);
+    expect(find.text('Tiếp tục với Google'), findsOneWidget);
   });
 }

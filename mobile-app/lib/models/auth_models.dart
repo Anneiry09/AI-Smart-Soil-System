@@ -5,6 +5,10 @@ class AuthUser {
   final String? phone;
   final String role;
   final bool isActive;
+  final bool emailVerified;
+  final bool phoneVerified;
+  final String preferredOtpChannel;
+  final bool hasPassword;
   final DateTime? createdAt;
 
   const AuthUser({
@@ -14,6 +18,10 @@ class AuthUser {
     this.phone,
     required this.role,
     required this.isActive,
+    this.emailVerified = false,
+    this.phoneVerified = false,
+    this.preferredOtpChannel = 'email',
+    this.hasPassword = true,
     this.createdAt,
   });
 
@@ -27,6 +35,10 @@ class AuthUser {
       phone: json['phone']?.toString(),
       role: (json['role'] ?? 'USER').toString(),
       isActive: json['is_active'] != false,
+      emailVerified: json['email_verified'] == true,
+      phoneVerified: json['phone_verified'] == true,
+      preferredOtpChannel: (json['preferred_otp_channel'] ?? 'email').toString(),
+      hasPassword: json['has_password'] != false,
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'].toString())?.toLocal()
           : null,
@@ -40,8 +52,76 @@ class AuthUser {
         'phone': phone,
         'role': role,
         'is_active': isActive,
+        'email_verified': emailVerified,
+        'phone_verified': phoneVerified,
+        'preferred_otp_channel': preferredOtpChannel,
+        'has_password': hasPassword,
         if (createdAt != null) 'created_at': createdAt!.toUtc().toIso8601String(),
       };
+}
+
+class AuthConfig {
+  final bool emailEnabled;
+  final bool smsEnabled;
+  final bool googleEnabled;
+  final String? googleWebClientId;
+  final int otpExpireSeconds;
+
+  const AuthConfig({
+    required this.emailEnabled,
+    required this.smsEnabled,
+    required this.googleEnabled,
+    this.googleWebClientId,
+    this.otpExpireSeconds = 300,
+  });
+
+  const AuthConfig.fallback()
+      : emailEnabled = true,
+        smsEnabled = false,
+        googleEnabled = false,
+        googleWebClientId = null,
+        otpExpireSeconds = 300;
+
+  factory AuthConfig.fromJson(Map<String, dynamic> json) {
+    final rawClientId = json['google_web_client_id']?.toString().trim();
+    return AuthConfig(
+      emailEnabled: json['email_enabled'] == true,
+      smsEnabled: json['sms_enabled'] == true,
+      googleEnabled: json['google_enabled'] == true,
+      googleWebClientId:
+          (rawClientId != null && rawClientId.isNotEmpty) ? rawClientId : null,
+      otpExpireSeconds: (json['otp_expire_seconds'] as num?)?.toInt() ?? 300,
+    );
+  }
+}
+
+class OtpChallengeResponse {
+  final bool requiresVerification;
+  final String channel;
+  final String maskedDestination;
+  final int expiresInSeconds;
+  final int resendAfterSeconds;
+  final String message;
+
+  const OtpChallengeResponse({
+    this.requiresVerification = true,
+    required this.channel,
+    required this.maskedDestination,
+    required this.expiresInSeconds,
+    required this.resendAfterSeconds,
+    required this.message,
+  });
+
+  factory OtpChallengeResponse.fromJson(Map<String, dynamic> json) {
+    return OtpChallengeResponse(
+      requiresVerification: json['requires_verification'] != false,
+      channel: (json['channel'] ?? 'email').toString(),
+      maskedDestination: (json['masked_destination'] ?? '').toString(),
+      expiresInSeconds: (json['expires_in_seconds'] as num?)?.toInt() ?? 300,
+      resendAfterSeconds: (json['resend_after_seconds'] as num?)?.toInt() ?? 60,
+      message: (json['message'] ?? '').toString(),
+    );
+  }
 }
 
 class AuthTokenResponse {

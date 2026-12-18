@@ -38,15 +38,16 @@ class ApiService {
   }
 
   static Future<http.Response> _requestWithFallback(
-    Future<http.Response> Function(String root) fn,
-  ) async {
+    Future<http.Response> Function(String root) fn, {
+    Duration timeout = const Duration(seconds: 6),
+  }) async {
     try {
-      final res = await fn(primaryRoot).timeout(const Duration(seconds: 6));
+      final res = await fn(primaryRoot).timeout(timeout);
       if (res.statusCode < 500 || fallbackRoot.isEmpty) return res;
     } catch (_) {
       if (fallbackRoot.isEmpty) rethrow;
     }
-    return await fn(fallbackRoot).timeout(const Duration(seconds: 6));
+    return await fn(fallbackRoot).timeout(timeout);
   }
 
   static Map<String, String> _buildHeaders({
@@ -166,6 +167,23 @@ class ApiService {
   // AUTH & DEVICE BINDING
   // =========================================================================
 
+  static Future<AuthConfig> fetchAuthConfig() async {
+    try {
+      final res = await _requestWithFallback(
+        (root) => http.get(
+          Uri.parse('$root/auth/config'),
+          headers: _buildHeaders(),
+        ),
+      );
+      if (res.statusCode == 200) {
+        return AuthConfig.fromJson(
+          Map<String, dynamic>.from(_decodeBody(res) as Map),
+        );
+      }
+    } catch (_) {}
+    return const AuthConfig.fallback();
+  }
+
   static Future<AuthTokenResponse> login({
     required String email,
     required String password,
@@ -191,16 +209,18 @@ class ApiService {
     throw Exception(_extractError(res, 'Email hoặc mật khẩu không chính xác'));
   }
 
-  static Future<AuthTokenResponse> register({
+  static Future<OtpChallengeResponse> register({
     required String email,
     required String password,
     required String fullName,
     String? phone,
+    String verificationChannel = 'email',
   }) async {
     final payload = <String, dynamic>{
       'email': email.trim(),
       'password': password,
       'full_name': fullName.trim(),
+      'verification_channel': verificationChannel,
     };
     if (phone != null && phone.trim().isNotEmpty) {
       payload['phone'] = phone.trim();
@@ -211,8 +231,33 @@ class ApiService {
         headers: _buildHeaders(jsonContent: true),
         body: json.encode(payload),
       ),
+      timeout: const Duration(seconds: 15),
     );
     if (res.statusCode == 201 || res.statusCode == 200) {
+      return OtpChallengeResponse.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+    }
+    throw Exception(_extractError(res, 'Không thể tạo tài khoản'));
+  }
+
+  static Future<AuthTokenResponse> verifyOtp({
+    required String identifier,
+    required String code,
+    required String channel,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/verify-otp'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({
+          'identifier': identifier.trim(),
+          'code': code.trim(),
+          'channel': channel,
+        }),
+      ),
+    );
+    if (res.statusCode == 200) {
       final auth = AuthTokenResponse.fromJson(
         Map<String, dynamic>.from(_decodeBody(res) as Map),
       );
@@ -223,7 +268,133 @@ class ApiService {
       );
       return auth;
     }
-    throw Exception(_extractError(res, 'Không thể tạo tài khoản'));
+    throw Exception(_extractError(res, 'Mã OTP không hợp lệ hoặc đã hết hạn'));
+  }
+
+  static Future<Map<String, dynamic>> resendOtp({
+    required String identifier,
+    required String purpose,
+    required String channel,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/resend-otp'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({
+          'identifier': identifier.trim(),
+          'purpose': purpose,
+          'channel': channel,
+        }),
+      ),
+      timeout: const Duration(seconds: 15),
+    );
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(_decodeBody(res) as Map);
+    }
+    throw Exception(_extractError(res, 'Không thể gửi lại mã OTP'));
+  }
+
+  static Future<String> forgotPassword({
+    required String identifier,
+    String channel = 'email',
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/forgot-password'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({
+          'identifier': identifier.trim(),
+          'channel': channel,
+        }),
+      ),
+      timeout: const Duration(seconds: 15),
+    );
+    if (res.statusCode == 200) {
+      final map = Map<String, dynamic>.from(_decodeBody(res) as Map);
+      final msg = map['message']?.toString().trim();
+      return (msg != null && msg.isNotEmpty)
+          ? msg
+          : 'Mã OTP 6 số có hiệu lực 5 phút đã được gửi.';
+    }
+    throw Exception(
+      _extractError(res, 'Không thể gửi yêu cầu khôi phục mật khẩu'),
+    );
+  }
+
+  static Future<String> resetPassword({
+    required String identifier,
+    required String channel,
+    required String code,
+    required String newPassword,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/reset-password'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({
+          'identifier': identifier.trim(),
+          'channel': channel,
+          'code': code.trim(),
+          'new_password': newPassword,
+        }),
+      ),
+    );
+    if (res.statusCode == 200) {
+      final map = Map<String, dynamic>.from(_decodeBody(res) as Map);
+      final msg = map['message']?.toString().trim();
+      return (msg != null && msg.isNotEmpty)
+          ? msg
+          : 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.';
+    }
+    throw Exception(_extractError(res, 'Không thể đặt lại mật khẩu'));
+  }
+
+  static Future<AuthTokenResponse> loginWithGoogle({
+    required String idToken,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/google'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({'id_token': idToken}),
+      ),
+      timeout: const Duration(seconds: 15),
+    );
+    if (res.statusCode == 200) {
+      final auth = AuthTokenResponse.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+      await _storage.saveSession(
+        accessToken: auth.accessToken,
+        refreshToken: auth.refreshToken,
+        user: auth.user,
+      );
+      return auth;
+    }
+    throw Exception(_extractError(res, 'Không thể đăng nhập bằng Google'));
+  }
+
+  static Future<AuthUser> updatePreferences({
+    required String preferredOtpChannel,
+  }) async {
+    final res = await _authorizedRequest(
+      (root, headers) => http.patch(
+        Uri.parse('$root/auth/preferences'),
+        headers: headers,
+        body: json.encode({'preferred_otp_channel': preferredOtpChannel}),
+      ),
+      jsonContent: true,
+    );
+    if (res.statusCode == 200) {
+      final user = AuthUser.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+      await _storage.saveUser(user);
+      return user;
+    }
+    throw Exception(
+      _extractError(res, 'Không thể cập nhật tùy chọn nhận OTP'),
+    );
   }
 
   static Future<void> logout({bool revokeAll = false}) async {
