@@ -7,16 +7,20 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import require_admin_auth, verify_device_api_key
+from app.modules.auth.dependencies import (
+    assert_active_device_owner,
+    assert_zone_owner,
+    get_current_user,
+)
+from app.modules.auth.models import User
 from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
-from app.modules.farms.models import Device
 from app.modules.recommendations.service import run_and_persist_ai_evaluation
 from app.modules.telemetry.control_service import (
     delete_raw_records_bulk,
     delete_single_raw_record,
     ingest_raw_sample,
+    verify_hardware_device,
 )
 from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
 from app.modules.telemetry.quality import (
@@ -46,6 +50,7 @@ router = APIRouter(prefix="/telemetry", tags=["Telemetry Ingestion"])
 )
 def ingest_telemetry(
     payload: TelemetryCreate,
+    response: Response,
     background_tasks: BackgroundTasks,
     x_device_key: Optional[str] = Header(None, alias="X-Device-Key"),
     db: Session = Depends(get_db),
@@ -53,25 +58,31 @@ def ingest_telemetry(
     """Endpoint nhận dữ liệu JSON 7-in-1 từ ESP32, gắn cờ chất lượng, áp dụng hiệu chuẩn và ghi DB."""
     now = datetime.now(timezone.utc)
 
-    # Auto-provision device nếu chưa có (chỉ khi không bật ENFORCE_DEVICE_KEY)
-    device = db.query(Device).filter(Device.device_id == payload.device_id).first()
-    if settings.ENFORCE_DEVICE_KEY:
-        if not x_device_key:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Thiếu header X-Device-Key")
-        if not device or not device.is_active or not verify_device_api_key(device.api_key_hash, x_device_key):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="X-Device-Key không hợp lệ")
-    elif not device:
-        device = Device(device_id=payload.device_id, name=payload.device_id, calibration_config={})
-        db.add(device)
-        db.flush()
-
+    device = verify_hardware_device(db, payload.device_id, x_device_key=x_device_key)
     device.last_seen_at = now
+
+    if device.owner_user_id is None:
+        db.commit()
+        response.status_code = status.HTTP_200_OK
+        return IngestionSuccessResponse(
+            status="unclaimed_ignored",
+            message="Device is unclaimed; telemetry not recorded",
+            record_id=None,
+            device_id=device.device_id,
+            data_quality=None,
+            is_field_soil=None,
+        )
 
     active_session = (
         db.query(MeasurementSession)
         .filter(MeasurementSession.device_id == payload.device_id, MeasurementSession.is_active.is_(True))
         .first()
     )
+    if active_session is not None and active_session.owner_user_id not in (
+        None,
+        device.owner_user_id,
+    ):
+        active_session = None
     if payload.is_field_soil is not None:
         effective_is_field_soil = bool(payload.is_field_soil)
     elif active_session is not None:
@@ -153,6 +164,7 @@ def ingest_telemetry(
 
     new_record = TelemetryRecord(
         device_id=payload.device_id,
+        owner_user_id=device.owner_user_id,
         session_id=active_session.id if active_session else None,
         zone_id=rec_zone_id,
         moisture=raw_dict["moisture"],
@@ -188,7 +200,13 @@ def ingest_telemetry(
     db.refresh(new_record)
 
     if new_record.data_quality == "VALID" and new_record.is_field_soil:
-        background_tasks.add_task(run_and_persist_ai_evaluation, new_record.id, new_record.device_id, db.get_bind())
+        background_tasks.add_task(
+            run_and_persist_ai_evaluation,
+            new_record.id,
+            new_record.device_id,
+            db.get_bind(),
+            new_record.owner_user_id,
+        )
 
     return IngestionSuccessResponse(
         status="success",
@@ -208,13 +226,17 @@ def ingest_telemetry(
 def list_unpinned_median_records(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
     limit: int = Query(20, ge=1, le=100, description="Số bản ghi tối đa"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     query = db.query(TelemetryRecord).filter(
+        TelemetryRecord.owner_user_id == current_user.id,
         TelemetryRecord.is_pinned_point.is_(False),
         TelemetryRecord.latitude.is_(None),
         TelemetryRecord.data_quality != "HARDWARE_ERROR",
     )
+    if current_user.role != "ADMIN":
+        query = query.filter(TelemetryRecord.is_field_soil.is_(True))
     if device_id:
         query = query.filter(TelemetryRecord.device_id == device_id)
     return query.order_by(desc(TelemetryRecord.id)).limit(limit).all()
@@ -225,21 +247,19 @@ def list_unpinned_median_records(
     response_model=TelemetryResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Chốt 1 điểm đo thực địa (PORTABLE): gắn tọa độ trực tiếp 1-1 vào bản ghi Trung vị chưa chốt",
-    dependencies=[Depends(require_admin_auth)],
 )
 def pin_measurement_point(
     payload: PinPointRequest,
     background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
+    enforce_field_only = current_user.role != "ADMIN"
 
-    device = db.query(Device).filter(Device.device_id == payload.device_id).first()
-    if not device:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Thiết bị '{payload.device_id}' chưa gửi dữ liệu đo nào.",
-        )
+    device = assert_active_device_owner(db, payload.device_id, current_user)
+    if payload.zone_id is not None:
+        assert_zone_owner(db, payload.zone_id, current_user)
 
     if payload.telemetry_record_id is not None:
         target = (
@@ -251,6 +271,16 @@ def pin_measurement_point(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Không tìm thấy bản ghi trung vị #{payload.telemetry_record_id}.",
+            )
+        if target.owner_user_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bạn không có quyền chốt điểm cho bản ghi đo của tài khoản khác.",
+            )
+        if enforce_field_only and not target.is_field_soil:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tài khoản người dùng chỉ được chốt điểm cho dữ liệu đất thực địa.",
             )
         if target.device_id != payload.device_id:
             raise HTTPException(
@@ -268,27 +298,25 @@ def pin_measurement_point(
                 detail=f"Bản ghi trung vị #{target.id} đã được chốt điểm trước đó — hãy đo lô 10 mẫu mới hoặc gỡ điểm cũ trước.",
             )
     else:
-        target = (
-            db.query(TelemetryRecord)
-            .filter(
-                TelemetryRecord.device_id == payload.device_id,
-                TelemetryRecord.is_pinned_point.is_(False),
-                TelemetryRecord.latitude.is_(None),
-                TelemetryRecord.data_quality != "HARDWARE_ERROR",
-            )
-            .order_by(desc(TelemetryRecord.id))
-            .first()
+        target_q = db.query(TelemetryRecord).filter(
+            TelemetryRecord.device_id == payload.device_id,
+            TelemetryRecord.owner_user_id == current_user.id,
+            TelemetryRecord.is_pinned_point.is_(False),
+            TelemetryRecord.latitude.is_(None),
+            TelemetryRecord.data_quality != "HARDWARE_ERROR",
         )
+        if enforce_field_only:
+            target_q = target_q.filter(TelemetryRecord.is_field_soil.is_(True))
+        target = target_q.order_by(desc(TelemetryRecord.id)).first()
         if not target:
-            has_any_pinned = (
-                db.query(TelemetryRecord.id)
-                .filter(
-                    TelemetryRecord.device_id == payload.device_id,
-                    TelemetryRecord.is_pinned_point.is_(True),
-                )
-                .first()
-                is not None
+            pinned_q = db.query(TelemetryRecord.id).filter(
+                TelemetryRecord.device_id == payload.device_id,
+                TelemetryRecord.owner_user_id == current_user.id,
+                TelemetryRecord.is_pinned_point.is_(True),
             )
+            if enforce_field_only:
+                pinned_q = pinned_q.filter(TelemetryRecord.is_field_soil.is_(True))
+            has_any_pinned = pinned_q.first() is not None
             msg = (
                 f"Các lô đo gần nhất của '{payload.device_id}' đều đã được chốt điểm — hãy bấm 'Đo 1 lô (10 mẫu)' để lấy dữ liệu mới cho điểm tiếp theo."
                 if has_any_pinned
@@ -297,9 +325,14 @@ def pin_measurement_point(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
 
     label = (payload.point_label or "").strip() or f"Điểm #{target.id}"
-    target_zone_id = payload.zone_id if payload.zone_id is not None else (target.zone_id if target.zone_id is not None else device.zone_id)
+    target_zone_id = (
+        payload.zone_id
+        if payload.zone_id is not None
+        else (target.zone_id if target.zone_id is not None else device.zone_id)
+    )
+    if target_zone_id is not None and payload.zone_id is None:
+        assert_zone_owner(db, target_zone_id, current_user)
 
-    # Cập nhật nguyên tử (atomic) bảo đảm mỗi bản ghi trung vị chỉ được chốt đúng 1 lần duy nhất
     update_values = {
         TelemetryRecord.zone_id: target_zone_id,
         TelemetryRecord.latitude: round(payload.latitude, 7),
@@ -316,13 +349,21 @@ def pin_measurement_point(
         cleaned_env_label = payload.environment_label.strip()
         if cleaned_env_label:
             update_values[TelemetryRecord.environment_label] = cleaned_env_label[:120]
-    if payload.is_field_soil is not None:
+
+    if enforce_field_only:
+        update_values[TelemetryRecord.is_field_soil] = True
+        effective_is_field_soil = True
+    elif payload.is_field_soil is not None:
         update_values[TelemetryRecord.is_field_soil] = bool(payload.is_field_soil)
+        effective_is_field_soil = bool(payload.is_field_soil)
+    else:
+        effective_is_field_soil = bool(target.is_field_soil)
 
     updated_rows = (
         db.query(TelemetryRecord)
         .filter(
             TelemetryRecord.id == target.id,
+            TelemetryRecord.owner_user_id == current_user.id,
             TelemetryRecord.is_pinned_point.is_(False),
             TelemetryRecord.latitude.is_(None),
         )
@@ -336,9 +377,6 @@ def pin_measurement_point(
         )
 
     db.expire(target)
-    effective_is_field_soil = (
-        bool(payload.is_field_soil) if payload.is_field_soil is not None else bool(target.is_field_soil)
-    )
     if effective_is_field_soil and target_zone_id is not None:
         auto_rebuild_zone_boundary_if_unlocked(db, target_zone_id)
 
@@ -350,13 +388,16 @@ def pin_measurement_point(
 @router.get("/latest", summary="Lấy bản ghi đo đạc mới nhất")
 def get_latest_telemetry(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị (vd: ESP32_SOIL_01)"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(TelemetryRecord)
+    query = db.query(TelemetryRecord).filter(TelemetryRecord.owner_user_id == current_user.id)
+    if current_user.role != "ADMIN":
+        query = query.filter(TelemetryRecord.is_field_soil.is_(True))
     if device_id:
         query = query.filter(TelemetryRecord.device_id == device_id)
 
-    latest = query.order_by(desc(TelemetryRecord.created_at)).first()
+    latest = query.order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id)).first()
     if not latest:
         return JSONResponse(
             status_code=200,
@@ -374,13 +415,16 @@ def get_latest_telemetry(
 def get_telemetry_history(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
     limit: int = Query(50, ge=1, le=1000, description="Số lượng bản ghi tối đa"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(TelemetryRecord)
+    query = db.query(TelemetryRecord).filter(TelemetryRecord.owner_user_id == current_user.id)
+    if current_user.role != "ADMIN":
+        query = query.filter(TelemetryRecord.is_field_soil.is_(True))
     if device_id:
         query = query.filter(TelemetryRecord.device_id == device_id)
 
-    return query.order_by(desc(TelemetryRecord.created_at)).limit(limit).all()
+    return query.order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id)).limit(limit).all()
 
 
 def _normalize_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -467,14 +511,23 @@ def export_telemetry_csv(
     start_at: Optional[datetime] = Query(None, description="Lọc từ thời điểm UTC (ISO-8601)"),
     end_at: Optional[datetime] = Query(None, description="Lọc đến thời điểm UTC (ISO-8601)"),
     limit: int = Query(10000, ge=1, le=50000, description="Số bản ghi tối đa xuất ra"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     start_utc = _normalize_utc(start_at)
     end_utc = _normalize_utc(end_at)
     only_valid_field = field_only or clean_only
+    owner_id = current_user.id
+    enforce_field_only = current_user.role != "ADMIN"
 
     def _build_query(stream_db: Session):
-        query = stream_db.query(TelemetryRecord).order_by(TelemetryRecord.created_at.asc())
+        query = (
+            stream_db.query(TelemetryRecord)
+            .filter(TelemetryRecord.owner_user_id == owner_id)
+            .order_by(TelemetryRecord.created_at.asc())
+        )
+        if enforce_field_only:
+            query = query.filter(TelemetryRecord.is_field_soil.is_(True))
         if device_id:
             query = query.filter(TelemetryRecord.device_id == device_id)
         if only_valid_field:
@@ -522,12 +575,24 @@ def export_telemetry_xlsx(
     end_at: Optional[datetime] = Query(None, description="Lọc đến thời điểm UTC (ISO-8601)"),
     limit: int = Query(10000, ge=1, le=50000, description="Số bản ghi trung vị tối đa"),
     raw_limit: int = Query(50000, ge=1, le=200000, description="Số bản ghi thô tối đa"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     from openpyxl import Workbook
 
-    med_q = db.query(TelemetryRecord).order_by(TelemetryRecord.id.asc())
-    raw_q = db.query(RawTelemetryRecord).order_by(RawTelemetryRecord.id.asc())
+    med_q = (
+        db.query(TelemetryRecord)
+        .filter(TelemetryRecord.owner_user_id == current_user.id)
+        .order_by(TelemetryRecord.id.asc())
+    )
+    raw_q = (
+        db.query(RawTelemetryRecord)
+        .filter(RawTelemetryRecord.owner_user_id == current_user.id)
+        .order_by(RawTelemetryRecord.id.asc())
+    )
+    if current_user.role != "ADMIN":
+        med_q = med_q.filter(TelemetryRecord.is_field_soil.is_(True))
+        raw_q = raw_q.filter(RawTelemetryRecord.is_field_soil.is_(True))
     if device_id:
         med_q = med_q.filter(TelemetryRecord.device_id == device_id)
         raw_q = raw_q.filter(RawTelemetryRecord.device_id == device_id)
@@ -610,9 +675,12 @@ def ingest_raw_telemetry(
 def get_raw_telemetry_history(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
     limit: int = Query(50, ge=1, le=1000, description="Số bản ghi thô tối đa"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(RawTelemetryRecord)
+    query = db.query(RawTelemetryRecord).filter(RawTelemetryRecord.owner_user_id == current_user.id)
+    if current_user.role != "ADMIN":
+        query = query.filter(RawTelemetryRecord.is_field_soil.is_(True))
     if device_id:
         query = query.filter(RawTelemetryRecord.device_id == device_id)
     return query.order_by(desc(RawTelemetryRecord.id)).limit(limit).all()
@@ -627,13 +695,22 @@ def export_raw_telemetry_csv(
     start_at: Optional[datetime] = Query(None, description="Lọc từ thời điểm UTC (ISO-8601)"),
     end_at: Optional[datetime] = Query(None, description="Lọc đến thời điểm UTC (ISO-8601)"),
     limit: int = Query(50000, ge=1, le=200000, description="Số bản ghi thô tối đa"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     start_utc = _normalize_utc(start_at)
     end_utc = _normalize_utc(end_at)
+    owner_id = current_user.id
+    enforce_field_only = current_user.role != "ADMIN"
 
     def _build_query(stream_db: Session):
-        query = stream_db.query(RawTelemetryRecord).order_by(RawTelemetryRecord.id.asc())
+        query = (
+            stream_db.query(RawTelemetryRecord)
+            .filter(RawTelemetryRecord.owner_user_id == owner_id)
+            .order_by(RawTelemetryRecord.id.asc())
+        )
+        if enforce_field_only:
+            query = query.filter(RawTelemetryRecord.is_field_soil.is_(True))
         if device_id:
             query = query.filter(RawTelemetryRecord.device_id == device_id)
         if start_utc is not None:
@@ -670,11 +747,18 @@ def export_raw_telemetry_xlsx(
     start_at: Optional[datetime] = Query(None, description="Lọc từ thời điểm UTC (ISO-8601)"),
     end_at: Optional[datetime] = Query(None, description="Lọc đến thời điểm UTC (ISO-8601)"),
     limit: int = Query(50000, ge=1, le=200000, description="Số bản ghi thô tối đa"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     from openpyxl import Workbook
 
-    raw_q = db.query(RawTelemetryRecord).order_by(RawTelemetryRecord.id.asc())
+    raw_q = (
+        db.query(RawTelemetryRecord)
+        .filter(RawTelemetryRecord.owner_user_id == current_user.id)
+        .order_by(RawTelemetryRecord.id.asc())
+    )
+    if current_user.role != "ADMIN":
+        raw_q = raw_q.filter(RawTelemetryRecord.is_field_soil.is_(True))
     if device_id:
         raw_q = raw_q.filter(RawTelemetryRecord.device_id == device_id)
     start_utc = _normalize_utc(start_at)
@@ -714,24 +798,29 @@ def export_raw_telemetry_xlsx(
     "/raw/{raw_id}",
     response_model=RawDeleteResponse,
     summary="Xóa 1 dòng dữ liệu đo thô (giữ nguyên bản ghi Trung vị đã chốt)",
-    dependencies=[Depends(require_admin_auth)],
 )
 def delete_single_raw_telemetry(
     raw_id: int,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return delete_single_raw_record(db=db, raw_id=raw_id)
+    return delete_single_raw_record(db=db, raw_id=raw_id, owner_user_id=current_user.id)
 
 
 @router.delete(
     "/raw",
     response_model=RawDeleteResponse,
     summary="Xóa dữ liệu cột thô theo phạm vi: 'unconsumed' (đang gom dở) hoặc 'all' (toàn bộ cột thô)",
-    dependencies=[Depends(require_admin_auth)],
 )
 def delete_raw_telemetry_bulk(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
     scope: str = Query("unconsumed", description="'unconsumed' hoặc 'all'"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return delete_raw_records_bulk(db=db, device_id=device_id, scope=scope)
+    return delete_raw_records_bulk(
+        db=db,
+        device_id=device_id,
+        scope=scope,
+        owner_user_id=current_user.id,
+    )

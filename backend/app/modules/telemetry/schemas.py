@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Any, Dict, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -53,6 +53,7 @@ class TelemetryResponse(BaseModel):
     environment_label: Optional[str] = None
     data_quality: Optional[str] = None
     is_field_soil: bool = True
+    calibrated_data: Optional[Dict[str, Any]] = None
     created_at: datetime
 
 
@@ -75,7 +76,7 @@ class PinPointRequest(BaseModel):
 class IngestionSuccessResponse(BaseModel):
     status: str = "success"
     message: str = "Data recorded successfully"
-    record_id: int
+    record_id: Optional[int] = None
     device_id: str
     data_quality: Optional[str] = None
     is_field_soil: Optional[bool] = None
@@ -149,7 +150,14 @@ class RawTelemetryResponse(BaseModel):
 
 
 class RawIngestionResponse(BaseModel):
-    status: Literal["recorded", "ignored_paused", "duplicate", "expired_ignored", "ignored_batch"]
+    status: Literal[
+        "recorded",
+        "ignored_paused",
+        "duplicate",
+        "expired_ignored",
+        "ignored_batch",
+        "unclaimed_ignored",
+    ]
     raw_record_id: Optional[int] = None
     data_quality: Optional[str] = None
     is_field_soil: Optional[bool] = None
@@ -200,6 +208,17 @@ class PendingWifiCommandPayload(BaseModel):
     password: Optional[str] = None
     confirm_disconnect: bool = False
     expires_at: datetime
+
+
+class Esp32HardwareControlResponse(BaseModel):
+    device_id: str
+    is_measuring: bool
+    mode: Literal["OFF", "CONTINUOUS", "SINGLE_BATCH"]
+    target_sample_count: Optional[int] = None
+    sample_interval_ms: int = 5000
+    poll_interval_ms: int = 2000
+    control_epoch: int = 1
+    pending_wifi_command: Optional[PendingWifiCommandPayload] = None
 
 
 class DeviceControlState(BaseModel):

@@ -168,7 +168,7 @@ class AiRecommendation {
 
     return AiRecommendation(
       evaluationId: (json['evaluation_id'] as num?)?.toInt(),
-      deviceId: json['device_id']?.toString() ?? 'ESP32_SOIL_01',
+      deviceId: json['device_id']?.toString() ?? '',
       isHardwareError: isErr,
       overallTitle: (ai['overall_title'] ?? ai['message'] ?? 'Chẩn đoán đất AI').toString(),
       overallSummary: ai['overall_summary']?.toString() ?? '',

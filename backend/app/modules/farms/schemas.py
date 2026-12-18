@@ -75,7 +75,6 @@ class DeviceResponse(BaseModel):
     is_active: bool
     last_seen_at: Optional[datetime]
     created_at: datetime
-    plain_api_key: Optional[str] = None
 
 
 class DeviceCalibrationUpdate(BaseModel):

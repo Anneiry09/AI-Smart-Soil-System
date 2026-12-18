@@ -12,6 +12,7 @@ if BACKEND_DIR not in sys.path:
 
 from app.core.config import settings  # noqa: E402
 from app.core.database import Base  # noqa: E402
+import app.modules.auth.models  # noqa: E402, F401
 import app.modules.farms.models  # noqa: E402, F401
 import app.modules.telemetry.models  # noqa: E402, F401
 import app.modules.telemetry.session_models  # noqa: E402, F401

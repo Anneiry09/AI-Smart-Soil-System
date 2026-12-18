@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:smart_soil_app/main.dart';
 import 'package:smart_soil_app/models/ai_recommendation.dart';
+import 'package:smart_soil_app/models/auth_models.dart';
 import 'package:smart_soil_app/models/device_control.dart';
 import 'package:smart_soil_app/models/measurement_session.dart';
 import 'package:smart_soil_app/models/soil_data.dart';
@@ -12,15 +15,26 @@ import 'package:smart_soil_app/screens/control_tab.dart';
 import 'package:smart_soil_app/screens/history_tab.dart';
 import 'package:smart_soil_app/screens/overview_tab.dart';
 import 'package:smart_soil_app/screens/soil_map_screen.dart';
+import 'package:smart_soil_app/screens/welcome_onboarding_screen.dart';
 import 'package:smart_soil_app/services/api_service.dart';
+import 'package:smart_soil_app/services/auth_storage.dart';
 import 'package:smart_soil_app/theme/app_theme.dart';
 import 'package:smart_soil_app/utils/qr_matrix.dart';
+import 'package:smart_soil_app/widgets/app_toast.dart';
 import 'package:smart_soil_app/widgets/wifi_control_card.dart';
 
 void main() {
-  testWidgets('App smoke test', (WidgetTester tester) async {
-    await tester.pumpWidget(const SmartSoilApp());
+  testWidgets('App smoke test shows welcome onboarding when signed out', (WidgetTester tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+
+    await tester.pumpWidget(
+      SmartSoilApp(authStorage: AuthStorage.inMemory(), enableAutoFetch: false),
+    );
+    await tester.pumpAndSettle();
     expect(find.byType(SmartSoilApp), findsOneWidget);
+    expect(find.byType(WelcomeOnboardingScreen), findsOneWidget);
   });
 
   test('AiRecommendation.fromJson parses normal evaluation and hardware error', () {
@@ -456,7 +470,31 @@ void main() {
     expect(find.text('Cây trồng phù hợp nhất'), findsNothing);
   });
 
-  testWidgets('ControlTab shows ESP32 controls prominently and keeps session controls collapsible',
+  const forbiddenTechTerms = <String>[
+    'SINGLE_BATCH',
+    'CONTINUOUS',
+    'UNLOCATED',
+    'PENDING_GPS',
+    'DRAFT',
+    'Concave Hull',
+    'Convex Hull',
+    'Voronoi',
+    'buffer_m',
+    'outlier',
+    'accuracy_m',
+  ];
+
+  void expectNoForbiddenTechTerms() {
+    for (final term in forbiddenTechTerms) {
+      expect(
+        find.textContaining(term),
+        findsNothing,
+        reason: 'Không được hiển thị chuỗi kỹ thuật "$term" ra giao diện',
+      );
+    }
+  }
+
+  testWidgets('ControlTab shows farmer-friendly measure CTA, Tùy chỉnh sheet, and device ownership card on 360x640',
       (tester) async {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1.0;
@@ -465,13 +503,13 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
-    final activeSess = MeasurementSession(
-      id: 9,
-      deviceId: 'ESP32_SOIL_01',
-      sessionName: 'Đo vườn sầu riêng',
-      environmentType: 'field_production',
+    const ownedDevice = OwnedDevice(
+      id: 1,
+      deviceId: 'ESP32_FIELD_01',
+      name: 'Máy đo vườn sầu riêng',
+      isMeasuring: false,
       isActive: true,
-      startedAt: DateTime.now(),
+      isOnline: true,
     );
 
     await tester.pumpWidget(
@@ -479,33 +517,37 @@ void main() {
         theme: AppTheme.lightTheme(),
         home: Scaffold(
           body: ControlTab(
+            hasActiveDevice: true,
+            ownedDevices: const [ownedDevice],
+            activeDevice: ownedDevice,
             controlState: null,
             isControlBusy: false,
-            activeSession: activeSess,
-            isSessionBusy: false,
             onDeviceCommand: (String _, int? _, bool _, String _) async {},
-            onStartSession: (String _, bool _) async => true,
-            onStopSession: (_) async {},
             onRefresh: () async {},
           ),
         ),
       ),
     );
 
-    expect(find.text('Đất thực địa (chạy AI)'), findsOneWidget);
-    expect(find.text('Đo 1 lô (10 mẫu)'), findsOneWidget);
-    expect(find.text('Đo liên tục'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('Quản lý phiên đo thực tế'),
-      150,
-      scrollable: find.byType(Scrollable).first,
+    expect(find.text('Đo điểm này'), findsOneWidget);
+    expect(find.text('Tùy chỉnh'), findsOneWidget);
+    expect(find.textContaining('Máy đo vườn sầu riêng'), findsOneWidget);
+    expectNoForbiddenTechTerms();
+
+    await tester.tap(find.text('Tùy chỉnh'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đo tự động tại chỗ'), findsWidgets);
+    expect(
+      find.text('Chỉ dùng khi cắm yên que đo 1 chỗ, không cầm đi quanh vườn'),
+      findsOneWidget,
     );
-    expect(find.textContaining('Đo vườn sầu riêng'), findsOneWidget);
-    expect(find.text('Kết thúc'), findsOneWidget);
-    expect(find.text('Quản lý phiên đo thực tế'), findsOneWidget);
+    expectNoForbiddenTechTerms();
+
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
   });
 
-  testWidgets('ControlTab renders zone selector cleanly on 360x640 when zones are provided',
+  testWidgets('ControlTab renders zone selector and active continuous state cleanly on 360x640',
       (tester) async {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1.0;
@@ -514,6 +556,14 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
+    const ownedDevice = OwnedDevice(
+      id: 1,
+      deviceId: 'ESP32_FIELD_01',
+      name: 'Máy đo vườn 1',
+      isMeasuring: false,
+      isActive: true,
+      isOnline: true,
+    );
     final zones = [
       const FarmZoneItem(id: 1, farmId: 1, farmName: 'Vườn chính', name: 'Lô A'),
       const FarmZoneItem(id: 2, farmId: 1, farmName: 'Vườn chính', name: 'Lô B'),
@@ -526,21 +576,20 @@ void main() {
         home: Scaffold(
           body: StatefulBuilder(
             builder: (context, setState) => ControlTab(
+              hasActiveDevice: true,
+              ownedDevices: const [ownedDevice],
+              activeDevice: ownedDevice,
               controlState: DeviceControlState.fromJson({
-                'device_id': 'ESP32_SOIL_01',
-                'is_measuring': true,
-                'mode': 'CONTINUOUS',
+                'device_id': 'ESP32_FIELD_01',
+                'is_measuring': false,
+                'mode': 'OFF',
                 'is_online': true,
               }),
               isControlBusy: false,
               zones: zones,
               selectedZoneId: chosenZoneId,
               onZoneChanged: (val) => setState(() => chosenZoneId = val),
-              activeSession: null,
-              isSessionBusy: false,
               onDeviceCommand: (String _, int? _, bool _, String _) async {},
-              onStartSession: (String _, bool _) async => true,
-              onStopSession: (_) async {},
               onRefresh: () async {},
             ),
           ),
@@ -548,17 +597,52 @@ void main() {
       ),
     );
 
-    expect(find.text('Đo liên tục (5s/mẫu)'), findsOneWidget);
-    expect(find.text('Lô gắn điểm bản đồ (tự động định vị)'), findsOneWidget);
-    expect(find.text('Đo 1 lô (10 mẫu)'), findsOneWidget);
-    expect(find.textContaining('5s/mẫu'), findsWidgets);
+    expect(find.text('Đo điểm này'), findsOneWidget);
+    expect(find.text('Khu vực / lô đo'), findsOneWidget);
+    expect(find.text('Tùy chỉnh'), findsOneWidget);
+    expectNoForbiddenTechTerms();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: ControlTab(
+            hasActiveDevice: true,
+            ownedDevices: const [ownedDevice],
+            activeDevice: ownedDevice,
+            controlState: DeviceControlState.fromJson({
+              'device_id': 'ESP32_FIELD_01',
+              'is_measuring': true,
+              'mode': 'CONTINUOUS',
+              'is_online': true,
+            }),
+            isControlBusy: false,
+            zones: zones,
+            selectedZoneId: chosenZoneId,
+            onZoneChanged: (_) {},
+            onDeviceCommand: (String _, int? _, bool _, String _) async {},
+            onRefresh: () async {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('Đang đo tự động tại chỗ'), findsOneWidget);
+    expect(
+      find.text('Chỉ dùng khi cắm yên que đo 1 chỗ, không cầm đi quanh vườn'),
+      findsOneWidget,
+    );
+    expect(find.text('Dừng đo'), findsOneWidget);
+    expectNoForbiddenTechTerms();
   });
 
-  testWidgets('SoilMapScreen embedded layout shows one-tap dock and opens options BottomSheet',
+  testWidgets(
+      'SoilMapScreen Map-First layout shows metric pill, compact tools, sheets, and unlocated list on 360x640',
       (tester) async {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(() {
+      AppToast.resetForTest();
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
     });
@@ -576,17 +660,49 @@ void main() {
       ),
     );
 
-    expect(find.text('Định vị GPS'), findsOneWidget);
-    expect(find.text('Xác nhận chốt điểm'), findsOneWidget);
-    expect(find.text('Tùy chọn'), findsOneWidget);
+    expect(find.byKey(const Key('map-metric-pill')), findsOneWidget);
+    expect(find.byKey(const Key('map-unlocated-btn')), findsOneWidget);
+    expect(find.byKey(const Key('map-options-btn')), findsOneWidget);
+    expect(find.byKey(const Key('map-layer-btn')), findsOneWidget);
+    expect(find.byKey(const Key('map-fit-btn')), findsOneWidget);
+    expect(find.byKey(const Key('map-locate-btn')), findsOneWidget);
+    expect(find.text('Đo điểm này'), findsOneWidget);
+    expect(find.text('Độ ẩm'), findsOneWidget);
+    expectNoForbiddenTechTerms();
 
-    await tester.tap(find.text('Tùy chọn'));
+    // Mở bảng chọn chỉ số & chú giải ngưỡng
+    await tester.tap(find.byKey(const Key('map-metric-pill')));
     await tester.pumpAndSettle();
-    expect(find.text('Di động'), findsWidgets);
-    expect(find.text('Cố định'), findsOneWidget);
-    expect(find.text('Nhãn điểm đo'), findsOneWidget);
-    expect(find.text('Nhãn môi trường đo (tùy chọn)'), findsNothing);
-    expect(find.text('Dựng ranh giới vùng'), findsOneWidget);
+    expect(find.text('Chỉ số hiển thị trên bản đồ'), findsOneWidget);
+    expect(find.text('Độ chua (pH)'), findsOneWidget);
+    expectNoForbiddenTechTerms();
+
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    // Mở bảng Tùy chỉnh
+    await tester.tap(find.byKey(const Key('map-options-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Độ phủ quanh mỗi điểm đo'), findsOneWidget);
+    expect(find.text('Ôm sát hình dáng vườn'), findsOneWidget);
+    expect(find.text('Đo tự động tại chỗ'), findsOneWidget);
+    expectNoForbiddenTechTerms();
+
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    // Chuyển sang danh sách Chưa có vị trí và quay lại Bản đồ
+    await tester.tap(find.byKey(const Key('map-unlocated-btn')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Tất cả điểm đo đã có vị trí trên bản đồ.'),
+      findsOneWidget,
+    );
+    expectNoForbiddenTechTerms();
+
+    await tester.tap(find.byKey(const Key('unlocated-back-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('map-metric-pill')), findsOneWidget);
   });
 
   testWidgets('SoilMapScreen renders safely when selectedZoneId is preset before zones load',
@@ -594,6 +710,7 @@ void main() {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(() {
+      AppToast.resetForTest();
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
     });
@@ -613,7 +730,98 @@ void main() {
     );
 
     expect(find.byType(SoilMapScreen), findsOneWidget);
-    expect(find.text('Định vị GPS'), findsOneWidget);
+    expect(find.byKey(const Key('map-metric-pill')), findsOneWidget);
+    expect(find.text('Đo điểm này'), findsOneWidget);
+    expectNoForbiddenTechTerms();
+  });
+
+  testWidgets('SoilMapScreen displays live GPS blue dot, accuracy circle, and precision chip',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      AppToast.resetForTest();
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: const Scaffold(
+          body: SoilMapScreen(
+            embeddedInTab: true,
+            autoLoadOnInit: false,
+            enableTileLayer: false,
+            initialUserLocation: LatLng(10.8231, 106.6297),
+            initialUserAccuracyM: 4.2,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(CircleLayer), findsOneWidget);
+    expect(find.byType(MarkerLayer), findsOneWidget);
+    expect(find.text('±4,2 m'), findsOneWidget);
+    expectNoForbiddenTechTerms();
+  });
+
+  testWidgets('AppToast replaces immediately without queueing and never blocks bottom buttons',
+      (tester) async {
+    addTearDown(AppToast.resetForTest);
+    int bottomTapCount = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => Stack(
+              children: [
+                Center(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      for (int i = 1; i <= 5; i++) {
+                        AppToast.show(ctx, 'Thông báo số $i');
+                      }
+                    },
+                    child: const Text('Spam toast'),
+                  ),
+                ),
+                Positioned(
+                  bottom: 12,
+                  left: 12,
+                  right: 12,
+                  child: ElevatedButton(
+                    onPressed: () => bottomTapCount++,
+                    child: const Text('Nút ở đáy'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // Spam 5 thông báo liên tiếp -> chỉ hiển thị thông báo cuối cùng
+    await tester.tap(find.text('Spam toast'));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('Thông báo số 5'), findsOneWidget);
+    expect(find.text('Thông báo số 1'), findsNothing);
+    expect(find.text('Thông báo số 4'), findsNothing);
+
+    // Nút ở đáy vẫn bấm được bình thường khi toast đang hiện
+    await tester.tap(find.text('Nút ở đáy'));
+    await tester.pump();
+    expect(bottomTapCount, 1);
+
+    // Chờ hết thời gian tự tắt -> không có thông báo cũ nào bật lại từ hàng đợi
+    await tester.pump(const Duration(milliseconds: 2500));
+    expect(find.text('Thông báo số 5'), findsNothing);
+    expect(find.text('Thông báo số 1'), findsNothing);
   });
 
   testWidgets('HistoryTab switches between median and raw logs cleanly on 360x640', (tester) async {
@@ -972,15 +1180,12 @@ void main() {
         theme: AppTheme.lightTheme(),
         home: Scaffold(
           body: ControlTab(
+            hasActiveDevice: true,
             controlState: null,
             isControlBusy: false,
-            activeSession: null,
-            isSessionBusy: false,
             wifiOverview: wifiOverview,
             isWifiBusy: false,
             onDeviceCommand: (String _, int? _, bool _, String _) async {},
-            onStartSession: (String _, bool _) async => true,
-            onStopSession: (_) async {},
             onWifiCommand: (String _, String _, String? _, bool _) async => true,
             onRefresh: () async {},
           ),

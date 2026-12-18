@@ -7,6 +7,43 @@ import pytest
 
 from app.modules.soil_ai.models import AIEvaluation
 from app.modules.telemetry.models import RawTelemetryRecord, SoilBatch, TelemetryRecord
+from tests.conftest import create_auth_user, seed_devices_for_user
+
+
+@pytest.fixture(autouse=True)
+def _setup_batch_user_and_devices(request):
+    if "client" not in request.fixturenames:
+        return
+    client = request.getfixturevalue("client")
+    db_session = request.getfixturevalue("db_session")
+    user, headers = create_auth_user(
+        db_session, email="batches.farmer@smartsoil.vn", role="USER"
+    )
+    seed_devices_for_user(
+        db_session,
+        user,
+        "ESP32_B_01",
+        "ESP32_LC_01",
+        "ESP32_DUP_01",
+        "ESP32_AGE_01",
+        "ESP32_EXP_AGE",
+        "ESP32_DRAIN_01",
+        "ESP32_HW_SB",
+        "ESP32_CONT_B",
+        "ESP32_CONT_UNLOC",
+        "ESP32_LEG_01",
+        "ESP32_DRF_01",
+        "ESP32_Q_01",
+        "ESP32_Q_02",
+        "ESP32_Q_03",
+        "ESP32_Q_04",
+        "ESP32_AUTH_B",
+        "ESP32_REJ_ACC",
+        "ESP32_REJ_IP",
+        "ESP32_REJ_DRF",
+        "ESP32_CONT_RETRY",
+    )
+    client.headers.update(headers)
 
 
 def _valid_raw(
@@ -689,9 +726,7 @@ def test_patch_batch_location_confirm_manual_pin_reset_unlocated_and_unlocated_q
     assert [item["id"] for item in unloc_after] == [b_unloc_id]
 
 
-def test_batches_auth_public_read_and_admin_write(client, monkeypatch):
-    from app.core.config import settings
-
+def test_batches_auth_public_read_and_admin_write(client, db_session):
     start = client.post(
         "/api/v1/farms/devices/ESP32_AUTH_B/control",
         json={"action": "start_batch", "target_sample_count": 10, "client_has_gps": True},
@@ -699,13 +734,14 @@ def test_batches_auth_public_read_and_admin_write(client, monkeypatch):
     epoch = start["control_epoch"]
     batch_id = start["active_batch_id"]
 
-    monkeypatch.setattr(settings, "ADMIN_API_KEY", "batch-secret-key")
+    owner_headers = {"Authorization": client.headers.pop("Authorization")}
+    _, stranger_headers = create_auth_user(
+        db_session, email="stranger.batches@smartsoil.vn", role="USER"
+    )
 
-    # Public read endpoints remain open without X-Admin-Key
-    assert client.get("/api/v1/batches").status_code == 200
-    assert client.get("/api/v1/batches/unlocated").status_code == 200
-
-    # Write endpoints blocked with 401 when missing admin key
+    # Unauthenticated read & write endpoints blocked with 401
+    assert client.get("/api/v1/batches").status_code == 401
+    assert client.get("/api/v1/batches/unlocated").status_code == 401
     assert (
         client.put(
             f"/api/v1/batches/ESP32_AUTH_B/{epoch}/location-draft",
@@ -721,23 +757,32 @@ def test_batches_auth_public_read_and_admin_write(client, monkeypatch):
         == 401
     )
 
-    # Wrong key -> 403
+    # Non-owner user JWT -> 403
+    assert (
+        client.put(
+            f"/api/v1/batches/ESP32_AUTH_B/{epoch}/location-draft",
+            json={"lat": 10.95, "lon": 106.84, "accuracy_m": 5.0, "coord_source": "gps_filtered"},
+            headers=stranger_headers,
+        ).status_code
+        == 403
+    )
     assert (
         client.patch(
             f"/api/v1/batches/{batch_id}/location",
             json={"location_status": "UNLOCATED"},
-            headers={"X-Admin-Key": "wrong-key"},
+            headers=stranger_headers,
         ).status_code
         == 403
     )
 
-    # Valid X-Admin-Key -> 200
-    admin_headers = {"X-Admin-Key": "batch-secret-key"}
+    # Valid owner JWT -> 200
+    assert client.get("/api/v1/batches", headers=owner_headers).status_code == 200
+    assert client.get("/api/v1/batches/unlocated", headers=owner_headers).status_code == 200
     assert (
         client.put(
             f"/api/v1/batches/ESP32_AUTH_B/{epoch}/location-draft",
             json={"lat": 10.95, "lon": 106.84, "accuracy_m": 5.0, "coord_source": "gps_filtered"},
-            headers=admin_headers,
+            headers=owner_headers,
         ).status_code
         == 200
     )
@@ -745,7 +790,7 @@ def test_batches_auth_public_read_and_admin_write(client, monkeypatch):
         client.patch(
             f"/api/v1/batches/{batch_id}/location",
             json={"location_status": "CONFIRMED", "lat": 10.95, "lon": 106.84, "accuracy_m": 5.0, "coord_source": "gps_filtered"},
-            headers=admin_headers,
+            headers=owner_headers,
         ).status_code
         == 200
     )

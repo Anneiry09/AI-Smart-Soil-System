@@ -51,7 +51,7 @@ class SoilData {
 
     return SoilData(
       id: (json['id'] as num?)?.toInt(),
-      deviceId: json['device_id'] ?? 'ESP32_SOIL_01',
+      deviceId: (json['device_id'] ?? '').toString(),
       moisture: (json['moisture'] as num?)?.toDouble() ?? 0.0,
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.0,
       ec: (json['ec'] as num?)?.toDouble() ?? 0.0,

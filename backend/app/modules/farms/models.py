@@ -1,18 +1,28 @@
 from datetime import datetime, timezone
+import secrets
 from typing import Any, Dict, Optional
 from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, false, func, text, true
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JSONVariant
+
+_CLAIM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _generate_default_claim_code() -> str:
+    return "NT-" + "".join(secrets.choice(_CLAIM_CODE_ALPHABET) for _ in range(6))
+
+
 class Farm(Base):
     __tablename__ = "farms"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner_user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     location: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -45,8 +55,15 @@ class Device(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     device_id: Mapped[str] = mapped_column(String(50), unique=True, nullable=False, index=True)
+    owner_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     zone_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("zones.id", ondelete="SET NULL"), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
+    claim_code: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=_generate_default_claim_code
+    )
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     api_key_hash: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     firmware_version: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     calibration_config: Mapped[Dict[str, Any]] = mapped_column(JSONVariant, nullable=False, default=dict)
@@ -69,6 +86,10 @@ class Device(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
+
+    __table_args__ = (
+        Index("uq_devices_claim_code", "claim_code", unique=True),
+    )
 
 
 class DeviceWifiCommand(Base):

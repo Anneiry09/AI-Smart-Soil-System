@@ -1,52 +1,492 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/ai_recommendation.dart';
+import '../models/auth_models.dart';
 import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
 import '../models/survey_map.dart';
 import '../models/wifi_management.dart';
 import '../models/zone_map_summary.dart';
+import 'auth_storage.dart';
 
 class ApiService {
   static const String primaryRoot = String.fromEnvironment(
     'API_ROOT',
-    defaultValue: 'http://smartsoil.duckdns.org/api/v1',
+    defaultValue: 'https://smartsoil.duckdns.org/api/v1',
   );
   static const String fallbackRoot = String.fromEnvironment(
     'FALLBACK_API_ROOT',
     defaultValue: '',
   );
-  static const String adminApiKey = String.fromEnvironment(
-    'ADMIN_API_KEY',
-    defaultValue: '',
-  );
 
-  static Map<String, String> _adminHeaders({bool jsonContent = false}) {
+  static AuthStorage _storage = AuthStorage();
+  static VoidCallback? _onUnauthorized;
+  static Future<String?>? _refreshFuture;
+
+  static AuthStorage get storage => _storage;
+
+  static void configureAuth({
+    AuthStorage? storage,
+    VoidCallback? onUnauthorized,
+  }) {
+    if (storage != null) {
+      _storage = storage;
+    }
+    _onUnauthorized = onUnauthorized;
+  }
+
+  static Future<http.Response> _requestWithFallback(
+    Future<http.Response> Function(String root) fn, {
+    Duration timeout = const Duration(seconds: 6),
+  }) async {
+    try {
+      final res = await fn(primaryRoot).timeout(timeout);
+      if (res.statusCode < 500 || fallbackRoot.isEmpty) return res;
+    } catch (_) {
+      if (fallbackRoot.isEmpty) rethrow;
+    }
+    return await fn(fallbackRoot).timeout(timeout);
+  }
+
+  static Map<String, String> _buildHeaders({
+    String? accessToken,
+    bool jsonContent = false,
+  }) {
     final headers = <String, String>{};
     if (jsonContent) {
       headers['Content-Type'] = 'application/json';
     }
-    if (adminApiKey.isNotEmpty) {
-      headers['X-Admin-Key'] = adminApiKey;
+    if (accessToken != null && accessToken.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $accessToken';
     }
     return headers;
   }
 
-  static Future<http.Response> _requestWithFallback(
-    Future<http.Response> Function(String root) fn,
-  ) async {
-    try {
-      final res = await fn(primaryRoot).timeout(const Duration(seconds: 4));
-      if (res.statusCode < 500 || fallbackRoot.isEmpty) return res;
-    } catch (_) {
-      if (fallbackRoot.isEmpty) rethrow;
-      // Thử lại qua địa chỉ dự phòng khi FALLBACK_API_ROOT được cấu hình
-    }
-    return await fn(fallbackRoot).timeout(const Duration(seconds: 5));
+  // Mutex single-flight: mọi request nhận 401 đồng thời chỉ gọi /auth/refresh đúng 1 lần
+  static Future<String?> _refreshAccessToken() {
+    final active = _refreshFuture;
+    if (active != null) return active;
+
+    final future = () async {
+      final refreshToken = await _storage.readRefreshToken();
+      if (refreshToken == null || refreshToken.isEmpty) {
+        return null;
+      }
+      try {
+        final res = await _requestWithFallback(
+          (root) => http.post(
+            Uri.parse('$root/auth/refresh'),
+            headers: _buildHeaders(jsonContent: true),
+            body: json.encode({'refresh_token': refreshToken}),
+          ),
+        );
+        if (res.statusCode != 200) {
+          return null;
+        }
+        final map = Map<String, dynamic>.from(_decodeBody(res) as Map);
+        final newAccess = (map['access_token'] ?? '').toString();
+        final newRefresh = map['refresh_token']?.toString();
+        if (newAccess.isEmpty) return null;
+        await _storage.saveTokens(
+          accessToken: newAccess,
+          refreshToken: newRefresh,
+        );
+        if (map['user'] is Map) {
+          await _storage.saveUser(
+            AuthUser.fromJson(Map<String, dynamic>.from(map['user'] as Map)),
+          );
+        }
+        return newAccess;
+      } catch (_) {
+        return null;
+      }
+    }();
+
+    _refreshFuture = future;
+    return future.whenComplete(() {
+      if (identical(_refreshFuture, future)) {
+        _refreshFuture = null;
+      }
+    });
   }
 
-  static dynamic _decodeBody(http.Response res) => json.decode(utf8.decode(res.bodyBytes));
+  static Future<http.Response> _authorizedRequest(
+    Future<http.Response> Function(String root, Map<String, String> headers) fn, {
+    bool jsonContent = false,
+  }) async {
+    final accessToken = await _storage.readAccessToken();
+    var res = await _requestWithFallback(
+      (root) => fn(
+        root,
+        _buildHeaders(accessToken: accessToken, jsonContent: jsonContent),
+      ),
+    );
+    if (res.statusCode == 401) {
+      final refreshed = await _refreshAccessToken();
+      if (refreshed != null && refreshed.isNotEmpty) {
+        res = await _requestWithFallback(
+          (root) => fn(
+            root,
+            _buildHeaders(accessToken: refreshed, jsonContent: jsonContent),
+          ),
+        );
+      }
+      if (refreshed == null || res.statusCode == 401) {
+        await _storage.clearSession();
+        _onUnauthorized?.call();
+      }
+    }
+    return res;
+  }
+
+  static dynamic _decodeBody(http.Response res) =>
+      json.decode(utf8.decode(res.bodyBytes));
+
+  static String _extractError(http.Response res, String fallback) {
+    try {
+      final decoded = _decodeBody(res);
+      if (decoded is Map && decoded['detail'] != null) {
+        final detail = decoded['detail'];
+        if (detail is String && detail.trim().isNotEmpty) {
+          return detail.trim();
+        }
+        if (detail is List && detail.isNotEmpty && detail.first is Map) {
+          final rawMsg = (detail.first as Map)['msg']?.toString();
+          if (rawMsg != null && rawMsg.isNotEmpty) {
+            final cleaned = rawMsg
+                .replaceFirst(RegExp(r'^Value error,\s*', caseSensitive: false), '')
+                .trim();
+            return cleaned.isNotEmpty ? cleaned : rawMsg;
+          }
+        }
+      }
+    } catch (_) {}
+    return '$fallback (Mã ${res.statusCode})';
+  }
+
+  static String _encodeSeg(String value) => Uri.encodeComponent(value);
+
+  // =========================================================================
+  // AUTH & DEVICE BINDING
+  // =========================================================================
+
+  static Future<AuthConfig> fetchAuthConfig() async {
+    try {
+      final res = await _requestWithFallback(
+        (root) => http.get(
+          Uri.parse('$root/auth/config'),
+          headers: _buildHeaders(),
+        ),
+      );
+      if (res.statusCode == 200) {
+        return AuthConfig.fromJson(
+          Map<String, dynamic>.from(_decodeBody(res) as Map),
+        );
+      }
+    } catch (_) {}
+    return const AuthConfig.fallback();
+  }
+
+  static Future<AuthTokenResponse> login({
+    required String email,
+    required String password,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/login'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({'email': email.trim(), 'password': password}),
+      ),
+    );
+    if (res.statusCode == 200) {
+      final auth = AuthTokenResponse.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+      await _storage.saveSession(
+        accessToken: auth.accessToken,
+        refreshToken: auth.refreshToken,
+        user: auth.user,
+      );
+      return auth;
+    }
+    throw Exception(_extractError(res, 'Email hoặc mật khẩu không chính xác'));
+  }
+
+  static Future<OtpChallengeResponse> register({
+    required String email,
+    required String password,
+    required String fullName,
+    String? phone,
+    String verificationChannel = 'email',
+  }) async {
+    final payload = <String, dynamic>{
+      'email': email.trim(),
+      'password': password,
+      'full_name': fullName.trim(),
+      'verification_channel': verificationChannel,
+    };
+    if (phone != null && phone.trim().isNotEmpty) {
+      payload['phone'] = phone.trim();
+    }
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/register'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode(payload),
+      ),
+      timeout: const Duration(seconds: 15),
+    );
+    if (res.statusCode == 201 || res.statusCode == 200) {
+      return OtpChallengeResponse.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+    }
+    throw Exception(_extractError(res, 'Không thể tạo tài khoản'));
+  }
+
+  static Future<AuthTokenResponse> verifyOtp({
+    required String identifier,
+    required String code,
+    required String channel,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/verify-otp'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({
+          'identifier': identifier.trim(),
+          'code': code.trim(),
+          'channel': channel,
+        }),
+      ),
+    );
+    if (res.statusCode == 200) {
+      final auth = AuthTokenResponse.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+      await _storage.saveSession(
+        accessToken: auth.accessToken,
+        refreshToken: auth.refreshToken,
+        user: auth.user,
+      );
+      return auth;
+    }
+    throw Exception(_extractError(res, 'Mã OTP không hợp lệ hoặc đã hết hạn'));
+  }
+
+  static Future<Map<String, dynamic>> resendOtp({
+    required String identifier,
+    required String purpose,
+    required String channel,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/resend-otp'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({
+          'identifier': identifier.trim(),
+          'purpose': purpose,
+          'channel': channel,
+        }),
+      ),
+      timeout: const Duration(seconds: 15),
+    );
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(_decodeBody(res) as Map);
+    }
+    throw Exception(_extractError(res, 'Không thể gửi lại mã OTP'));
+  }
+
+  static Future<String> forgotPassword({
+    required String identifier,
+    String channel = 'email',
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/forgot-password'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({
+          'identifier': identifier.trim(),
+          'channel': channel,
+        }),
+      ),
+      timeout: const Duration(seconds: 15),
+    );
+    if (res.statusCode == 200) {
+      final map = Map<String, dynamic>.from(_decodeBody(res) as Map);
+      final msg = map['message']?.toString().trim();
+      return (msg != null && msg.isNotEmpty)
+          ? msg
+          : 'Mã OTP 6 số có hiệu lực 5 phút đã được gửi.';
+    }
+    throw Exception(
+      _extractError(res, 'Không thể gửi yêu cầu khôi phục mật khẩu'),
+    );
+  }
+
+  static Future<String> resetPassword({
+    required String identifier,
+    required String channel,
+    required String code,
+    required String newPassword,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/reset-password'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({
+          'identifier': identifier.trim(),
+          'channel': channel,
+          'code': code.trim(),
+          'new_password': newPassword,
+        }),
+      ),
+    );
+    if (res.statusCode == 200) {
+      final map = Map<String, dynamic>.from(_decodeBody(res) as Map);
+      final msg = map['message']?.toString().trim();
+      return (msg != null && msg.isNotEmpty)
+          ? msg
+          : 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.';
+    }
+    throw Exception(_extractError(res, 'Không thể đặt lại mật khẩu'));
+  }
+
+  static Future<AuthTokenResponse> loginWithGoogle({
+    required String idToken,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/google'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({'id_token': idToken}),
+      ),
+      timeout: const Duration(seconds: 15),
+    );
+    if (res.statusCode == 200) {
+      final auth = AuthTokenResponse.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+      await _storage.saveSession(
+        accessToken: auth.accessToken,
+        refreshToken: auth.refreshToken,
+        user: auth.user,
+      );
+      return auth;
+    }
+    throw Exception(_extractError(res, 'Không thể đăng nhập bằng Google'));
+  }
+
+  static Future<AuthUser> updatePreferences({
+    required String preferredOtpChannel,
+  }) async {
+    final res = await _authorizedRequest(
+      (root, headers) => http.patch(
+        Uri.parse('$root/auth/preferences'),
+        headers: headers,
+        body: json.encode({'preferred_otp_channel': preferredOtpChannel}),
+      ),
+      jsonContent: true,
+    );
+    if (res.statusCode == 200) {
+      final user = AuthUser.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+      await _storage.saveUser(user);
+      return user;
+    }
+    throw Exception(
+      _extractError(res, 'Không thể cập nhật tùy chọn nhận OTP'),
+    );
+  }
+
+  static Future<void> logout({bool revokeAll = false}) async {
+    try {
+      final token = await _storage.readAccessToken();
+      if (token != null && token.isNotEmpty) {
+        await _requestWithFallback(
+          (root) => http.post(
+            Uri.parse('$root/auth/logout'),
+            headers: _buildHeaders(accessToken: token, jsonContent: true),
+            body: json.encode({'revoke_all': revokeAll}),
+          ),
+        );
+      }
+    } catch (_) {
+      // Vẫn xóa phiên cục bộ nếu thiết bị đang ngoại tuyến
+    } finally {
+      await _storage.clearSession();
+    }
+  }
+
+  static Future<AuthUser> fetchCurrentUser() async {
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(Uri.parse('$root/auth/me'), headers: headers),
+    );
+    if (res.statusCode == 200) {
+      final user = AuthUser.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+      await _storage.saveUser(user);
+      return user;
+    }
+    throw Exception(_extractError(res, 'Phiên đăng nhập không hợp lệ'));
+  }
+
+  static Future<MyDevicesSummary> fetchMyDevices() async {
+    final res = await _authorizedRequest(
+      (root, headers) =>
+          http.get(Uri.parse('$root/devices/my'), headers: headers),
+    );
+    if (res.statusCode == 200) {
+      return MyDevicesSummary.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+    }
+    throw Exception(_extractError(res, 'Không tải được danh sách máy đo'));
+  }
+
+  static Future<OwnedDevice> claimDevice({
+    required String claimCode,
+    String? deviceId,
+  }) async {
+    final payload = <String, dynamic>{'claim_code': claimCode.trim()};
+    if (deviceId != null && deviceId.trim().isNotEmpty) {
+      payload['device_id'] = deviceId.trim();
+    }
+    final res = await _authorizedRequest(
+      (root, headers) => http.post(
+        Uri.parse('$root/devices/claim'),
+        headers: headers,
+        body: json.encode(payload),
+      ),
+      jsonContent: true,
+    );
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      return OwnedDevice.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+    }
+    throw Exception(_extractError(res, 'Không thể kết nối máy đo'));
+  }
+
+  static Future<void> unbindDevice(String deviceId) async {
+    final res = await _authorizedRequest(
+      (root, headers) => http.post(
+        Uri.parse('$root/devices/${_encodeSeg(deviceId)}/unbind'),
+        headers: headers,
+      ),
+    );
+    if (res.statusCode != 200) {
+      throw Exception(_extractError(res, 'Không thể hủy kết nối máy đo'));
+    }
+  }
+
+  // =========================================================================
+  // TELEMETRY, AI, FARMS, MAP & WI-FI
+  // =========================================================================
 
   static SoilData? parseLatestTelemetryJson(Map<String, dynamic> json) {
     if (json['status'] == 'NO_DATA') {
@@ -62,36 +502,60 @@ class ApiService {
     return SoilData.fromJson(json);
   }
 
-  static Future<SoilData?> fetchLatestTelemetry({String deviceId = 'ESP32_SOIL_01'}) async {
-    final res = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/telemetry/latest?device_id=$deviceId')),
+  static Future<SoilData?> fetchLatestTelemetry({String? deviceId}) async {
+    final query = (deviceId != null && deviceId.isNotEmpty)
+        ? '?device_id=${_encodeSeg(deviceId)}'
+        : '';
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse('$root/telemetry/latest$query'),
+        headers: headers,
+      ),
     );
     if (res.statusCode == 200) {
-      return parseLatestTelemetryJson(Map<String, dynamic>.from(_decodeBody(res)));
+      return parseLatestTelemetryJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
     }
-    throw Exception('Server phản hồi lỗi (Mã ${res.statusCode})');
+    throw Exception(_extractError(res, 'Server phản hồi lỗi'));
   }
 
   static Future<List<SoilData>> fetchTelemetryHistory({
-    String deviceId = 'ESP32_SOIL_01',
+    String? deviceId,
     int limit = 15,
   }) async {
-    final res = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/telemetry/history?device_id=$deviceId&limit=$limit')),
+    final params = <String, String>{'limit': limit.toString()};
+    if (deviceId != null && deviceId.isNotEmpty) {
+      params['device_id'] = deviceId;
+    }
+    final query = Uri(queryParameters: params).query;
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse('$root/telemetry/history?$query'),
+        headers: headers,
+      ),
     );
     if (res.statusCode == 200) {
       final list = _decodeBody(res) as List<dynamic>;
-      return list.map((item) => SoilData.fromJson(Map<String, dynamic>.from(item))).toList();
+      return list
+          .map((item) => SoilData.fromJson(Map<String, dynamic>.from(item as Map)))
+          .toList();
     }
-    throw Exception('Không thể tải lịch sử (Mã ${res.statusCode})');
+    throw Exception(_extractError(res, 'Không thể tải lịch sử'));
   }
 
-  static Future<AiRecommendation?> fetchAiRecommendation({String deviceId = 'ESP32_SOIL_01'}) async {
-    final res = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/recommendations/$deviceId')),
+  static Future<AiRecommendation?> fetchAiRecommendation({
+    required String deviceId,
+  }) async {
+    if (deviceId.isEmpty) return null;
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse('$root/recommendations/${_encodeSeg(deviceId)}'),
+        headers: headers,
+      ),
     );
     if (res.statusCode == 200) {
-      final data = Map<String, dynamic>.from(_decodeBody(res));
+      final data = Map<String, dynamic>.from(_decodeBody(res) as Map);
       if (data['status'] == 'NO_DATA' || data['ai_evaluation'] == null) {
         return null;
       }
@@ -100,75 +564,39 @@ class ApiService {
     return null;
   }
 
-  static Future<List<MeasurementSession>> fetchSessions({String deviceId = 'ESP32_SOIL_01'}) async {
-    final res = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/sessions/?device_id=$deviceId')),
+  static Future<List<MeasurementSession>> fetchSessions({
+    required String deviceId,
+  }) async {
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse('$root/sessions/?device_id=${_encodeSeg(deviceId)}'),
+        headers: headers,
+      ),
     );
     if (res.statusCode == 200) {
       final list = _decodeBody(res) as List<dynamic>;
-      return list.map((e) => MeasurementSession.fromJson(Map<String, dynamic>.from(e))).toList();
+      return list
+          .map(
+            (e) => MeasurementSession.fromJson(
+              Map<String, dynamic>.from(e as Map),
+            ),
+          )
+          .toList();
     }
-    throw Exception('Không thể tải danh sách phiên đo (${res.statusCode})');
-  }
-
-  static Future<MeasurementSession> startSession({
-    required String deviceId,
-    required String sessionName,
-    bool isFieldSoil = true,
-    String? environmentType,
-  }) async {
-    final envType = environmentType ?? (isFieldSoil ? 'field_production' : 'other_test');
-    final res = await _requestWithFallback(
-      (root) => http.post(
-        Uri.parse('$root/sessions/start'),
-        headers: _adminHeaders(jsonContent: true),
-        body: json.encode({
-          'device_id': deviceId,
-          'session_name': sessionName,
-          'environment_type': envType,
-          'is_field_soil': isFieldSoil,
-        }),
-      ),
-    );
-    if (res.statusCode == 201) {
-      return MeasurementSession.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
-    }
-    throw Exception('Không thể bắt đầu phiên đo (${res.statusCode})');
-  }
-
-  static Future<MeasurementSession> stopSession(int sessionId) async {
-    final res = await _requestWithFallback(
-      (root) => http.post(
-        Uri.parse('$root/sessions/$sessionId/stop'),
-        headers: _adminHeaders(),
-      ),
-    );
-    if (res.statusCode == 200) {
-      return MeasurementSession.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
-    }
-    throw Exception('Không thể kết thúc phiên đo (${res.statusCode})');
-  }
-
-  static String _extractError(http.Response res, String fallback) {
-    try {
-      final decoded = _decodeBody(res);
-      if (decoded is Map && decoded['detail'] != null) {
-        return decoded['detail'].toString();
-      }
-    } catch (_) {}
-    return '$fallback (Mã ${res.statusCode})';
+    throw Exception(_extractError(res, 'Không thể tải danh sách phiên đo'));
   }
 
   static Future<List<FarmZoneItem>> fetchAllZones() async {
-    final zRes = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/farms/zones')),
+    final zRes = await _authorizedRequest(
+      (root, headers) =>
+          http.get(Uri.parse('$root/farms/zones'), headers: headers),
     );
     if (zRes.statusCode != 200) {
       throw Exception(_extractError(zRes, 'Không tải được danh sách vùng'));
     }
     final zones = _decodeBody(zRes) as List<dynamic>;
     return zones.map((z) {
-      final zMap = Map<String, dynamic>.from(z);
+      final zMap = Map<String, dynamic>.from(z as Map);
       final farmId = (zMap['farm_id'] as num).toInt();
       return FarmZoneItem(
         id: (zMap['id'] as num).toInt(),
@@ -181,43 +609,48 @@ class ApiService {
   }
 
   static Future<FarmZoneItem> createQuickZone(String zoneName) async {
-    final farmRes = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/farms/')),
+    final farmRes = await _authorizedRequest(
+      (root, headers) => http.get(Uri.parse('$root/farms/'), headers: headers),
     );
     int farmId;
     String farmName;
-    final farms = farmRes.statusCode == 200 ? (_decodeBody(farmRes) as List<dynamic>) : [];
+    final farms =
+        farmRes.statusCode == 200 ? (_decodeBody(farmRes) as List<dynamic>) : [];
     if (farms.isNotEmpty) {
-      final first = Map<String, dynamic>.from(farms.first);
+      final first = Map<String, dynamic>.from(farms.first as Map);
       farmId = (first['id'] as num).toInt();
       farmName = (first['name'] ?? 'Trang trại chính').toString();
     } else {
-      final createFarm = await _requestWithFallback(
-        (root) => http.post(
+      final createFarm = await _authorizedRequest(
+        (root, headers) => http.post(
           Uri.parse('$root/farms/'),
-          headers: _adminHeaders(jsonContent: true),
+          headers: headers,
           body: json.encode({'name': 'Trang trại chính', 'location': 'Việt Nam'}),
         ),
+        jsonContent: true,
       );
       if (createFarm.statusCode != 201) {
-        throw Exception(_extractError(createFarm, 'Không tạo được trang trại mặc định'));
+        throw Exception(
+          _extractError(createFarm, 'Không tạo được trang trại mặc định'),
+        );
       }
-      final created = Map<String, dynamic>.from(_decodeBody(createFarm));
+      final created = Map<String, dynamic>.from(_decodeBody(createFarm) as Map);
       farmId = (created['id'] as num).toInt();
       farmName = (created['name'] ?? 'Trang trại chính').toString();
     }
 
-    final zRes = await _requestWithFallback(
-      (root) => http.post(
+    final zRes = await _authorizedRequest(
+      (root, headers) => http.post(
         Uri.parse('$root/farms/$farmId/zones'),
-        headers: _adminHeaders(jsonContent: true),
+        headers: headers,
         body: json.encode({'name': zoneName.trim()}),
       ),
+      jsonContent: true,
     );
     if (zRes.statusCode != 201) {
       throw Exception(_extractError(zRes, 'Không tạo được lô/khu vực mới'));
     }
-    final zMap = Map<String, dynamic>.from(_decodeBody(zRes));
+    final zMap = Map<String, dynamic>.from(_decodeBody(zRes) as Map);
     return FarmZoneItem(
       id: (zMap['id'] as num).toInt(),
       farmId: farmId,
@@ -228,17 +661,25 @@ class ApiService {
   }
 
   static Future<List<SoilData>> fetchUnpinnedMedians({
-    String deviceId = 'ESP32_SOIL_01',
+    String? deviceId,
     int limit = 20,
   }) async {
-    final res = await _requestWithFallback(
-      (root) => http.get(
-        Uri.parse('$root/telemetry/unpinned-medians?device_id=$deviceId&limit=$limit'),
+    final params = <String, String>{'limit': limit.toString()};
+    if (deviceId != null && deviceId.isNotEmpty) {
+      params['device_id'] = deviceId;
+    }
+    final query = Uri(queryParameters: params).query;
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse('$root/telemetry/unpinned-medians?$query'),
+        headers: headers,
       ),
     );
     if (res.statusCode == 200) {
       final list = _decodeBody(res) as List<dynamic>;
-      return list.map((item) => SoilData.fromJson(Map<String, dynamic>.from(item))).toList();
+      return list
+          .map((item) => SoilData.fromJson(Map<String, dynamic>.from(item as Map)))
+          .toList();
     }
     throw Exception(_extractError(res, 'Không thể tải danh sách lô chưa chốt'));
   }
@@ -252,7 +693,6 @@ class ApiService {
     double? gpsAccuracyM,
     String? pointLabel,
     String? environmentLabel,
-    bool? isFieldSoil,
   }) async {
     final body = <String, dynamic>{
       'device_id': deviceId,
@@ -262,35 +702,34 @@ class ApiService {
       'longitude': longitude,
       'gps_accuracy_m': gpsAccuracyM,
       'point_label': pointLabel,
+      'is_field_soil': true,
     };
     if (environmentLabel != null && environmentLabel.trim().isNotEmpty) {
       body['environment_label'] = environmentLabel.trim();
     }
-    if (isFieldSoil != null) {
-      body['is_field_soil'] = isFieldSoil;
-    }
-    final res = await _requestWithFallback(
-      (root) => http.post(
+    final res = await _authorizedRequest(
+      (root, headers) => http.post(
         Uri.parse('$root/telemetry/pin-point'),
-        headers: _adminHeaders(jsonContent: true),
+        headers: headers,
         body: json.encode(body),
       ),
+      jsonContent: true,
     );
     if (res.statusCode == 201 || res.statusCode == 200) {
-      return Map<String, dynamic>.from(_decodeBody(res));
+      return Map<String, dynamic>.from(_decodeBody(res) as Map);
     }
     throw Exception(_extractError(res, 'Không thể chốt điểm đo'));
   }
 
   static Future<int> removeSingleMapPoint(int recordId) async {
-    final res = await _requestWithFallback(
-      (root) => http.delete(
+    final res = await _authorizedRequest(
+      (root, headers) => http.delete(
         Uri.parse('$root/map/points/$recordId'),
-        headers: _adminHeaders(),
+        headers: headers,
       ),
     );
     if (res.statusCode == 200) {
-      final map = Map<String, dynamic>.from(_decodeBody(res));
+      final map = Map<String, dynamic>.from(_decodeBody(res) as Map);
       return (map['cleared_count'] as num?)?.toInt() ?? 0;
     }
     throw Exception(_extractError(res, 'Không thể gỡ điểm #$recordId khỏi bản đồ'));
@@ -303,10 +742,10 @@ class ApiService {
     required double longitude,
     int? zoneId,
   }) async {
-    final res = await _requestWithFallback(
-      (root) => http.patch(
-        Uri.parse('$root/farms/devices/$deviceId/location'),
-        headers: _adminHeaders(jsonContent: true),
+    final res = await _authorizedRequest(
+      (root, headers) => http.patch(
+        Uri.parse('$root/farms/devices/${_encodeSeg(deviceId)}/location'),
+        headers: headers,
         body: json.encode({
           'deployment_mode': deploymentMode,
           'latitude': latitude,
@@ -314,9 +753,10 @@ class ApiService {
           'zone_id': zoneId,
         }),
       ),
+      jsonContent: true,
     );
     if (res.statusCode == 200) {
-      return Map<String, dynamic>.from(_decodeBody(res));
+      return Map<String, dynamic>.from(_decodeBody(res) as Map);
     }
     throw Exception(_extractError(res, 'Không thể cập nhật vị trí thiết bị'));
   }
@@ -325,15 +765,16 @@ class ApiService {
     required int zoneId,
     String mode = 'convex_hull',
   }) async {
-    final res = await _requestWithFallback(
-      (root) => http.post(
+    final res = await _authorizedRequest(
+      (root, headers) => http.post(
         Uri.parse('$root/farms/zones/$zoneId/boundary/rebuild'),
-        headers: _adminHeaders(jsonContent: true),
+        headers: headers,
         body: json.encode({'mode': mode}),
       ),
+      jsonContent: true,
     );
     if (res.statusCode == 200) {
-      return Map<String, dynamic>.from(_decodeBody(res));
+      return Map<String, dynamic>.from(_decodeBody(res) as Map);
     }
     throw Exception(_extractError(res, 'Không thể dựng bản đồ diện tích'));
   }
@@ -342,48 +783,59 @@ class ApiService {
     required int zoneId,
     required bool locked,
   }) async {
-    final res = await _requestWithFallback(
-      (root) => http.patch(
+    final res = await _authorizedRequest(
+      (root, headers) => http.patch(
         Uri.parse('$root/farms/zones/$zoneId/boundary/lock'),
-        headers: _adminHeaders(jsonContent: true),
+        headers: headers,
         body: json.encode({'boundary_locked': locked}),
       ),
+      jsonContent: true,
     );
     if (res.statusCode == 200) {
-      return Map<String, dynamic>.from(_decodeBody(res));
+      return Map<String, dynamic>.from(_decodeBody(res) as Map);
     }
     throw Exception(_extractError(res, 'Không thể cập nhật trạng thái khóa ranh giới'));
   }
 
   static Future<ZoneMapSummary> fetchZoneMapSummary(int zoneId) async {
-    final res = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/farms/zones/$zoneId/map-summary')),
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse('$root/farms/zones/$zoneId/map-summary'),
+        headers: headers,
+      ),
     );
     if (res.statusCode == 200) {
-      return ZoneMapSummary.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+      return ZoneMapSummary.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
     }
     throw Exception(_extractError(res, 'Không thể tải bản đồ khu đất'));
   }
 
   static Future<DeviceControlState> fetchDeviceControl({
-    String deviceId = 'ESP32_SOIL_01',
+    required String deviceId,
   }) async {
-    final res = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/farms/devices/$deviceId/control?heartbeat=false')),
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse(
+          '$root/farms/devices/${_encodeSeg(deviceId)}/control?heartbeat=false',
+        ),
+        headers: headers,
+      ),
     );
     if (res.statusCode == 200) {
-      return DeviceControlState.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+      return DeviceControlState.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
     }
-    throw Exception(_extractError(res, 'Không thể đọc trạng thái điều khiển ESP32'));
+    throw Exception(_extractError(res, 'Không thể đọc trạng thái điều khiển máy đo'));
   }
 
   static Future<DeviceControlState> sendDeviceControl({
-    String deviceId = 'ESP32_SOIL_01',
+    required String deviceId,
     required String action,
     int? targetSampleCount,
-    String? environmentType,
     String? environmentLabel,
-    bool? isFieldSoil,
     double? latitude,
     double? longitude,
     double? locationAccuracyM,
@@ -391,29 +843,26 @@ class ApiService {
     String? locationLabel,
     int? zoneId,
     bool clientHasGps = false,
-    int? sessionId,
   }) async {
     final payload = <String, dynamic>{
       'action': action,
       'client_has_gps': clientHasGps,
+      'environment_type': 'field_production',
+      'is_field_soil': true,
     };
     if (targetSampleCount != null) {
       payload['target_sample_count'] = targetSampleCount;
     }
-    if (environmentType != null && environmentType.isNotEmpty) {
-      payload['environment_type'] = environmentType;
-    }
     if (environmentLabel != null) {
       payload['environment_label'] = environmentLabel;
-    }
-    if (isFieldSoil != null) {
-      payload['is_field_soil'] = isFieldSoil;
     }
     if (latitude != null && longitude != null) {
       payload['latitude'] = latitude;
       payload['longitude'] = longitude;
     }
-    if (locationAccuracyM != null && locationAccuracyM.isFinite && locationAccuracyM >= 0) {
+    if (locationAccuracyM != null &&
+        locationAccuracyM.isFinite &&
+        locationAccuracyM >= 0) {
       payload['location_accuracy_m'] = locationAccuracyM;
     }
     if (locationSource != null && locationSource.isNotEmpty) {
@@ -421,123 +870,103 @@ class ApiService {
     }
     if (locationLabel != null && locationLabel.trim().isNotEmpty) {
       final trimmed = locationLabel.trim();
-      payload['location_label'] = trimmed.length > 100 ? trimmed.substring(0, 100) : trimmed;
+      payload['location_label'] =
+          trimmed.length > 100 ? trimmed.substring(0, 100) : trimmed;
     }
     if (zoneId != null) {
       payload['zone_id'] = zoneId;
     }
-    if (sessionId != null) {
-      payload['session_id'] = sessionId;
-    }
-    final res = await _requestWithFallback(
-      (root) => http.post(
-        Uri.parse('$root/farms/devices/$deviceId/control'),
-        headers: _adminHeaders(jsonContent: true),
+    final res = await _authorizedRequest(
+      (root, headers) => http.post(
+        Uri.parse('$root/farms/devices/${_encodeSeg(deviceId)}/control'),
+        headers: headers,
         body: json.encode(payload),
       ),
+      jsonContent: true,
     );
     if (res.statusCode == 200) {
-      return DeviceControlState.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+      return DeviceControlState.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
     }
-    throw Exception(_extractError(res, 'Không thể gửi lệnh điều khiển ESP32'));
-  }
-
-  static Future<void> checkinDeviceLocation({
-    required String deviceId,
-    required double latitude,
-    required double longitude,
-    double? locationAccuracyM,
-    String? locationLabel,
-    String locationSource = 'mobile_gps',
-    int? zoneId,
-    bool attachToLatest = false,
-    bool oneShot = false,
-  }) async {
-    final payload = <String, dynamic>{
-      'device_id': deviceId,
-      'latitude': latitude,
-      'longitude': longitude,
-      'location_source': locationSource,
-      'attach_to_latest': attachToLatest,
-      'one_shot': oneShot,
-    };
-    if (locationAccuracyM != null && locationAccuracyM.isFinite && locationAccuracyM >= 0) {
-      payload['location_accuracy_m'] = locationAccuracyM;
-    }
-    if (locationLabel != null && locationLabel.trim().isNotEmpty) {
-      final trimmed = locationLabel.trim();
-      payload['location_label'] = trimmed.length > 100 ? trimmed.substring(0, 100) : trimmed;
-    }
-    if (zoneId != null) {
-      payload['zone_id'] = zoneId;
-    }
-    final res = await _requestWithFallback(
-      (root) => http.post(
-        Uri.parse('$root/map/checkin'),
-        headers: _adminHeaders(jsonContent: true),
-        body: json.encode(payload),
-      ),
-    );
-    if (res.statusCode != 200 && res.statusCode != 201) {
-      throw Exception(_extractError(res, 'Không thể đồng bộ vị trí GPS'));
-    }
+    throw Exception(_extractError(res, 'Không thể gửi lệnh điều khiển máy đo'));
   }
 
   static Future<List<RawSoilData>> fetchRawTelemetryHistory({
-    String deviceId = 'ESP32_SOIL_01',
+    String? deviceId,
     int limit = 25,
   }) async {
-    final res = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/telemetry/raw/history?device_id=$deviceId&limit=$limit')),
+    final params = <String, String>{'limit': limit.toString()};
+    if (deviceId != null && deviceId.isNotEmpty) {
+      params['device_id'] = deviceId;
+    }
+    final query = Uri(queryParameters: params).query;
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse('$root/telemetry/raw/history?$query'),
+        headers: headers,
+      ),
     );
     if (res.statusCode == 200) {
       final list = _decodeBody(res) as List<dynamic>;
-      return list.map((e) => RawSoilData.fromJson(Map<String, dynamic>.from(e))).toList();
+      return list
+          .map((e) => RawSoilData.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
     }
     throw Exception(_extractError(res, 'Không thể tải dữ liệu đo thô'));
   }
 
   static Future<int> deleteRawRecord(int rawId) async {
-    final res = await _requestWithFallback(
-      (root) => http.delete(
+    final res = await _authorizedRequest(
+      (root, headers) => http.delete(
         Uri.parse('$root/telemetry/raw/$rawId'),
-        headers: _adminHeaders(),
+        headers: headers,
       ),
     );
     if (res.statusCode == 200) {
-      final map = Map<String, dynamic>.from(_decodeBody(res));
+      final map = Map<String, dynamic>.from(_decodeBody(res) as Map);
       return (map['deleted_count'] as num?)?.toInt() ?? 1;
     }
     throw Exception(_extractError(res, 'Không thể xóa mẫu thô #$rawId'));
   }
 
   static Future<int> deleteRawBulk({
-    String deviceId = 'ESP32_SOIL_01',
+    String? deviceId,
     String scope = 'unconsumed',
   }) async {
-    final res = await _requestWithFallback(
-      (root) => http.delete(
-        Uri.parse('$root/telemetry/raw?device_id=$deviceId&scope=$scope'),
-        headers: _adminHeaders(),
+    final params = <String, String>{'scope': scope};
+    if (deviceId != null && deviceId.isNotEmpty) {
+      params['device_id'] = deviceId;
+    }
+    final query = Uri(queryParameters: params).query;
+    final res = await _authorizedRequest(
+      (root, headers) => http.delete(
+        Uri.parse('$root/telemetry/raw?$query'),
+        headers: headers,
       ),
     );
     if (res.statusCode == 200) {
-      final map = Map<String, dynamic>.from(_decodeBody(res));
+      final map = Map<String, dynamic>.from(_decodeBody(res) as Map);
       return (map['deleted_count'] as num?)?.toInt() ?? 0;
     }
     throw Exception(_extractError(res, 'Không thể xóa dữ liệu thô'));
   }
 
   static Future<WifiOverview> fetchDeviceWifiOverview({
-    String deviceId = 'ESP32_SOIL_01',
+    required String deviceId,
   }) async {
-    final res = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/farms/devices/$deviceId/wifi')),
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse('$root/farms/devices/${_encodeSeg(deviceId)}/wifi'),
+        headers: headers,
+      ),
     );
     if (res.statusCode == 200) {
-      return WifiOverview.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+      return WifiOverview.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
     }
-    throw Exception(_extractError(res, 'Không thể tải trạng thái Wi-Fi ESP32'));
+    throw Exception(_extractError(res, 'Không thể tải trạng thái Wi-Fi'));
   }
 
   static Future<WifiCommandItem> sendDeviceWifiCommand({
@@ -555,17 +984,20 @@ class ApiService {
     if (action != 'forget') {
       payload['password'] = password ?? '';
     }
-    final res = await _requestWithFallback(
-      (root) => http.post(
-        Uri.parse('$root/farms/devices/$deviceId/wifi/commands'),
-        headers: _adminHeaders(jsonContent: true),
+    final res = await _authorizedRequest(
+      (root, headers) => http.post(
+        Uri.parse('$root/farms/devices/${_encodeSeg(deviceId)}/wifi/commands'),
+        headers: headers,
         body: json.encode(payload),
       ),
+      jsonContent: true,
     );
     if (res.statusCode == 201 || res.statusCode == 200) {
-      return WifiCommandItem.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+      return WifiCommandItem.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
     }
-    throw Exception(_extractError(res, 'Không thể gửi lệnh Wi-Fi cho ESP32'));
+    throw Exception(_extractError(res, 'Không thể gửi lệnh Wi-Fi'));
   }
 
   static Future<SoilBatchItem> putBatchLocationDraft({
@@ -586,15 +1018,20 @@ class ApiService {
     if (zoneId != null) {
       payload['zone_id'] = zoneId;
     }
-    final res = await _requestWithFallback(
-      (root) => http.put(
-        Uri.parse('$root/batches/$deviceId/$controlEpoch/location-draft'),
-        headers: _adminHeaders(jsonContent: true),
+    final res = await _authorizedRequest(
+      (root, headers) => http.put(
+        Uri.parse(
+          '$root/batches/${_encodeSeg(deviceId)}/$controlEpoch/location-draft',
+        ),
+        headers: headers,
         body: json.encode(payload),
       ),
+      jsonContent: true,
     );
     if (res.statusCode == 200 || res.statusCode == 201) {
-      return SoilBatchItem.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+      return SoilBatchItem.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
     }
     throw Exception(_extractError(res, 'Không thể lưu tọa độ nháp cho lô đo'));
   }
@@ -626,17 +1063,22 @@ class ApiService {
     if (pointLabel != null) {
       payload['point_label'] = pointLabel;
     }
-    final res = await _requestWithFallback(
-      (root) => http.patch(
+    final res = await _authorizedRequest(
+      (root, headers) => http.patch(
         Uri.parse('$root/batches/$batchId/location'),
-        headers: _adminHeaders(jsonContent: true),
+        headers: headers,
         body: json.encode(payload),
       ),
+      jsonContent: true,
     );
     if (res.statusCode == 200) {
-      return SoilBatchItem.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+      return SoilBatchItem.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
     }
-    throw Exception(_extractError(res, 'Không thể cập nhật vị trí cho lô đo #$batchId'));
+    throw Exception(
+      _extractError(res, 'Không thể cập nhật vị trí cho lô đo #$batchId'),
+    );
   }
 
   static Future<List<SoilBatchItem>> fetchUnlocatedBatches({
@@ -652,16 +1094,24 @@ class ApiService {
       params['zone_id'] = zoneId.toString();
     }
     final query = Uri(queryParameters: params).query;
-    final res = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/batches/unlocated?$query')),
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse('$root/batches/unlocated?$query'),
+        headers: headers,
+      ),
     );
     if (res.statusCode == 200) {
       final list = _decodeBody(res) as List<dynamic>;
       return list
-          .map((item) => SoilBatchItem.fromJson(Map<String, dynamic>.from(item)))
+          .map(
+            (item) =>
+                SoilBatchItem.fromJson(Map<String, dynamic>.from(item as Map)),
+          )
           .toList();
     }
-    throw Exception(_extractError(res, 'Không thể tải danh sách lô chờ gắn vị trí'));
+    throw Exception(
+      _extractError(res, 'Không thể tải danh sách lô chờ gắn vị trí'),
+    );
   }
 
   static Future<SurveyAreaData> fetchSurveyArea({
@@ -685,11 +1135,16 @@ class ApiService {
     if (deviceId != null && deviceId.isNotEmpty) params['device_id'] = deviceId;
     if (sessionId != null) params['session_id'] = sessionId.toString();
     final query = Uri(queryParameters: params).query;
-    final res = await _requestWithFallback(
-      (root) => http.get(Uri.parse('$root/map/survey-area?$query')),
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse('$root/map/survey-area?$query'),
+        headers: headers,
+      ),
     );
     if (res.statusCode == 200) {
-      return SurveyAreaData.fromJson(Map<String, dynamic>.from(_decodeBody(res)));
+      return SurveyAreaData.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
     }
     throw Exception(_extractError(res, 'Không thể tải dữ liệu vùng đã khảo sát'));
   }

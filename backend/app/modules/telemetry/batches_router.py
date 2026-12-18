@@ -2,13 +2,17 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import desc
+from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import require_admin_auth
+from app.modules.auth.dependencies import (
+    assert_active_device_owner,
+    assert_zone_owner,
+    get_current_user,
+)
+from app.modules.auth.models import User
 from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
-from app.modules.farms.models import Zone
 from app.modules.telemetry.models import SoilBatch, TelemetryRecord
 from app.modules.telemetry.schemas import (
     BatchLocationDraftRequest,
@@ -25,12 +29,18 @@ router = APIRouter(prefix="/batches", tags=["Soil Batches"])
 def _serialize_batches_with_metrics(
     db: Session,
     batches: List[SoilBatch],
+    current_user: User,
 ) -> List[SoilBatchResponse]:
     rec_ids = [b.telemetry_record_id for b in batches if b.telemetry_record_id is not None]
     recs_by_id: Dict[int, TelemetryRecord] = {}
     if rec_ids:
-        recs = db.query(TelemetryRecord).filter(TelemetryRecord.id.in_(rec_ids)).all()
-        recs_by_id = {r.id: r for r in recs}
+        rec_q = db.query(TelemetryRecord).filter(
+            TelemetryRecord.id.in_(rec_ids),
+            TelemetryRecord.owner_user_id == current_user.id,
+        )
+        if current_user.role != "ADMIN":
+            rec_q = rec_q.filter(TelemetryRecord.is_field_soil.is_(True))
+        recs_by_id = {r.id: r for r in rec_q.all()}
 
     results: List[SoilBatchResponse] = []
     for batch in batches:
@@ -54,9 +64,19 @@ def list_soil_batches(
     location_status: Optional[str] = Query(None, description="PENDING_GPS | DRAFT | CONFIRMED | UNLOCATED"),
     control_epoch: Optional[int] = Query(None, description="Lọc theo epoch điều khiển"),
     limit: int = Query(50, ge=1, le=200, description="Số bản ghi tối đa"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(SoilBatch)
+    query = db.query(SoilBatch).filter(SoilBatch.owner_user_id == current_user.id)
+    if current_user.role != "ADMIN":
+        query = query.outerjoin(
+            TelemetryRecord, SoilBatch.telemetry_record_id == TelemetryRecord.id
+        ).filter(
+            or_(
+                SoilBatch.telemetry_record_id.is_(None),
+                TelemetryRecord.is_field_soil.is_(True),
+            )
+        )
     if device_id:
         query = query.filter(SoilBatch.device_id == device_id)
     if zone_id is not None:
@@ -69,7 +89,7 @@ def list_soil_batches(
         query = query.filter(SoilBatch.control_epoch == control_epoch)
 
     batches = query.order_by(desc(SoilBatch.id)).limit(limit).all()
-    return _serialize_batches_with_metrics(db, batches)
+    return _serialize_batches_with_metrics(db, batches, current_user)
 
 
 @router.get(
@@ -81,48 +101,59 @@ def list_unlocated_soil_batches(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
     zone_id: Optional[int] = Query(None, description="Lọc theo ID khu vực"),
     limit: int = Query(50, ge=1, le=200, description="Số bản ghi tối đa"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     query = db.query(SoilBatch).filter(
+        SoilBatch.owner_user_id == current_user.id,
         SoilBatch.sample_status == "READY",
         SoilBatch.location_status.in_(["UNLOCATED", "PENDING_GPS", "DRAFT"]),
     )
+    if current_user.role != "ADMIN":
+        query = query.outerjoin(
+            TelemetryRecord, SoilBatch.telemetry_record_id == TelemetryRecord.id
+        ).filter(
+            or_(
+                SoilBatch.telemetry_record_id.is_(None),
+                TelemetryRecord.is_field_soil.is_(True),
+            )
+        )
     if device_id:
         query = query.filter(SoilBatch.device_id == device_id)
     if zone_id is not None:
         query = query.filter(SoilBatch.zone_id == zone_id)
 
     batches = query.order_by(desc(SoilBatch.id)).limit(limit).all()
-    return _serialize_batches_with_metrics(db, batches)
+    return _serialize_batches_with_metrics(db, batches, current_user)
 
 
 @router.put(
     "/{device_id}/{control_epoch}/location-draft",
     response_model=SoilBatchResponse,
     summary="Lưu tọa độ nháp GPS đã lọc cụm cho lô đo (batch_seq=0, không ghi đè CONFIRMED)",
-    dependencies=[Depends(require_admin_auth)],
 )
 def put_batch_location_draft(
     device_id: str,
     control_epoch: int,
     payload: BatchLocationDraftRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    assert_active_device_owner(db, device_id, current_user)
+    if payload.zone_id is not None:
+        assert_zone_owner(db, payload.zone_id, current_user)
+
     if payload.accuracy_m > MAX_AUTO_GPS_ACCURACY_M:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Sai số GPS vượt ngưỡng 25.0m, từ chối lưu tọa độ nháp tự động.",
         )
 
-    if payload.zone_id is not None:
-        zone = db.query(Zone).filter(Zone.id == payload.zone_id).first()
-        if not zone:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy khu vực (zone)")
-
     batch = (
         db.query(SoilBatch)
         .filter(
             SoilBatch.device_id == device_id,
+            SoilBatch.owner_user_id == current_user.id,
             SoilBatch.control_epoch == control_epoch,
             SoilBatch.batch_seq == 0,
         )
@@ -137,7 +168,7 @@ def put_batch_location_draft(
 
     # Không bao giờ ghi đè lô đã CONFIRMED; nhả khóa hàng ngay trước khi trả về
     if batch.location_status == "CONFIRMED":
-        response = _serialize_batches_with_metrics(db, [batch])[0]
+        response = _serialize_batches_with_metrics(db, [batch], current_user)[0]
         db.rollback()
         return response
 
@@ -152,18 +183,18 @@ def put_batch_location_draft(
 
     db.commit()
     db.refresh(batch)
-    return _serialize_batches_with_metrics(db, [batch])[0]
+    return _serialize_batches_with_metrics(db, [batch], current_user)[0]
 
 
 @router.patch(
     "/{batch_id}/location",
     response_model=SoilBatchResponse,
     summary="Xác nhận vị trí (CONFIRMED), chỉnh tay (manual_pin) hoặc đặt lại UNLOCATED cho lô đo",
-    dependencies=[Depends(require_admin_auth)],
 )
 def patch_batch_location(
     batch_id: int,
     payload: BatchLocationPatchRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     batch = (
@@ -177,11 +208,15 @@ def patch_batch_location(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Không tìm thấy lô đo #{batch_id}.",
         )
+    if batch.owner_user_id != current_user.id:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không có quyền chỉnh sửa vị trí của lô đo này.",
+        )
 
     if payload.zone_id is not None:
-        zone = db.query(Zone).filter(Zone.id == payload.zone_id).first()
-        if not zone:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy khu vực (zone)")
+        assert_zone_owner(db, payload.zone_id, current_user)
 
     now = datetime.now(timezone.utc)
     if payload.location_status == "UNLOCATED":
@@ -195,7 +230,10 @@ def patch_batch_location(
         if batch.telemetry_record_id is not None:
             rec = (
                 db.query(TelemetryRecord)
-                .filter(TelemetryRecord.id == batch.telemetry_record_id)
+                .filter(
+                    TelemetryRecord.id == batch.telemetry_record_id,
+                    TelemetryRecord.owner_user_id == current_user.id,
+                )
                 .first()
             )
             if rec is not None:
@@ -222,7 +260,10 @@ def patch_batch_location(
         if batch.telemetry_record_id is not None:
             rec = (
                 db.query(TelemetryRecord)
-                .filter(TelemetryRecord.id == batch.telemetry_record_id)
+                .filter(
+                    TelemetryRecord.id == batch.telemetry_record_id,
+                    TelemetryRecord.owner_user_id == current_user.id,
+                )
                 .first()
             )
             if rec is not None:
@@ -245,4 +286,4 @@ def patch_batch_location(
 
     db.commit()
     db.refresh(batch)
-    return _serialize_batches_with_metrics(db, [batch])[0]
+    return _serialize_batches_with_metrics(db, [batch], current_user)[0]

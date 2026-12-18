@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../models/ai_recommendation.dart';
+import '../models/auth_models.dart';
 import '../models/device_control.dart';
-import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
 import '../models/survey_map.dart';
 import '../models/wifi_management.dart';
@@ -10,18 +11,24 @@ import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
 import '../services/gps_session_collector.dart';
 import '../theme/app_theme.dart';
+import '../utils/farmer_labels.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/pin_confirmation_sheet.dart';
 import 'control_tab.dart';
+import 'device_claim_screen.dart';
 import 'history_tab.dart';
 import 'overview_tab.dart';
 import 'soil_map_screen.dart';
 
 class AppShellScreen extends StatefulWidget {
   final bool enableAutoFetch;
+  final AuthUser? currentUser;
+  final List<OwnedDevice>? initialOwnedDevices;
+  final bool initialHasHistoricalData;
+  final VoidCallback? onLogout;
   final SoilData? initialLatest;
   final AiRecommendation? initialAi;
   final DeviceControlState? initialControl;
-  final MeasurementSession? initialSession;
   final WifiOverview? initialWifiOverview;
   final List<SoilData>? initialHistory;
   final List<RawSoilData>? initialRawHistory;
@@ -29,10 +36,13 @@ class AppShellScreen extends StatefulWidget {
   const AppShellScreen({
     super.key,
     this.enableAutoFetch = true,
+    this.currentUser,
+    this.initialOwnedDevices,
+    this.initialHasHistoricalData = false,
+    this.onLogout,
     this.initialLatest,
     this.initialAi,
     this.initialControl,
-    this.initialSession,
     this.initialWifiOverview,
     this.initialHistory,
     this.initialRawHistory,
@@ -47,6 +57,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   bool _hasOpenedMapTab = false;
   int _mapRefreshToken = 0;
   int? _lastMedianRecordId;
+  List<OwnedDevice> _ownedDevices = [];
+  bool _hasHistoricalData = false;
+  String? _activeDeviceId;
   List<FarmZoneItem> _zones = [];
   int? _selectedZoneId;
   bool _hasUserSelectedZone = false;
@@ -56,8 +69,6 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   DeviceControlState? _controlState;
   bool _isControlBusy = false;
   AiRecommendation? _aiRecommendation;
-  MeasurementSession? _activeSession;
-  bool _isSessionBusy = false;
   WifiOverview? _wifiOverview;
   bool _isWifiBusy = false;
   bool _isLoading = false;
@@ -80,18 +91,37 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   String? _gpsStatusText;
   bool _gpsLowConfidence = false;
   String? _gpsWarningText;
+  double? _gpsAccuracyM;
+  bool _gpsReducedAccuracy = false;
+  bool _gpsAvailable = true;
   bool _isAutoRefresh = true;
   final Set<String> _completedActionKeys = {};
+
+  bool get _hasActiveDevice =>
+      _activeDeviceId != null && _activeDeviceId!.isNotEmpty;
+
+  OwnedDevice? get _activeDevice {
+    if (!_hasActiveDevice) return null;
+    for (final dev in _ownedDevices) {
+      if (dev.deviceId == _activeDeviceId) return dev;
+    }
+    return _ownedDevices.isNotEmpty ? _ownedDevices.first : null;
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _ownedDevices = List<OwnedDevice>.from(widget.initialOwnedDevices ?? const []);
+    _hasHistoricalData = widget.initialHasHistoricalData ||
+        widget.initialLatest != null ||
+        (widget.initialHistory?.isNotEmpty ?? false);
+    _activeDeviceId =
+        _ownedDevices.isNotEmpty ? _ownedDevices.first.deviceId : null;
     _latestData = widget.initialLatest;
     _lastMedianRecordId = widget.initialLatest?.id;
     _aiRecommendation = widget.initialAi;
     _controlState = widget.initialControl;
-    _activeSession = widget.initialSession;
     _wifiOverview = widget.initialWifiOverview;
     _history = List<SoilData>.from(widget.initialHistory ?? const []);
     _rawHistory = List<RawSoilData>.from(widget.initialRawHistory ?? const []);
@@ -147,6 +177,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         _gpsStatusText = null;
         _gpsLowConfidence = false;
         _gpsWarningText = null;
+        _gpsAccuracyM = null;
+        _gpsReducedAccuracy = false;
+        _gpsAvailable = true;
       });
     }
   }
@@ -156,13 +189,18 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     int? epochOverride,
   }) async {
     final int? targetEpoch = epochOverride ?? _trackingEpoch;
-    if (targetEpoch == null || _isSendingDraft || estimate.accuracyM > 25.0) {
+    final String? deviceId = _activeDeviceId;
+    if (deviceId == null ||
+        deviceId.isEmpty ||
+        targetEpoch == null ||
+        _isSendingDraft ||
+        estimate.accuracyM > 25.0) {
       return null;
     }
     _isSendingDraft = true;
     try {
       final batch = await ApiService.putBatchLocationDraft(
-        deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+        deviceId: deviceId,
         controlEpoch: targetEpoch,
         lat: estimate.lat,
         lon: estimate.lon,
@@ -192,8 +230,14 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     setState(() {
       _gpsStatusText = snap.formattedStatus;
       _gpsLowConfidence = est?.lowConfidence == true;
-      if (snap.warning != null) {
-        _gpsWarningText = snap.warning;
+      _gpsAccuracyM = est?.accuracyM ?? snap.latestAccuracyM;
+      _gpsReducedAccuracy = snap.isReducedAccuracy;
+      _gpsAvailable = !snap.isReducedAccuracy;
+      if (snap.isReducedAccuracy) {
+        _gpsWarningText = FarmerLabels.gpsSignal(
+          null,
+          isReducedAccuracy: true,
+        ).hint;
       } else if (!_movedWarningHandledForBatch) {
         _gpsWarningText = null;
       }
@@ -201,18 +245,12 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
 
     if (_trackingMode == 'CONTINUOUS' && snap.movedTooFar && !_movedWarningHandledForBatch) {
       _movedWarningHandledForBatch = true;
-      final warningMsg =
-          'Phát hiện di chuyển > 5 m (${snap.maxDisplacementM.toStringAsFixed(1)} m) ở chế độ Đo liên tục — lô hiện tại chuyển về Chưa có vị trí để tránh gắn nhầm.';
+      const warningMsg =
+          'Bạn vừa di chuyển khỏi vị trí đo nên mẫu này chưa tự gắn vị trí. Hãy chấm tay trong mục «Chưa có vị trí».';
       setState(() {
         _gpsWarningText = warningMsg;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(warningMsg),
-          backgroundColor: AppColors.warningDot,
-          duration: const Duration(seconds: 4),
-        ),
-      );
+      AppToast.show(context, warningMsg, tone: AppToastTone.warning);
       final int? batchIdToClear = _trackingBatchId ?? _controlState?.activeBatchId;
       if (batchIdToClear != null) {
         unawaited(
@@ -221,7 +259,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             locationStatus: 'UNLOCATED',
           ).catchError((_) => SoilBatchItem(
                 id: batchIdToClear,
-                deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+                deviceId: _activeDeviceId ?? '',
                 controlEpoch: _trackingEpoch ?? 0,
                 batchSeq: 0,
                 mode: 'CONTINUOUS',
@@ -252,7 +290,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       final confirmed = await showPinConfirmationSheet(
         context,
         batchId: batchId,
-        title: 'Xác nhận vị trí lô đo #$batchId',
+        title: FarmerLabels.pinSheetTitle,
         initialLat: estimate?.lat,
         initialLon: estimate?.lon,
         initialAccuracyM: estimate?.accuracyM,
@@ -265,19 +303,115 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             _mapRefreshToken++;
           }
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              confirmed.coordSource == 'manual_pin'
-                  ? 'Đã lưu vị trí kéo tay cho lô #$batchId'
-                  : 'Đã xác nhận vị trí GPS cho lô #$batchId',
-            ),
-            backgroundColor: AppColors.botanical,
-          ),
+        AppToast.show(
+          context,
+          confirmed.coordSource == 'manual_pin'
+              ? 'Đã lưu vị trí chấm tay trên bản đồ.'
+              : 'Đã lưu vị trí đo trên bản đồ.',
+          tone: AppToastTone.success,
         );
       }
     } finally {
       _isPinSheetOpen = false;
+    }
+  }
+
+  Future<void> _openClaimScreen() async {
+    final claimed = await Navigator.of(context).push<OwnedDevice>(
+      MaterialPageRoute<OwnedDevice>(
+        builder: (_) => const DeviceClaimScreen(),
+      ),
+    );
+    if (claimed != null && mounted) {
+      await ApiService.storage.saveActiveDeviceId(claimed.deviceId);
+      setState(() {
+        final next = List<OwnedDevice>.from(_ownedDevices)
+          ..removeWhere((d) => d.deviceId == claimed.deviceId)
+          ..insert(0, claimed);
+        _ownedDevices = next;
+        _activeDeviceId = claimed.deviceId;
+      });
+      await _loadData();
+      if (_hasOpenedMapTab && mounted) {
+        setState(() => _mapRefreshToken++);
+      }
+    }
+  }
+
+  Future<void> _selectActiveDevice(String deviceId) async {
+    if (deviceId == _activeDeviceId) return;
+    await ApiService.storage.saveActiveDeviceId(deviceId);
+    if (!mounted) return;
+    setState(() {
+      _activeDeviceId = deviceId;
+      _controlState = null;
+      _wifiOverview = null;
+    });
+    await _loadData();
+    if (_hasOpenedMapTab && mounted) {
+      setState(() => _mapRefreshToken++);
+    }
+  }
+
+  Future<void> _confirmUnbindActiveDevice() async {
+    final active = _activeDevice;
+    if (active == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hủy kết nối thiết bị?'),
+        content: Text(
+          'Hủy kết nối máy "${active.displayLabel}" khỏi tài khoản của bạn? '
+          'Toàn bộ lịch sử đo, bản đồ và chẩn đoán AI cũ của bạn vẫn được giữ nguyên.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Giữ lại'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.dangerDot,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hủy kết nối'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    try {
+      _stopParallelGpsTracking(clearStatus: true);
+      await ApiService.unbindDevice(active.deviceId);
+      await ApiService.storage.saveActiveDeviceId(null);
+      if (!mounted) return;
+      AppToast.show(
+        context,
+        'Đã hủy kết nối máy ${active.deviceId}.',
+        tone: AppToastTone.info,
+      );
+      setState(() {
+        _ownedDevices = _ownedDevices
+            .where((d) => d.deviceId != active.deviceId)
+            .toList();
+        _activeDeviceId =
+            _ownedDevices.isNotEmpty ? _ownedDevices.first.deviceId : null;
+        _controlState = null;
+        _wifiOverview = null;
+      });
+      await _loadData();
+      if (_hasOpenedMapTab && mounted) {
+        setState(() => _mapRefreshToken++);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      AppToast.show(
+        context,
+        e.toString().replaceAll('Exception: ', ''),
+        tone: AppToastTone.error,
+      );
     }
   }
 
@@ -296,6 +430,12 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   }
 
   void _toggleAutoRefresh() {
+    if (!AppToast.allowAction(
+      'toggle_auto_refresh',
+      cooldown: const Duration(milliseconds: 350),
+    )) {
+      return;
+    }
     setState(() {
       _isAutoRefresh = !_isAutoRefresh;
       if (_isAutoRefresh) {
@@ -305,15 +445,13 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         _autoRefreshTimer = null;
       }
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          _isAutoRefresh
-              ? 'Đã bật tự làm mới (5s khi đo / 15s khi chờ)'
-              : 'Đã tắt tự làm mới',
-        ),
-        duration: const Duration(seconds: 1),
-      ),
+    AppToast.show(
+      context,
+      _isAutoRefresh
+          ? 'Đã bật tự cập nhật dữ liệu'
+          : 'Đã tắt tự cập nhật dữ liệu',
+      tone: AppToastTone.info,
+      duration: const Duration(milliseconds: 1600),
     );
   }
 
@@ -338,81 +476,134 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       });
     }
 
-    final deviceId = _latestData?.deviceId ?? 'ESP32_SOIL_01';
     final bool isFullLoad = !silent || _latestData == null;
 
     try {
+      List<OwnedDevice> ownedDevices = _ownedDevices;
+      bool hasHistorical = _hasHistoricalData;
+      String? activeId = _activeDeviceId;
+
+      if (isFullLoad || _ownedDevices.isEmpty) {
+        final summary = await _safeFetch(() => ApiService.fetchMyDevices(), null);
+        if (summary != null) {
+          ownedDevices = summary.devices;
+          hasHistorical = summary.hasHistoricalData;
+          final savedId = await ApiService.storage.readActiveDeviceId();
+          final ids = ownedDevices.map((d) => d.deviceId).toList();
+          if (activeId != null && ids.contains(activeId)) {
+            // giữ nguyên lựa chọn hiện tại
+          } else if (savedId != null && ids.contains(savedId)) {
+            activeId = savedId;
+          } else {
+            activeId = ids.isNotEmpty ? ids.first : null;
+          }
+          await ApiService.storage.saveActiveDeviceId(activeId);
+        }
+      }
+
       SoilData? latest = _latestData;
       List<SoilData> history = _history;
       List<RawSoilData> rawList = _rawHistory;
       AiRecommendation? aiRec = _aiRecommendation;
-      MeasurementSession? activeSess = _activeSession;
-      DeviceControlState? ctrlState = _controlState;
-      WifiOverview? wifiOver = _wifiOverview;
+      DeviceControlState? ctrlState = activeId != null ? _controlState : null;
+      WifiOverview? wifiOver = activeId != null ? _wifiOverview : null;
       List<FarmZoneItem> zones = _zones;
 
       if (isFullLoad) {
         final results = await Future.wait<dynamic>([
-          ApiService.fetchLatestTelemetry(deviceId: deviceId),
-          _safeFetch(() => ApiService.fetchTelemetryHistory(deviceId: deviceId, limit: 12), _history),
-          _safeFetch(() => ApiService.fetchAiRecommendation(deviceId: deviceId), _aiRecommendation),
-          _safeFetch(() async {
-            final sessions = await ApiService.fetchSessions(deviceId: deviceId);
-            return sessions.where((s) => s.isActive).firstOrNull;
-          }, _activeSession),
-          _safeFetch(() => ApiService.fetchDeviceControl(deviceId: deviceId), _controlState),
-          _safeFetch(() => ApiService.fetchRawTelemetryHistory(deviceId: deviceId, limit: 25), _rawHistory),
-          _safeFetch(() => ApiService.fetchDeviceWifiOverview(deviceId: deviceId), _wifiOverview),
+          ApiService.fetchLatestTelemetry(deviceId: activeId),
+          _safeFetch(
+            () => ApiService.fetchTelemetryHistory(deviceId: activeId, limit: 12),
+            _history,
+          ),
+          if (activeId != null)
+            _safeFetch(
+              () => ApiService.fetchDeviceControl(deviceId: activeId!),
+              _controlState,
+            )
+          else
+            Future<DeviceControlState?>.value(null),
+          _safeFetch(
+            () => ApiService.fetchRawTelemetryHistory(deviceId: activeId, limit: 25),
+            _rawHistory,
+          ),
+          if (activeId != null)
+            _safeFetch(
+              () => ApiService.fetchDeviceWifiOverview(deviceId: activeId!),
+              _wifiOverview,
+            )
+          else
+            Future<WifiOverview?>.value(null),
           _safeFetch(() => ApiService.fetchAllZones(), _zones),
         ]);
         latest = results[0] as SoilData?;
         history = (results[1] as List<SoilData>?) ?? _history;
-        aiRec = results[2] as AiRecommendation?;
-        activeSess = results[3] as MeasurementSession?;
-        ctrlState = results[4] as DeviceControlState?;
-        rawList = (results[5] as List<RawSoilData>?) ?? _rawHistory;
-        wifiOver = results[6] as WifiOverview?;
-        zones = (results[7] as List<FarmZoneItem>?) ?? _zones;
+        ctrlState = results[2] as DeviceControlState?;
+        rawList = (results[3] as List<RawSoilData>?) ?? _rawHistory;
+        wifiOver = results[4] as WifiOverview?;
+        zones = (results[5] as List<FarmZoneItem>?) ?? _zones;
+
+        final aiTargetDevice = activeId ?? latest?.deviceId;
+        if (aiTargetDevice != null && aiTargetDevice.isNotEmpty) {
+          aiRec = await _safeFetch<AiRecommendation?>(
+            () => ApiService.fetchAiRecommendation(deviceId: aiTargetDevice),
+            _aiRecommendation,
+          );
+        } else {
+          aiRec = null;
+        }
       } else {
         final wasMeasuring = _controlState?.isMeasuring == true;
-        final futures = <Future<void>>[
-          _safeFetch(() => ApiService.fetchDeviceControl(deviceId: deviceId), _controlState)
-              .then((v) => ctrlState = v),
-        ];
+        final futures = <Future<void>>[];
+        if (activeId != null) {
+          futures.add(
+            _safeFetch(
+              () => ApiService.fetchDeviceControl(deviceId: activeId!),
+              _controlState,
+            ).then((v) => ctrlState = v),
+          );
+        }
 
         final shouldFetchLatest =
             _selectedTabIndex == 0 || _selectedTabIndex == 2 || wasMeasuring;
 
         if (_selectedTabIndex == 0) {
-          futures.addAll([
-            ApiService.fetchLatestTelemetry(deviceId: deviceId).then((v) => latest = v),
-            _safeFetch(() => ApiService.fetchAiRecommendation(deviceId: deviceId), _aiRecommendation)
-                .then((v) => aiRec = v),
-          ]);
+          futures.add(
+            ApiService.fetchLatestTelemetry(deviceId: activeId)
+                .then((v) => latest = v),
+          );
         } else {
           if (shouldFetchLatest) {
             futures.add(
               _safeFetch<SoilData?>(
-                () => ApiService.fetchLatestTelemetry(deviceId: deviceId),
+                () => ApiService.fetchLatestTelemetry(deviceId: activeId),
                 _latestData,
               ).then((v) => latest = v),
             );
           }
-          if (_selectedTabIndex == 1) {
-            futures.addAll([
-              _safeFetch(() async {
-                final sessions = await ApiService.fetchSessions(deviceId: deviceId);
-                return sessions.where((s) => s.isActive).firstOrNull;
-              }, _activeSession).then((v) => activeSess = v),
-              _safeFetch(() => ApiService.fetchDeviceWifiOverview(deviceId: deviceId), _wifiOverview)
-                  .then((v) => wifiOver = v),
-            ]);
+          if (_selectedTabIndex == 1 && activeId != null) {
+            futures.add(
+              _safeFetch(
+                () => ApiService.fetchDeviceWifiOverview(deviceId: activeId!),
+                _wifiOverview,
+              ).then((v) => wifiOver = v),
+            );
           } else if (_selectedTabIndex == 3) {
             futures.addAll([
-              _safeFetch(() => ApiService.fetchTelemetryHistory(deviceId: deviceId, limit: 12), _history)
-                  .then((v) => history = v ?? _history),
-              _safeFetch(() => ApiService.fetchRawTelemetryHistory(deviceId: deviceId, limit: 25), _rawHistory)
-                  .then((v) => rawList = v ?? _rawHistory),
+              _safeFetch(
+                () => ApiService.fetchTelemetryHistory(
+                  deviceId: activeId,
+                  limit: 12,
+                ),
+                _history,
+              ).then((v) => history = v ?? _history),
+              _safeFetch(
+                () => ApiService.fetchRawTelemetryHistory(
+                  deviceId: activeId,
+                  limit: 25,
+                ),
+                _rawHistory,
+              ).then((v) => rawList = v ?? _rawHistory),
             ]);
           }
         }
@@ -421,9 +612,19 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
 
         if (wasMeasuring && ctrlState?.isMeasuring == false) {
           latest = await _safeFetch<SoilData?>(
-            () => ApiService.fetchLatestTelemetry(deviceId: deviceId),
+            () => ApiService.fetchLatestTelemetry(deviceId: activeId),
             latest,
           );
+        }
+
+        if (_selectedTabIndex == 0) {
+          final aiTargetDevice = activeId ?? latest?.deviceId;
+          if (aiTargetDevice != null && aiTargetDevice.isNotEmpty) {
+            aiRec = await _safeFetch<AiRecommendation?>(
+              () => ApiService.fetchAiRecommendation(deviceId: aiTargetDevice),
+              _aiRecommendation,
+            );
+          }
         }
       }
 
@@ -461,7 +662,6 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _trackingBatchId = resolvedControl.activeBatchId;
         }
 
-        // Cập nhật draft 1 lần khi tiến độ chạm 9/10 nếu sai số GPS tốt hơn
         if (resolvedControl != null &&
             resolvedControl.isMeasuring &&
             resolvedControl.controlEpoch == _trackingEpoch &&
@@ -477,8 +677,12 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           }
         }
 
-        // Khi SINGLE_BATCH (do AppShellScreen khởi chạy) chuyển từ đang đo -> dừng:
-        // chốt draft cuối và CHỈ mở sheet xác nhận ghim khi có draft hợp lệ (<= 25.0 m).
+        if (wasMeasuring &&
+            resolvedControl?.isMeasuring == false &&
+            (_trackingMode == 'SINGLE_BATCH' || prevControl?.mode == 'SINGLE_BATCH')) {
+          unawaited(HapticFeedback.heavyImpact());
+        }
+
         int? batchToConfirm;
         FilteredGpsEstimate? estimateToConfirm;
         if (wasMeasuring &&
@@ -520,6 +724,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
 
         if (!mounted) return;
         setState(() {
+          _ownedDevices = ownedDevices;
+          _hasHistoricalData = hasHistorical || latest != null || history.isNotEmpty;
+          _activeDeviceId = activeId;
           _zones = zones;
           _selectedZoneId = nextZoneId;
           _latestData = latest;
@@ -527,7 +734,6 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _rawHistory = rawList;
           _controlState = ctrlState;
           _aiRecommendation = aiRec;
-          _activeSession = activeSess;
           _wifiOverview = wifiOver;
           if (hasNewMedian && _hasOpenedMapTab) {
             _mapRefreshToken++;
@@ -572,17 +778,26 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     bool isFieldSoil,
     String envLabel,
   ) async {
-    final messenger = ScaffoldMessenger.of(context);
+    final activeId = _activeDeviceId;
+    if (activeId == null || activeId.isEmpty) {
+      AppToast.show(
+        context,
+        'Chưa có máy đo được kết nối. Hãy quét mã QR để ghép nối máy đo.',
+        tone: AppToastTone.warning,
+      );
+      return;
+    }
+
     final isStartAction = action == 'start_batch' || action == 'start_continuous';
 
     if (action == 'start_continuous') {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Cảnh báo chế độ Đo liên tục'),
+          title: const Text('Đo tự động tại chỗ'),
           content: const Text(
-            'Chế độ Đo liên tục chỉ dùng để đo tĩnh tại 1 vị trí cố định.\n\n'
-            'Nếu bạn di chuyển quá 5 m trong lúc đo, ứng dụng sẽ cảnh báo và tách tọa độ về trạng thái Chưa có vị trí để tránh gắn nhầm trên bản đồ.',
+            '${FarmerLabels.continuousDescription}.\n\n'
+            'Nếu bạn di chuyển khỏi vị trí đo, mẫu sẽ chưa tự gắn vị trí và cần chấm tay trong mục «Chưa có vị trí».',
           ),
           actions: [
             TextButton(
@@ -591,7 +806,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             ),
             ElevatedButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Hiểu, bắt đầu đo tĩnh'),
+              child: const Text('Bắt đầu đo tại chỗ'),
             ),
           ],
         ),
@@ -611,15 +826,12 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       }
 
       final next = await ApiService.sendDeviceControl(
-        deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+        deviceId: activeId,
         action: action,
         targetSampleCount: targetCount,
-        environmentType: isFieldSoil ? 'field_production' : 'other_test',
         environmentLabel: envLabel,
-        isFieldSoil: isFieldSoil,
         zoneId: isStartAction ? _selectedZoneId : null,
         clientHasGps: isStartAction && (cap?.hasPreciseGps == true),
-        sessionId: isStartAction ? _activeSession?.id : null,
       );
 
       if (mounted) {
@@ -632,6 +844,12 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _trackingMode = next.mode;
 
           if (cap != null && cap.hasPreciseGps) {
+            setState(() {
+              _gpsAccuracyM = null;
+              _gpsReducedAccuracy = false;
+              _gpsAvailable = true;
+              _gpsWarningText = null;
+            });
             final started = await _gpsCollector.start(
               requestPermission: false,
               onUpdate: _onGpsCollectorUpdate,
@@ -650,30 +868,53 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                   unawaited(_sendLocationDraft(est));
                 }
               });
-              messenger.showSnackBar(
-                SnackBar(
-                  content: Text(
-                    action == 'start_continuous'
-                        ? 'Đã bật đo liên tục (tĩnh) và đang lọc cụm GNSS song song'
-                        : 'Đã bật đo lô 10 mẫu (~45s) và đang lọc cụm GNSS song song',
-                  ),
-                  backgroundColor: AppColors.botanical,
-                ),
+              AppToast.show(
+                context,
+                action == 'start_continuous'
+                    ? 'Đã bật đo tự động tại chỗ. Giữ yên máy cạnh que đo.'
+                    : 'Đang đo đất… Giữ yên máy cạnh que đo khoảng 45 giây.',
+                tone: AppToastTone.success,
+              );
+            } else {
+              final reduced = _gpsCollector.isReducedAccuracy;
+              final signal = FarmerLabels.gpsSignal(
+                null,
+                isReducedAccuracy: reduced,
+                hasGpsCapability: false,
+              );
+              setState(() {
+                _gpsStatusText = null;
+                _gpsLowConfidence = false;
+                _gpsAccuracyM = null;
+                _gpsReducedAccuracy = reduced;
+                _gpsAvailable = false;
+                _gpsWarningText = signal.hint;
+              });
+              AppToast.show(
+                context,
+                signal.hint,
+                tone: AppToastTone.warning,
               );
             }
           } else {
-            final warn = cap?.warning ??
-                'Chưa có GPS chính xác — lô đo sẽ vào mục Chờ gắn vị trí';
+            final reduced = cap?.isReducedAccuracy ?? false;
+            final signal = FarmerLabels.gpsSignal(
+              null,
+              isReducedAccuracy: reduced,
+              hasGpsCapability: false,
+            );
             setState(() {
               _gpsStatusText = null;
               _gpsLowConfidence = false;
-              _gpsWarningText = warn;
+              _gpsAccuracyM = null;
+              _gpsReducedAccuracy = reduced;
+              _gpsAvailable = false;
+              _gpsWarningText = signal.hint;
             });
-            messenger.showSnackBar(
-              SnackBar(
-                content: Text(warn),
-                backgroundColor: AppColors.warningDot,
-              ),
+            AppToast.show(
+              context,
+              signal.hint,
+              tone: AppToastTone.warning,
             );
           }
         }
@@ -681,61 +922,14 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       }
     } catch (e) {
       if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(e.toString().replaceAll('Exception: ', '')),
-            backgroundColor: AppColors.dangerDot,
-          ),
+        AppToast.show(
+          context,
+          e.toString().replaceAll('Exception: ', ''),
+          tone: AppToastTone.error,
         );
       }
     } finally {
       if (mounted) setState(() => _isControlBusy = false);
-    }
-  }
-
-  Future<bool> _handleStartSession(String name, bool isFieldSoil) async {
-    final messenger = ScaffoldMessenger.of(context);
-    setState(() => _isSessionBusy = true);
-    try {
-      final s = await ApiService.startSession(
-        deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
-        sessionName: name,
-        isFieldSoil: isFieldSoil,
-      );
-      if (mounted) setState(() => _activeSession = s);
-      return true;
-    } catch (e) {
-      if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(e.toString().replaceAll('Exception: ', '')),
-            backgroundColor: AppColors.dangerDot,
-          ),
-        );
-      }
-      return false;
-    } finally {
-      if (mounted) setState(() => _isSessionBusy = false);
-    }
-  }
-
-  Future<void> _handleStopSession(int sid) async {
-    final messenger = ScaffoldMessenger.of(context);
-    setState(() => _isSessionBusy = true);
-    try {
-      await ApiService.stopSession(sid);
-      if (mounted) setState(() => _activeSession = null);
-    } catch (e) {
-      if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(e.toString().replaceAll('Exception: ', '')),
-            backgroundColor: AppColors.dangerDot,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isSessionBusy = false);
     }
   }
 
@@ -745,32 +939,40 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     String? password,
     bool confirmDisconnect,
   ) async {
-    final messenger = ScaffoldMessenger.of(context);
+    final activeId = _activeDeviceId;
+    if (activeId == null || activeId.isEmpty) {
+      AppToast.show(
+        context,
+        'Chưa có máy đo được kết nối để cấu hình Wi-Fi.',
+        tone: AppToastTone.warning,
+      );
+      return false;
+    }
+
     setState(() => _isWifiBusy = true);
     try {
       final cmd = await ApiService.sendDeviceWifiCommand(
-        deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+        deviceId: activeId,
         action: action,
         ssid: ssid,
         password: password,
         confirmDisconnect: confirmDisconnect,
       );
       if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text('Đã gửi lệnh ${cmd.actionLabelVi} "${cmd.ssid}" (#${cmd.id})'),
-          ),
+        AppToast.show(
+          context,
+          'Đã gửi lệnh ${cmd.actionLabelVi} "${cmd.ssid}" (#${cmd.id})',
+          tone: AppToastTone.success,
         );
         _loadData(silent: true);
       }
       return true;
     } catch (e) {
       if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(e.toString().replaceAll('Exception: ', '')),
-            backgroundColor: AppColors.dangerDot,
-          ),
+        AppToast.show(
+          context,
+          e.toString().replaceAll('Exception: ', ''),
+          tone: AppToastTone.error,
         );
       }
       return false;
@@ -780,7 +982,6 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   }
 
   Future<void> _confirmDeleteSingleRaw(int rawId) async {
-    final messenger = ScaffoldMessenger.of(context);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -789,7 +990,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.dangerDot, foregroundColor: Colors.white),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.dangerDot,
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Xóa'),
           ),
@@ -800,23 +1004,21 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     try {
       await ApiService.deleteRawRecord(rawId);
       if (mounted) {
-        messenger.showSnackBar(SnackBar(content: Text('Đã xóa mẫu thô #$rawId')));
+        AppToast.show(context, 'Đã xóa mẫu thô #$rawId', tone: AppToastTone.success);
         _loadData(silent: true);
       }
     } catch (e) {
       if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(e.toString().replaceAll('Exception: ', '')),
-            backgroundColor: AppColors.dangerDot,
-          ),
+        AppToast.show(
+          context,
+          e.toString().replaceAll('Exception: ', ''),
+          tone: AppToastTone.error,
         );
       }
     }
   }
 
   Future<void> _confirmDeleteBulkRaw(String scope) async {
-    final messenger = ScaffoldMessenger.of(context);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -829,7 +1031,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.dangerDot, foregroundColor: Colors.white),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.dangerDot,
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Xác nhận xóa'),
           ),
@@ -839,20 +1044,19 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     if (ok != true) return;
     try {
       final count = await ApiService.deleteRawBulk(
-        deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+        deviceId: _activeDeviceId,
         scope: scope,
       );
       if (mounted) {
-        messenger.showSnackBar(SnackBar(content: Text('Đã xóa $count mẫu đo thô')));
+        AppToast.show(context, 'Đã xóa $count mẫu đo thô', tone: AppToastTone.success);
         _loadData(silent: true);
       }
     } catch (e) {
       if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(e.toString().replaceAll('Exception: ', '')),
-            backgroundColor: AppColors.dangerDot,
-          ),
+        AppToast.show(
+          context,
+          e.toString().replaceAll('Exception: ', ''),
+          tone: AppToastTone.error,
         );
       }
     }
@@ -870,8 +1074,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
 
   @override
   Widget build(BuildContext context) {
-    final isOnline = _latestData?.isOnline ?? false;
-    final hasData = _latestData != null;
+    final isOnline = _controlState?.isOnline ?? _activeDevice?.isOnline ?? (_latestData?.isOnline ?? false);
+    final hasDevice = _hasActiveDevice;
 
     return Scaffold(
       appBar: PreferredSize(
@@ -882,25 +1086,26 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             border: Border(bottom: BorderSide(color: AppColors.border)),
           ),
           child: AppBar(
-            titleSpacing: 16,
+            titleSpacing: 12,
             title: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  width: 34,
-                  height: 34,
+                  width: 30,
+                  height: 30,
                   decoration: BoxDecoration(
                     color: AppColors.botanical,
-                    borderRadius: BorderRadius.circular(9),
+                    borderRadius: BorderRadius.circular(8),
                   ),
-                  child: const Icon(Icons.eco_rounded, color: Colors.white, size: 19),
+                  child: const Icon(Icons.eco_rounded, color: Colors.white, size: 18),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 const Flexible(
                   child: Text(
                     'Smart Soil',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 17,
+                      fontSize: 16,
                       fontWeight: FontWeight.w700,
                       color: AppColors.inkPrimary,
                       letterSpacing: -0.2,
@@ -911,32 +1116,106 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             ),
             actions: [
               StatusPill(
-                label: !hasData ? 'Chờ dữ liệu' : (isOnline ? 'Trực tuyến' : 'Ngoại tuyến'),
-                tone: !hasData
+                label: !hasDevice
+                    ? 'Chưa có máy'
+                    : (isOnline ? 'Trực tuyến' : 'Ngoại tuyến'),
+                tone: !hasDevice
                     ? StatusTone.neutral
                     : (isOnline ? StatusTone.optimal : StatusTone.danger),
                 showDot: true,
               ),
               IconButton(
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                padding: EdgeInsets.zero,
                 tooltip: _isAutoRefresh
-                    ? 'Đang tự làm mới (${_currentPollInterval.inSeconds}s)'
-                    : 'Tự làm mới đang tắt',
+                    ? 'Đang tự cập nhật dữ liệu'
+                    : 'Tự cập nhật đang tắt',
                 icon: Icon(
                   _isAutoRefresh ? Icons.sync_rounded : Icons.sync_disabled_rounded,
                   color: _isAutoRefresh ? AppColors.botanical : AppColors.inkMuted,
-                  size: 21,
+                  size: 20,
                 ),
                 onPressed: _toggleAutoRefresh,
               ),
               IconButton(
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                padding: EdgeInsets.zero,
                 tooltip: 'Làm mới ngay',
-                icon: const Icon(Icons.refresh_rounded, color: AppColors.inkPrimary, size: 21),
+                icon: const Icon(Icons.refresh_rounded, color: AppColors.inkPrimary, size: 20),
                 onPressed: () {
+                  if (!AppToast.allowAction(
+                    'shell_refresh',
+                    cooldown: const Duration(milliseconds: 700),
+                  )) {
+                    return;
+                  }
                   _loadData();
                   if (_hasOpenedMapTab) {
                     setState(() => _mapRefreshToken++);
                   }
                 },
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'Tài khoản & thiết bị',
+                padding: EdgeInsets.zero,
+                icon: const Icon(Icons.account_circle_outlined, color: AppColors.inkPrimary, size: 21),
+                onSelected: (value) {
+                  if (value == 'claim') {
+                    _openClaimScreen();
+                  } else if (value == 'logout') {
+                    widget.onLogout?.call();
+                  }
+                },
+                itemBuilder: (ctx) => [
+                  if (widget.currentUser != null)
+                    PopupMenuItem<String>(
+                      enabled: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            widget.currentUser!.fullName.isNotEmpty
+                                ? widget.currentUser!.fullName
+                                : widget.currentUser!.email,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.inkPrimary,
+                            ),
+                          ),
+                          Text(
+                            widget.currentUser!.email,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.inkSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  const PopupMenuItem<String>(
+                    value: 'claim',
+                    child: Row(
+                      children: [
+                        Icon(Icons.qr_code_scanner_rounded, size: 18),
+                        SizedBox(width: 8),
+                        Text('Kết nối thiết bị (Quét QR)'),
+                      ],
+                    ),
+                  ),
+                  if (widget.onLogout != null)
+                    const PopupMenuItem<String>(
+                      value: 'logout',
+                      child: Row(
+                        children: [
+                          Icon(Icons.logout_rounded, size: 18, color: AppColors.dangerInk),
+                          SizedBox(width: 8),
+                          Text('Đăng xuất', style: TextStyle(color: AppColors.dangerInk)),
+                        ],
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(width: 4),
             ],
@@ -952,11 +1231,21 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             isLoading: _isLoading,
             errorMessage: _errorMessage,
             isAutoRefresh: _isAutoRefresh,
+            hasActiveDevice: hasDevice,
+            hasHistoricalData: _hasHistoricalData,
+            onPairDevice: _openClaimScreen,
             completedActionKeys: _completedActionKeys,
             onToggleActionStep: _toggleActionStep,
             onRefresh: () => _loadData(),
           ),
           ControlTab(
+            hasActiveDevice: hasDevice,
+            hasHistoricalData: _hasHistoricalData,
+            ownedDevices: _ownedDevices,
+            activeDevice: _activeDevice,
+            onSelectDevice: _selectActiveDevice,
+            onPairDevice: _openClaimScreen,
+            onUnbindDevice: hasDevice ? _confirmUnbindActiveDevice : null,
             controlState: _controlState,
             isControlBusy: _isControlBusy,
             zones: _zones,
@@ -970,23 +1259,23 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             gpsStatusText: _gpsStatusText,
             gpsLowConfidence: _gpsLowConfidence,
             gpsWarningText: _gpsWarningText,
-            activeSession: _activeSession,
-            isSessionBusy: _isSessionBusy,
+            gpsAccuracyM: _gpsAccuracyM,
+            gpsReducedAccuracy: _gpsReducedAccuracy,
+            gpsAvailable: _gpsAvailable,
             wifiOverview: _wifiOverview,
             isWifiBusy: _isWifiBusy,
             onDeviceCommand: _handleDeviceCommand,
-            onStartSession: _handleStartSession,
-            onStopSession: _handleStopSession,
             onWifiCommand: _handleWifiCommand,
             onRefresh: () => _loadData(),
           ),
           _hasOpenedMapTab
               ? SoilMapScreen(
-                  deviceId: _latestData?.deviceId ?? 'ESP32_SOIL_01',
+                  deviceId: _activeDeviceId,
                   embeddedInTab: true,
                   autoLoadOnInit: widget.enableAutoFetch,
                   refreshToken: _mapRefreshToken,
                   selectedZoneId: _selectedZoneId,
+                  isTabVisible: _selectedTabIndex == 2,
                   onZoneChanged: (val) {
                     setState(() {
                       _hasUserSelectedZone = true;

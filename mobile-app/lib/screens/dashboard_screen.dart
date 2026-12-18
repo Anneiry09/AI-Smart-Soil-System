@@ -1,12 +1,23 @@
 import 'package:flutter/material.dart';
+import '../models/auth_models.dart';
 import 'app_shell_screen.dart';
 
-/// Giữ tên lớp DashboardScreen làm điểm vào tương thích, trỏ trực tiếp tới AppShellScreen 4 tab.
+/// Điểm vào tương thích, chuyển tiếp tới AppShellScreen 4 tab.
 class DashboardScreen extends StatelessWidget {
-  const DashboardScreen({super.key});
+  final AuthUser? currentUser;
+  final VoidCallback? onLogout;
+
+  const DashboardScreen({
+    super.key,
+    this.currentUser,
+    this.onLogout,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return const AppShellScreen();
+    return AppShellScreen(
+      currentUser: currentUser,
+      onLogout: onLogout,
+    );
   }
 }

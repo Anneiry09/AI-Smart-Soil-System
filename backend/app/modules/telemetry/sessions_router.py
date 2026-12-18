@@ -1,11 +1,13 @@
 from datetime import datetime, timezone
 from typing import List, Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import require_admin_auth
+from app.modules.auth.dependencies import require_admin
+from app.modules.auth.models import DeviceOwnershipLog, User
 from app.modules.farms.models import Device
 from app.modules.telemetry.quality import resolve_is_field_soil
 from app.modules.telemetry.schemas import SessionResponse, SessionStartRequest
@@ -18,17 +20,48 @@ router = APIRouter(prefix="/sessions", tags=["Measurement Sessions"])
     "/start",
     response_model=SessionResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Bắt đầu phiên đo thử nghiệm / gán nhãn dữ liệu mới",
-    dependencies=[Depends(require_admin_auth)],
+    summary="Bắt đầu phiên đo thử nghiệm / gán nhãn dữ liệu mới (chỉ dành cho ADMIN)",
 )
-def start_measurement_session(payload: SessionStartRequest, db: Session = Depends(get_db)):
+def start_measurement_session(
+    payload: SessionStartRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     now = datetime.now(timezone.utc)
 
-    # Tự động đăng ký device nếu chưa có trong DB
-    device = db.query(Device).filter(Device.device_id == payload.device_id).first()
+    device = (
+        db.query(Device)
+        .filter(Device.device_id == payload.device_id)
+        .with_for_update()
+        .first()
+    )
     if not device:
-        device = Device(device_id=payload.device_id, name=payload.device_id, calibration_config={})
-        db.add(device)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Thiết bị '{payload.device_id}' chưa được đăng ký trong hệ thống.",
+        )
+    if not device.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Thiết bị đang bị vô hiệu hóa.",
+        )
+    if device.owner_user_id is not None and device.owner_user_id != current_admin.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Thiết bị đang thuộc quyền sử dụng của người dùng khác. Không thể mở phiên thử nghiệm.",
+        )
+    if device.owner_user_id is None:
+        device.owner_user_id = current_admin.id
+        device.claimed_at = now
+        db.add(
+            DeviceOwnershipLog(
+                device_id=device.device_id,
+                user_id=current_admin.id,
+                action="CLAIMED",
+                performed_by_user_id=current_admin.id,
+                note="Admin session calibration",
+            )
+        )
         db.flush()
 
     # Tự động đóng phiên đang mở trước đó của thiết bị (đảm bảo tối đa 1 phiên active)
@@ -44,6 +77,7 @@ def start_measurement_session(payload: SessionStartRequest, db: Session = Depend
 
     new_session = MeasurementSession(
         device_id=payload.device_id,
+        owner_user_id=current_admin.id,
         session_name=payload.session_name,
         environment_type=payload.environment_type,
         is_field_soil=resolve_is_field_soil(payload.is_field_soil, payload.environment_type),
@@ -61,10 +95,13 @@ def start_measurement_session(payload: SessionStartRequest, db: Session = Depend
 @router.post(
     "/{session_id}/stop",
     response_model=SessionResponse,
-    summary="Kết thúc một phiên đo đang mở",
-    dependencies=[Depends(require_admin_auth)],
+    summary="Kết thúc một phiên đo đang mở (chỉ dành cho ADMIN)",
 )
-def stop_measurement_session(session_id: int, db: Session = Depends(get_db)):
+def stop_measurement_session(
+    session_id: int,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     session_obj = db.query(MeasurementSession).filter(MeasurementSession.id == session_id).first()
     if not session_obj:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiên đo")
@@ -79,10 +116,11 @@ def stop_measurement_session(session_id: int, db: Session = Depends(get_db)):
 @router.get(
     "/",
     response_model=List[SessionResponse],
-    summary="Liệt kê danh sách các phiên đo",
+    summary="Liệt kê danh sách các phiên đo (chỉ dành cho ADMIN)",
 )
 def list_measurement_sessions(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
+    current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     query = db.query(MeasurementSession)

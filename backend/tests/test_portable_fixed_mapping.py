@@ -1,5 +1,37 @@
 import math
 
+import pytest
+
+from tests.conftest import create_auth_user, seed_devices_for_user
+
+
+@pytest.fixture(autouse=True)
+def _setup_mapping_owner_and_devices(request):
+    if "client" not in request.fixturenames:
+        return
+    client = request.getfixturevalue("client")
+    db_session = request.getfixturevalue("db_session")
+    owner, headers = create_auth_user(
+        db_session, email="mapping.owner@smartsoil.vn", role="ADMIN"
+    )
+    seed_devices_for_user(
+        db_session,
+        owner,
+        "ESP32_PORT_01",
+        "ESP32_FIXED_01",
+        "ESP32_PIN_1TO1",
+        "ESP32_BATCH_0",
+        "ESP32_BATCH_1",
+        "ESP32_BATCH_2",
+        "ESP32_BATCH_3",
+        "ESP32_BATCH_4",
+        "ESP32_FIX_Q_0",
+        "ESP32_FIX_Q_1",
+        "ESP32_SWITCH_01",
+        "ESP32_BOWTIE",
+    )
+    client.headers.update(headers)
+
 
 def test_portable_pin_point_median_and_boundary_rebuild_ordered_and_convex(client):
     farm = client.post("/api/v1/farms/", json={"name": "Vuon Dong Nai", "latitude": 10.95, "longitude": 106.84}).json()
@@ -333,7 +365,7 @@ def test_map_summary_avoids_n_plus_1_queries(client, test_engine):
     body = res.json()
     assert body["point_count"] == 7
     assert all(p["ai_evaluation"] is not None for p in body["points"])
-    assert len(executed_sql) <= 7, f"Phát hiện N+1 query ({len(executed_sql)} câu SQL): {executed_sql}"
+    assert len(executed_sql) <= 8, f"Phát hiện N+1 query ({len(executed_sql)} câu SQL): {executed_sql}"
 
 
 def test_map_summary_skips_fixed_device_records_with_null_coordinates(client):
@@ -498,14 +530,16 @@ def test_manual_boundary_polygon_lock_and_self_intersection_guards(client):
     assert reb_ok.json()["boundary_locked"] is False
 
 
-def test_manual_boundary_and_lock_enforce_admin_api_key(client, monkeypatch):
-    from app.core.config import settings
-
+def test_manual_boundary_and_lock_enforce_admin_api_key(client, db_session):
     farm = client.post("/api/v1/farms/", json={"name": "Vuon Auth"}).json()
     zone = client.post(f"/api/v1/farms/{farm['id']}/zones", json={"name": "Lo Auth"}).json()
     zone_id = zone["id"]
 
-    monkeypatch.setattr(settings, "ADMIN_API_KEY", "boundary-admin-secret")
+    owner_headers = {"Authorization": client.headers.pop("Authorization")}
+    _, stranger_headers = create_auth_user(
+        db_session, email="stranger.boundary@smartsoil.vn", role="USER"
+    )
+
     valid_poly = {
         "coordinates": [
             [106.8400, 10.9500],
@@ -519,7 +553,7 @@ def test_manual_boundary_and_lock_enforce_admin_api_key(client, monkeypatch):
     assert client.put(
         f"/api/v1/farms/zones/{zone_id}/boundary",
         json=valid_poly,
-        headers={"X-Admin-Key": "wrong-key"},
+        headers=stranger_headers,
     ).status_code == 403
 
     assert client.patch(
@@ -529,18 +563,17 @@ def test_manual_boundary_and_lock_enforce_admin_api_key(client, monkeypatch):
     assert client.patch(
         f"/api/v1/farms/zones/{zone_id}/boundary/lock",
         json={"boundary_locked": True},
-        headers={"X-Admin-Key": "wrong-key"},
+        headers=stranger_headers,
     ).status_code == 403
 
-    headers = {"X-Admin-Key": "boundary-admin-secret"}
     assert client.put(
         f"/api/v1/farms/zones/{zone_id}/boundary",
         json=valid_poly,
-        headers=headers,
+        headers=owner_headers,
     ).status_code == 200
     assert client.patch(
         f"/api/v1/farms/zones/{zone_id}/boundary/lock",
         json={"boundary_locked": False},
-        headers=headers,
+        headers=owner_headers,
     ).status_code == 200
 

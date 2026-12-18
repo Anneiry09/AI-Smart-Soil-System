@@ -1,19 +1,25 @@
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import asc, desc
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import generate_device_api_key, hash_api_key, require_admin_auth
+from app.modules.auth.dependencies import (
+    assert_active_device_owner,
+    assert_farm_owner,
+    assert_zone_owner,
+    extract_bearer_token,
+    get_current_user,
+)
+from app.modules.auth.models import User
 from app.modules.farms.boundary_service import collect_zone_points_for_boundary
 from app.modules.farms.models import Device, Farm, Zone
 from app.modules.farms.schemas import (
     BoundaryLockUpdate,
     BoundaryRebuildRequest,
-    DeviceCalibrationUpdate,
     DeviceLocationUpdate,
-    DeviceRegisterRequest,
     DeviceResponse,
     FarmCreate,
     FarmResponse,
@@ -39,16 +45,33 @@ from app.modules.geo_map.geometry import (
     has_self_intersection,
 )
 from app.modules.soil_ai.models import AIEvaluation
-from app.modules.telemetry.control_service import apply_device_control_command, get_device_control_state
+from app.modules.telemetry.control_service import (
+    apply_device_control_command,
+    get_device_control_state,
+    get_hardware_control_state,
+)
 from app.modules.telemetry.models import TelemetryRecord
-from app.modules.telemetry.schemas import DeviceControlCommand, DeviceControlState
+from app.modules.telemetry.schemas import (
+    DeviceControlCommand,
+    DeviceControlState,
+    Esp32HardwareControlResponse,
+)
+from app.modules.telemetry.session_models import MeasurementSession
 
 router = APIRouter(prefix="/farms", tags=["Farms & Devices"])
 
 
-@router.get("/", response_model=List[FarmResponse], summary="Danh sách trang trại / vườn")
-def list_farms(db: Session = Depends(get_db)):
-    return db.query(Farm).order_by(Farm.id.asc()).all()
+@router.get("/", response_model=List[FarmResponse], summary="Danh sách trang trại / vườn của người dùng")
+def list_farms(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(Farm)
+        .filter(Farm.owner_user_id == current_user.id)
+        .order_by(Farm.id.asc())
+        .all()
+    )
 
 
 @router.post(
@@ -56,21 +79,32 @@ def list_farms(db: Session = Depends(get_db)):
     response_model=FarmResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Tạo vườn mới",
-    dependencies=[Depends(require_admin_auth)],
 )
-def create_farm(payload: FarmCreate, db: Session = Depends(get_db)):
-    farm = Farm(**payload.model_dump())
+def create_farm(
+    payload: FarmCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    farm = Farm(owner_user_id=current_user.id, **payload.model_dump())
     db.add(farm)
     db.commit()
     db.refresh(farm)
     return farm
 
 
-@router.get("/zones", response_model=List[ZoneWithFarmResponse], summary="Danh sách toàn bộ lô/khu vực kèm tên trang trại")
-def list_all_zones(db: Session = Depends(get_db)):
+@router.get(
+    "/zones",
+    response_model=List[ZoneWithFarmResponse],
+    summary="Danh sách toàn bộ lô/khu vực thuộc quyền sở hữu của người dùng",
+)
+def list_all_zones(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     rows = (
         db.query(Zone, Farm.name.label("farm_name"))
         .join(Farm, Zone.farm_id == Farm.id)
+        .filter(Farm.owner_user_id == current_user.id)
         .order_by(Farm.id.asc(), Zone.id.asc())
         .all()
     )
@@ -98,12 +132,14 @@ def list_all_zones(db: Session = Depends(get_db)):
     response_model=ZoneResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Tạo lô/khu vực trồng trong vườn",
-    dependencies=[Depends(require_admin_auth)],
 )
-def create_zone(farm_id: int, payload: ZoneCreate, db: Session = Depends(get_db)):
-    farm = db.query(Farm).filter(Farm.id == farm_id).first()
-    if not farm:
-        raise HTTPException(status_code=404, detail="Không tìm thấy vườn")
+def create_zone(
+    farm_id: int,
+    payload: ZoneCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    assert_farm_owner(db, farm_id, current_user)
     zone = Zone(farm_id=farm_id, **payload.model_dump())
     db.add(zone)
     db.commit()
@@ -111,119 +147,66 @@ def create_zone(farm_id: int, payload: ZoneCreate, db: Session = Depends(get_db)
     return zone
 
 
-@router.get("/{farm_id}/zones", response_model=List[ZoneResponse], summary="Danh sách lô/khu vực trong vườn")
-def list_zones(farm_id: int, db: Session = Depends(get_db)):
+@router.get(
+    "/{farm_id}/zones",
+    response_model=List[ZoneResponse],
+    summary="Danh sách lô/khu vực trong vườn",
+)
+def list_zones(
+    farm_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    assert_farm_owner(db, farm_id, current_user)
     return db.query(Zone).filter(Zone.farm_id == farm_id).order_by(Zone.id.asc()).all()
 
 
-@router.post(
+@router.get(
     "/devices",
-    response_model=DeviceResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Đăng ký hoặc cập nhật thiết bị ESP32",
-    dependencies=[Depends(require_admin_auth)],
+    response_model=List[DeviceResponse],
+    summary="Danh sách thiết bị ESP32 đang thuộc quyền sở hữu của người dùng",
 )
-def register_device(payload: DeviceRegisterRequest, db: Session = Depends(get_db)):
-    if payload.zone_id is not None:
-        zone = db.query(Zone).filter(Zone.id == payload.zone_id).first()
-        if not zone:
-            raise HTTPException(status_code=404, detail="Không tìm thấy khu vực (zone)")
-
-    existing = db.query(Device).filter(Device.device_id == payload.device_id).first()
-    plain_key = generate_device_api_key() if payload.issue_api_key else None
-
-    if existing:
-        existing.name = payload.name
-        existing.zone_id = payload.zone_id
-        if payload.firmware_version is not None:
-            existing.firmware_version = payload.firmware_version
-        if plain_key:
-            existing.api_key_hash = hash_api_key(plain_key)
-        db.commit()
-        db.refresh(existing)
-        resp = DeviceResponse.model_validate(existing)
-        resp.plain_api_key = plain_key
-        return resp
-
-    device = Device(
-        device_id=payload.device_id,
-        name=payload.name,
-        zone_id=payload.zone_id,
-        firmware_version=payload.firmware_version,
-        api_key_hash=hash_api_key(plain_key) if plain_key else None,
-        calibration_config={},
-    )
-    db.add(device)
-    db.commit()
-    db.refresh(device)
-    resp = DeviceResponse.model_validate(device)
-    resp.plain_api_key = plain_key
-    return resp
-
-
-@router.get("/devices", response_model=List[DeviceResponse], summary="Danh sách thiết bị ESP32")
-def list_devices(db: Session = Depends(get_db)):
-    return db.query(Device).order_by(Device.id.asc()).all()
-
-
-@router.patch(
-    "/devices/{device_id}/calibration",
-    response_model=DeviceResponse,
-    summary="Cập nhật hệ số hiệu chuẩn cảm biến",
-    dependencies=[Depends(require_admin_auth)],
-)
-def update_device_calibration(
-    device_id: str,
-    payload: DeviceCalibrationUpdate,
+def list_devices(
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    device = db.query(Device).filter(Device.device_id == device_id).first()
-    if not device:
-        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
-
-    new_cfg = dict(device.calibration_config or {})
-    updates = payload.model_dump(exclude_none=True)
-    new_cfg.update(updates)
-    device.calibration_config = new_cfg
-    db.commit()
-    db.refresh(device)
-    return device
+    return (
+        db.query(Device)
+        .filter(Device.owner_user_id == current_user.id)
+        .order_by(Device.id.asc())
+        .all()
+    )
 
 
 @router.patch(
     "/devices/{device_id}/location",
     response_model=DeviceResponse,
     summary="Cập nhật chế độ triển khai (PORTABLE/FIXED) và tọa độ cố định cho thiết bị",
-    dependencies=[Depends(require_admin_auth)],
 )
 def update_device_location(
     device_id: str,
     payload: DeviceLocationUpdate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
+    device = assert_active_device_owner(db, device_id, current_user)
     if payload.zone_id is not None:
-        zone = db.query(Zone).filter(Zone.id == payload.zone_id).first()
-        if not zone:
-            raise HTTPException(status_code=404, detail="Không tìm thấy khu vực (zone)")
-
-    device = db.query(Device).filter(Device.device_id == device_id).first()
-    if not device:
-        device = Device(device_id=device_id, name=device_id, calibration_config={})
-        db.add(device)
-        db.flush()
+        assert_zone_owner(db, payload.zone_id, current_user)
 
     device.deployment_mode = payload.deployment_mode
     if payload.zone_id is not None:
         device.zone_id = payload.zone_id
     if payload.deployment_mode == "FIXED":
         if payload.latitude is None or payload.longitude is None:
-            raise HTTPException(status_code=400, detail="Chế độ FIXED yêu cầu nhập đầy đủ latitude và longitude.")
+            raise HTTPException(
+                status_code=400,
+                detail="Chế độ FIXED yêu cầu nhập đầy đủ latitude và longitude.",
+            )
         device.latitude = round(payload.latitude, 7)
         device.longitude = round(payload.longitude, 7)
         device.location_updated_at = now
     else:
-        # Chuyển về PORTABLE: không tự gán tọa độ cho gói tin chạy nền nữa
         device.latitude = payload.latitude
         device.longitude = payload.longitude
         device.location_updated_at = now
@@ -236,16 +219,14 @@ def update_device_location(
 @router.post(
     "/zones/{zone_id}/boundary/rebuild",
     summary="Dựng lại đa giác ranh giới khu đất (ordered hoặc convex_hull) & tính diện tích trắc địa m²",
-    dependencies=[Depends(require_admin_auth)],
 )
 def rebuild_zone_boundary(
     zone_id: int,
     payload: BoundaryRebuildRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    zone = db.query(Zone).filter(Zone.id == zone_id).first()
-    if not zone:
-        raise HTTPException(status_code=404, detail="Không tìm thấy khu vực (zone)")
+    zone = assert_zone_owner(db, zone_id, current_user)
 
     if zone.boundary_locked and not payload.force:
         raise HTTPException(
@@ -263,7 +244,10 @@ def rebuild_zone_boundary(
     if payload.mode == "convex_hull":
         ring = compute_convex_hull(coords)
         if len(ring) < 3:
-            raise HTTPException(status_code=400, detail="Các điểm đo thẳng hàng, không thể dựng đa giác bao lồi.")
+            raise HTTPException(
+                status_code=400,
+                detail="Các điểm đo thẳng hàng, không thể dựng đa giác bao lồi.",
+            )
     else:
         ring = coords
         if has_self_intersection(ring):
@@ -308,16 +292,14 @@ def rebuild_zone_boundary(
 @router.put(
     "/zones/{zone_id}/boundary",
     summary="Lưu đa giác ranh giới khu đất vẽ thủ công (hỗ trợ hình lõm, chống tự cắt)",
-    dependencies=[Depends(require_admin_auth)],
 )
 def update_zone_manual_boundary(
     zone_id: int,
     payload: ManualBoundaryUpdate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    zone = db.query(Zone).filter(Zone.id == zone_id).first()
-    if not zone:
-        raise HTTPException(status_code=404, detail="Không tìm thấy khu vực (zone)")
+    zone = assert_zone_owner(db, zone_id, current_user)
 
     ring: List[Tuple[float, float]] = []
     for pt in payload.coordinates:
@@ -374,16 +356,14 @@ def update_zone_manual_boundary(
 @router.patch(
     "/zones/{zone_id}/boundary/lock",
     summary="Khóa hoặc mở khóa ranh giới khu đất (chống ghi đè khi dựng lại tự động)",
-    dependencies=[Depends(require_admin_auth)],
 )
 def set_zone_boundary_lock(
     zone_id: int,
     payload: BoundaryLockUpdate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    zone = db.query(Zone).filter(Zone.id == zone_id).first()
-    if not zone:
-        raise HTTPException(status_code=404, detail="Không tìm thấy khu vực (zone)")
+    zone = assert_zone_owner(db, zone_id, current_user)
 
     zone.boundary_locked = payload.boundary_locked
     db.commit()
@@ -401,16 +381,20 @@ def set_zone_boundary_lock(
     "/zones/{zone_id}/map-summary",
     summary="Lấy tổng quan bản đồ khu đất: đa giác ranh giới, diện tích, các điểm đo & đánh giá AI mới nhất",
 )
-def get_zone_map_summary(zone_id: int, db: Session = Depends(get_db)):
-    zone = db.query(Zone).filter(Zone.id == zone_id).first()
-    if not zone:
-        raise HTTPException(status_code=404, detail="Không tìm thấy khu vực (zone)")
+def get_zone_map_summary(
+    zone_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = assert_zone_owner(db, zone_id, current_user)
 
-    # 1. Các điểm đã chốt (chế độ PORTABLE)
+    # 1. Các điểm đã chốt (chế độ PORTABLE) thuộc chủ sở hữu và là đất thực địa
     pinned_rows = (
         db.query(TelemetryRecord)
         .filter(
             TelemetryRecord.zone_id == zone_id,
+            TelemetryRecord.owner_user_id == current_user.id,
+            TelemetryRecord.is_field_soil.is_(True),
             TelemetryRecord.is_pinned_point.is_(True),
             TelemetryRecord.latitude.is_not(None),
             TelemetryRecord.longitude.is_not(None),
@@ -419,12 +403,13 @@ def get_zone_map_summary(zone_id: int, db: Session = Depends(get_db)):
         .all()
     )
 
-    # 2. Bản ghi mới nhất của từng thiết bị FIXED thuộc zone (1 query DISTINCT ON thay cho vòng lặp N+1)
+    # 2. Bản ghi mới nhất của từng thiết bị FIXED đang thuộc zone và thuộc current_user
     fixed_device_ids = [
         row[0]
         for row in db.query(Device.device_id)
         .filter(
             Device.zone_id == zone_id,
+            Device.owner_user_id == current_user.id,
             Device.deployment_mode == "FIXED",
             Device.latitude.is_not(None),
             Device.longitude.is_not(None),
@@ -437,11 +422,17 @@ def get_zone_map_summary(zone_id: int, db: Session = Depends(get_db)):
             db.query(TelemetryRecord)
             .filter(
                 TelemetryRecord.device_id.in_(fixed_device_ids),
+                TelemetryRecord.owner_user_id == current_user.id,
+                TelemetryRecord.is_field_soil.is_(True),
                 TelemetryRecord.latitude.is_not(None),
                 TelemetryRecord.longitude.is_not(None),
             )
             .distinct(TelemetryRecord.device_id)
-            .order_by(TelemetryRecord.device_id, desc(TelemetryRecord.created_at), desc(TelemetryRecord.id))
+            .order_by(
+                TelemetryRecord.device_id,
+                desc(TelemetryRecord.created_at),
+                desc(TelemetryRecord.id),
+            )
             .all()
         )
 
@@ -451,15 +442,22 @@ def get_zone_map_summary(zone_id: int, db: Session = Depends(get_db)):
         if r.id not in seen_ids:
             combined_records.append(r)
 
-    # 3. Nạp đánh giá AI theo lô (tối đa 2 câu DISTINCT ON thay cho 2N query trong vòng lặp)
+    # 3. Nạp đánh giá AI theo lô, cô lập theo owner_user_id
     record_ids = [r.id for r in combined_records]
     eval_by_telemetry: Dict[int, AIEvaluation] = {}
     if record_ids:
         tel_evals = (
             db.query(AIEvaluation)
-            .filter(AIEvaluation.telemetry_id.in_(record_ids))
+            .filter(
+                AIEvaluation.telemetry_id.in_(record_ids),
+                AIEvaluation.owner_user_id == current_user.id,
+            )
             .distinct(AIEvaluation.telemetry_id)
-            .order_by(AIEvaluation.telemetry_id, desc(AIEvaluation.created_at), desc(AIEvaluation.id))
+            .order_by(
+                AIEvaluation.telemetry_id,
+                desc(AIEvaluation.created_at),
+                desc(AIEvaluation.id),
+            )
             .all()
         )
         eval_by_telemetry = {e.telemetry_id: e for e in tel_evals if e.telemetry_id is not None}
@@ -469,9 +467,16 @@ def get_zone_map_summary(zone_id: int, db: Session = Depends(get_db)):
     if missing_device_ids:
         dev_evals = (
             db.query(AIEvaluation)
-            .filter(AIEvaluation.device_id.in_(missing_device_ids))
+            .filter(
+                AIEvaluation.device_id.in_(missing_device_ids),
+                AIEvaluation.owner_user_id == current_user.id,
+            )
             .distinct(AIEvaluation.device_id)
-            .order_by(AIEvaluation.device_id, desc(AIEvaluation.created_at), desc(AIEvaluation.id))
+            .order_by(
+                AIEvaluation.device_id,
+                desc(AIEvaluation.created_at),
+                desc(AIEvaluation.id),
+            )
             .all()
         )
         eval_by_device = {e.device_id: e for e in dev_evals}
@@ -533,38 +538,100 @@ def get_zone_map_summary(zone_id: int, db: Session = Depends(get_db)):
 
 @router.get(
     "/devices/{device_id}/control",
-    response_model=DeviceControlState,
-    summary="ESP32/Web/App đọc trạng thái bật-tắt đo của thiết bị (HTTP Polling)",
+    response_model=None,
+    summary="ESP32 (heartbeat=true) hoặc Web/App (heartbeat=false) đọc trạng thái điều khiển thiết bị",
 )
 def read_device_control(
     device_id: str,
     heartbeat: bool = Query(
         True,
-        description="ESP32 giữ true để cập nhật last_seen_at; Web/App truyền false để chỉ đọc trạng thái",
+        description="ESP32 giữ true để cập nhật last_seen_at và nhận payload tối thiểu; Web/App truyền false kèm JWT",
     ),
     x_device_key: Optional[str] = Header(None, alias="X-Device-Key"),
+    authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db),
-):
-    return get_device_control_state(
+) -> Union[Esp32HardwareControlResponse, DeviceControlState]:
+    if heartbeat:
+        return get_hardware_control_state(
+            db=db,
+            device_id=device_id,
+            x_device_key=x_device_key,
+        )
+
+    token = extract_bearer_token(authorization)
+    current_user = get_current_user(token=token, db=db)
+
+    device = db.query(Device).filter(Device.device_id == device_id).first()
+    if device is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Thiết bị '{device_id}' chưa được đăng ký trong hệ thống.",
+        )
+
+    if current_user.role != "ADMIN":
+        if not device.is_active or device.owner_user_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bạn không có quyền xem trạng thái điều khiển của thiết bị này.",
+            )
+
+    state = get_device_control_state(
         db=db,
         device_id=device_id,
-        touch_last_seen=heartbeat,
-        x_device_key=x_device_key,
+        touch_last_seen=False,
     )
+    state.pending_wifi_command = None
+    return state
 
 
 @router.post(
     "/devices/{device_id}/control",
     response_model=DeviceControlState,
     summary="Bật đo liên tục, đo 1 lô 10 mẫu tự tắt, hoặc tắt/tạm dừng ESP32",
-    dependencies=[Depends(require_admin_auth)],
 )
 def update_device_control(
     device_id: str,
     payload: DeviceControlCommand,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return apply_device_control_command(db=db, device_id=device_id, cmd=payload)
+    assert_active_device_owner(db, device_id, current_user)
+    if payload.zone_id is not None:
+        assert_zone_owner(db, payload.zone_id, current_user)
+
+    if payload.session_id is not None:
+        if current_user.role != "ADMIN":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Chỉ Quản trị viên (ADMIN) mới được sử dụng phiên đo thử nghiệm.",
+            )
+        sess = (
+            db.query(MeasurementSession)
+            .filter(MeasurementSession.id == payload.session_id)
+            .first()
+        )
+        if sess is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Không tìm thấy phiên đo (session).",
+            )
+        if sess.owner_user_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bạn không có quyền sử dụng phiên đo của tài khoản khác.",
+            )
+
+    enforce_field_only = current_user.role != "ADMIN"
+    if enforce_field_only:
+        payload.is_field_soil = True
+        payload.environment_type = "field_production"
+
+    return apply_device_control_command(
+        db=db,
+        device_id=device_id,
+        cmd=payload,
+        enforce_field_only=enforce_field_only,
+    )
 
 
 @router.get(
@@ -574,8 +641,10 @@ def update_device_control(
 )
 def read_device_wifi(
     device_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    assert_active_device_owner(db, device_id, current_user)
     return get_device_wifi_overview(db=db, device_id=device_id)
 
 
@@ -584,13 +653,14 @@ def read_device_wifi(
     response_model=WifiCommandResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Gửi lệnh quản lý Wi-Fi từ xa cho ESP32 (add / switch / forget)",
-    dependencies=[Depends(require_admin_auth)],
 )
 def create_device_wifi_command(
     device_id: str,
     payload: WifiCommandCreate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    assert_active_device_owner(db, device_id, current_user)
     return enqueue_wifi_command(db=db, device_id=device_id, payload=payload)
 
 

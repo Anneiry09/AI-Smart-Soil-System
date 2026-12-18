@@ -1,8 +1,11 @@
 from datetime import datetime
-from fastapi import APIRouter
-from pydantic import BaseModel, Field
 from typing import Optional
 
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+
+from app.modules.auth.dependencies import get_current_user
+from app.modules.auth.models import User
 from app.modules.soil_ai.evaluator import SoilAIEvaluator
 
 router = APIRouter(prefix="/soil-ai", tags=["Soil AI Evaluation"])
@@ -23,7 +26,10 @@ class SoilEvaluationRequest(BaseModel):
     summary="Đánh giá sức khỏe đất và gợi ý cây trồng thời gian thực",
     response_description="Kết quả phân tích AI và khuyến nghị nông học"
 )
-def evaluate_soil(payload: SoilEvaluationRequest):
+def evaluate_soil(
+    payload: SoilEvaluationRequest,
+    current_user: User = Depends(get_current_user),
+):
     """
     Endpoint tiếp nhận dữ liệu 7 chỉ số đất để:
     1. Lọc lỗi phần cứng RS485 (Lớp 0)

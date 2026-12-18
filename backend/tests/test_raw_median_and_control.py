@@ -1,9 +1,33 @@
 import io
 
 from openpyxl import load_workbook
+import pytest
 
 from app.modules.soil_ai.models import AIEvaluation
 from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
+from tests.conftest import create_auth_user, seed_devices_for_user
+
+
+@pytest.fixture(autouse=True)
+def _setup_raw_owner_and_devices(request):
+    if "client" not in request.fixturenames:
+        return
+    client = request.getfixturevalue("client")
+    db_session = request.getfixturevalue("db_session")
+    owner, headers = create_auth_user(
+        db_session, email="raw.owner@smartsoil.vn", role="ADMIN"
+    )
+    seed_devices_for_user(
+        db_session,
+        owner,
+        "ESP32_RAW_01",
+        "ESP32_ENV_01",
+        "ESP32_DEL_01",
+        "ESP32_CONT_01",
+        "ESP32_BATCH15",
+        "ESP32_EXP_01",
+    )
+    client.headers.update(headers)
 
 
 def _valid_raw(device_id="ESP32_RAW_01", moisture=55.0, temp=27.5, ec=800.0, ph=6.5, n=40.0, p=25.0, k=60.0):
@@ -26,7 +50,10 @@ def test_control_defaults_to_off_and_ignores_paused_raw_packets(client, db_sessi
     body = ctrl.json()
     assert body["is_measuring"] is False
     assert body["mode"] == "OFF"
-    assert body["is_online"] is True  # heartbeat=true cập nhật last_seen_at
+
+    dash_ctrl = client.get("/api/v1/farms/devices/ESP32_RAW_01/control?heartbeat=false")
+    assert dash_ctrl.status_code == 200
+    assert dash_ctrl.json()["is_online"] is True  # heartbeat=true trước đó đã cập nhật last_seen_at
 
     # 2. Gửi mẫu thô khi đang TẮT -> ignored_paused, không ghi DB
     r = client.post("/api/v1/telemetry/raw", json=_valid_raw())
@@ -226,17 +253,19 @@ def test_non_field_batch_creates_valid_median_without_ai_or_clean_csv(client, db
 def test_web_dashboard_contains_esp32_control_and_dual_columns(client):
     html = client.get("/").text
     tel_js = client.get("/static/js/telemetry.js").text
-    assert 'id="esp32-control-card"' in html
-    assert 'id="esp32-env-type"' in html
-    assert 'id="esp32-env-label"' in html
+    assert 'id="live-status-bar"' in html
+    assert 'id="esp32-control-card"' not in html
+    assert 'id="esp32-env-type"' not in html
+    assert 'id="esp32-env-label"' not in html
     assert '/api/v1/telemetry/export-xlsx' in html
     assert '/api/v1/telemetry/raw/export-xlsx' in html
     assert "deleteRawBulk('unconsumed')" in html
     assert "deleteRawBulk('all')" in html
     assert 'id="raw-logs-tbody"' in html
     assert 'id="logs-tbody"' in html
-    assert "sendEsp32Control(" in html
-    assert "/api/v1/farms/devices/ESP32_SOIL_01/control" in tel_js
+    assert "sendEsp32Control(" not in html
+    assert "/api/v1/farms/devices/${encodeURIComponent(" in tel_js
+    assert "/control?heartbeat=false" in tel_js
     assert "/api/v1/telemetry/raw/history" in tel_js
     assert "deleteRawRecord" in tel_js
     assert "environment_label" in tel_js

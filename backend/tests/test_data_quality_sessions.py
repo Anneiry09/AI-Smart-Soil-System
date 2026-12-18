@@ -1,3 +1,25 @@
+import pytest
+
+from tests.conftest import create_auth_user, seed_devices_for_user
+
+
+@pytest.fixture(autouse=True)
+def _setup_session_admin_and_devices(request):
+    if "client" not in request.fixturenames:
+        return
+    client = request.getfixturevalue("client")
+    db_session = request.getfixturevalue("db_session")
+    _, headers = create_auth_user(
+        db_session,
+        email="session.admin@smartsoil.vn",
+        role="ADMIN",
+        full_name="Session Admin",
+    )
+    # Seed UNCLAIMED devices to verify /api/v1/sessions/start auto-claims for Admin
+    seed_devices_for_user(db_session, None, "ESP32_SESS_01", "ESP32_CAL_TEST")
+    client.headers.update(headers)
+
+
 def test_classify_quality_and_calibration_traceability():
     from app.modules.telemetry.quality import (
         apply_calibration,

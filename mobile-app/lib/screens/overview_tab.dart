@@ -11,6 +11,9 @@ class OverviewTab extends StatelessWidget {
   final bool isLoading;
   final String? errorMessage;
   final bool isAutoRefresh;
+  final bool hasActiveDevice;
+  final bool hasHistoricalData;
+  final VoidCallback? onPairDevice;
   final Set<String> completedActionKeys;
   final ValueChanged<String> onToggleActionStep;
   final Future<void> Function() onRefresh;
@@ -22,6 +25,9 @@ class OverviewTab extends StatelessWidget {
     required this.isLoading,
     required this.errorMessage,
     required this.isAutoRefresh,
+    this.hasActiveDevice = true,
+    this.hasHistoricalData = false,
+    this.onPairDevice,
     required this.completedActionKeys,
     required this.onToggleActionStep,
     required this.onRefresh,
@@ -87,19 +93,40 @@ class OverviewTab extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Chờ dữ liệu từ thiết bị ESP32',
-                    style: TextStyle(
+                  Text(
+                    !hasActiveDevice
+                        ? 'Chưa kết nối máy đo đất'
+                        : 'Chờ dữ liệu từ thiết bị đo',
+                    style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
                       color: AppColors.inkPrimary,
                     ),
                   ),
                   const SizedBox(height: 6),
-                  const Text(
-                    'Chưa có bản ghi cảm biến nào. Hãy chuyển sang tab Đo & ESP32 để bắt đầu lấy mẫu hoặc kéo xuống để làm mới.',
-                    style: TextStyle(fontSize: 13.5, color: AppColors.inkSecondary, height: 1.45),
+                  Text(
+                    !hasActiveDevice
+                        ? 'Hãy quét mã QR trên hộp máy đo hoặc nhập mã ghép nối để bắt đầu thu thập dữ liệu thổ nhưỡng.'
+                        : 'Chưa có bản ghi cảm biến nào. Hãy chuyển sang tab Đo & ESP32 để bắt đầu lấy mẫu hoặc kéo xuống để làm mới.',
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      color: AppColors.inkSecondary,
+                      height: 1.45,
+                    ),
                   ),
+                  if (!hasActiveDevice && onPairDevice != null) ...[
+                    const SizedBox(height: 14),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 48),
+                        backgroundColor: AppColors.botanical,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: onPairDevice,
+                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
+                      label: const Text('Kết nối thiết bị (Quét QR)'),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -119,7 +146,42 @@ class OverviewTab extends StatelessWidget {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
         children: [
-          if (!data.isOnline) ...[
+          if (!hasActiveDevice) ...[
+            SurfaceCard(
+              padding: const EdgeInsets.all(14),
+              backgroundColor: AppColors.warningBg,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.history_rounded, size: 19, color: AppColors.warningDot),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Thiết bị đã ngắt kết nối — Đang xem dữ liệu lịch sử',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.warningInk,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (onPairDevice != null) ...[
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: onPairDevice,
+                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                      label: const Text('Kết nối thiết bị (Quét QR)'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ] else if (!data.isOnline) ...[
             _AlertBanner(
               tone: StatusTone.warning,
               icon: Icons.info_outline_rounded,

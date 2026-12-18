@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint, false, func, text, true
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint, desc, false, func, text, true
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JSONVariant
 
@@ -18,6 +18,11 @@ class TelemetryRecord(Base):
         ForeignKey("devices.device_id", onupdate="CASCADE"),
         nullable=False,
         index=True,
+    )
+    owner_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
     )
     session_id: Mapped[Optional[int]] = mapped_column(
         Integer,
@@ -86,6 +91,14 @@ class TelemetryRecord(Base):
             "created_at",
             postgresql_where=text("is_field_soil = true AND data_quality = 'VALID'"),
         ),
+        Index("idx_telemetry_owner_created", "owner_user_id", desc("created_at")),
+        Index(
+            "idx_telemetry_owner_field_ai",
+            "owner_user_id",
+            "device_id",
+            desc("created_at"),
+            postgresql_where=text("is_field_soil = true AND data_quality = 'VALID'"),
+        ),
     )
 
 
@@ -98,6 +111,11 @@ class SoilBatch(Base):
         ForeignKey("devices.device_id", onupdate="CASCADE", ondelete="CASCADE"),
         nullable=False,
         index=True,
+    )
+    owner_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
     )
     control_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
     batch_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
@@ -155,6 +173,7 @@ class SoilBatch(Base):
             "batch_seq",
             postgresql_where=text("sample_status = 'COLLECTING'"),
         ),
+        Index("idx_soil_batch_owner_created", "owner_user_id", desc("created_at")),
     )
 
 
@@ -167,6 +186,11 @@ class RawTelemetryRecord(Base):
         ForeignKey("devices.device_id", onupdate="CASCADE"),
         nullable=False,
         index=True,
+    )
+    owner_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
     )
     session_id: Mapped[Optional[int]] = mapped_column(
         Integer,
@@ -226,4 +250,5 @@ class RawTelemetryRecord(Base):
             unique=True,
             postgresql_where=text("sample_seq IS NOT NULL"),
         ),
+        Index("idx_raw_owner_created", "owner_user_id", desc("created_at")),
     )

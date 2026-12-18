@@ -1,4 +1,30 @@
+import pytest
+
 from app.modules.soil_ai.models import AIEvaluation
+from tests.conftest import create_auth_user, seed_devices_for_user
+
+
+@pytest.fixture(autouse=True)
+def _setup_ai_owner_and_devices(request):
+    if "client" not in request.fixturenames:
+        return
+    client = request.getfixturevalue("client")
+    db_session = request.getfixturevalue("db_session")
+    admin, headers = create_auth_user(
+        db_session,
+        email="ai.tester@smartsoil.vn",
+        role="ADMIN",
+        full_name="AI Lab Admin",
+    )
+    seed_devices_for_user(
+        db_session,
+        admin,
+        "ESP32_AI_PERSIST",
+        "ESP32_WATER_ONLY",
+        "ESP32_AI_GUARD",
+        "ESP32_AI_WEATHER_SKIP",
+    )
+    client.headers.update(headers)
 
 
 def test_valid_ingest_persists_ai_evaluation_in_background_and_get_is_readonly(client, db_session):

@@ -13,7 +13,10 @@ from app.modules.farms.schemas import (
     WifiCommandResponse,
     WifiSyncRequest,
 )
-from app.modules.telemetry.control_service import _ensure_device
+from app.modules.telemetry.control_service import (
+    get_registered_device,
+    verify_hardware_device,
+)
 
 ACTIVE_WIFI_STATUSES = ("pending", "in_progress")
 TERMINAL_WIFI_STATUSES = ("succeeded", "failed", "expired")
@@ -74,7 +77,7 @@ def enqueue_wifi_command(
 ) -> DeviceWifiCommand:
     """Đưa lệnh Wi-Fi (add / switch / forget) vào hàng đợi cho ESP32."""
     now = datetime.now(timezone.utc)
-    device = _ensure_device(db, device_id, lock_for_update=True)
+    device = get_registered_device(db, device_id, lock_for_update=True)
     expire_stale_wifi_commands(db, device_id=device_id, now=now)
     db.flush()
 
@@ -149,11 +152,10 @@ def sync_device_wifi_status(
 ) -> Dict[str, Any]:
     """ESP32 đồng bộ trạng thái Wi-Fi hiện tại và danh sách SSID đã lưu (không bao giờ lưu mật khẩu)."""
     now = datetime.now(timezone.utc)
-    device = _ensure_device(
+    device = verify_hardware_device(
         db,
         device_id,
         x_device_key=x_device_key,
-        enforce_key=True,
         lock_for_update=True,
     )
     sanitized = _sanitize_wifi_status(payload, now)
@@ -172,11 +174,10 @@ def ack_wifi_command(
 ) -> DeviceWifiCommand:
     """ESP32 báo kết quả thực thi lệnh Wi-Fi và xóa sạch mật khẩu ngay lập tức."""
     now = datetime.now(timezone.utc)
-    device = _ensure_device(
+    device = verify_hardware_device(
         db,
         device_id,
         x_device_key=x_device_key,
-        enforce_key=True,
         lock_for_update=True,
     )
     expire_stale_wifi_commands(db, device_id=device_id, now=now)

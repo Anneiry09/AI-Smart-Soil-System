@@ -1,12 +1,18 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from fastapi import APIRouter, Depends, HTTPException, Query
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, desc, or_
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import require_admin_auth
-from app.modules.farms.models import Device, Zone
+from app.modules.auth.dependencies import (
+    assert_active_device_owner,
+    assert_zone_owner,
+    get_current_user,
+)
+from app.modules.auth.models import User
+from app.modules.farms.models import Device
 from app.modules.geo_map.geometry import (
     build_idw_grid,
     compute_convex_hull,
@@ -27,33 +33,30 @@ SUPPORTED_METRICS = {"moisture", "temperature", "ec", "ph", "nitrogen", "phospho
     "/checkin",
     response_model=MapCheckinResponse,
     summary="Chốt tọa độ GPS (Kinh độ, Vĩ độ) tại điểm đo cho thiết bị",
-    dependencies=[Depends(require_admin_auth)],
 )
-def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(get_db)):
+def checkin_device_location(
+    payload: MapCheckinRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     now = datetime.now(timezone.utc)
     loc_at = payload.located_at or now
     if loc_at.tzinfo is None:
         loc_at = loc_at.replace(tzinfo=timezone.utc)
 
+    device = assert_active_device_owner(db, payload.device_id, current_user)
     if payload.zone_id is not None:
-        zone = db.query(Zone).filter(Zone.id == payload.zone_id).first()
-        if not zone:
-            raise HTTPException(status_code=404, detail="Không tìm thấy khu vực (zone)")
-
-    device = db.query(Device).filter(Device.device_id == payload.device_id).first()
-    if not device:
-        device = Device(device_id=payload.device_id, name=payload.device_id, calibration_config={})
-        db.add(device)
-        db.flush()
+        assert_zone_owner(db, payload.zone_id, current_user)
 
     attached_id: Optional[int] = None
     if payload.attach_to_latest:
-        latest = (
-            db.query(TelemetryRecord)
-            .filter(TelemetryRecord.device_id == payload.device_id)
-            .order_by(desc(TelemetryRecord.created_at))
-            .first()
+        latest_q = db.query(TelemetryRecord).filter(
+            TelemetryRecord.device_id == payload.device_id,
+            TelemetryRecord.owner_user_id == current_user.id,
         )
+        if current_user.role != "ADMIN":
+            latest_q = latest_q.filter(TelemetryRecord.is_field_soil.is_(True))
+        latest = latest_q.order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id)).first()
         if latest and latest.latitude is None:
             latest.latitude = round(payload.latitude, 7)
             latest.longitude = round(payload.longitude, 7)
@@ -65,7 +68,6 @@ def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(ge
                 latest.zone_id = payload.zone_id
             attached_id = latest.id
 
-    # Nếu one_shot và đã gắn xong vào bản ghi mới nhất thì không để treo current_location nữa
     if payload.one_shot and attached_id is not None:
         device.current_location = None
     else:
@@ -98,27 +100,39 @@ def checkin_device_location(payload: MapCheckinRequest, db: Session = Depends(ge
 @router.delete(
     "/checkin/{device_id}",
     summary="Xóa trạng thái vị trí đang chốt của thiết bị",
-    dependencies=[Depends(require_admin_auth)],
 )
-def clear_device_location(device_id: str, db: Session = Depends(get_db)):
-    device = db.query(Device).filter(Device.device_id == device_id).first()
-    if device:
-        device.current_location = None
-        db.commit()
+def clear_device_location(
+    device_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    device = assert_active_device_owner(db, device_id, current_user)
+    device.current_location = None
+    db.commit()
     return {"status": "cleared", "device_id": device_id}
 
 
 @router.delete(
     "/points/{record_id}",
     summary="Gỡ bỏ vị trí của 1 điểm cụ thể khỏi bản đồ (giữ nguyên số đo cảm biến)",
-    dependencies=[Depends(require_admin_auth)],
 )
-def remove_single_map_point(record_id: int, db: Session = Depends(get_db)):
+def remove_single_map_point(
+    record_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     rec = db.query(TelemetryRecord).filter(TelemetryRecord.id == record_id).first()
     if not rec:
-        return {"status": "not_found", "cleared_count": 0}
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Không tìm thấy điểm đo #{record_id}.",
+        )
+    if rec.owner_user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không có quyền gỡ vị trí điểm đo của tài khoản khác.",
+        )
 
-    # Gỡ tọa độ trên tất cả các bản ghi trùng tọa độ này của cùng thiết bị (nếu trước đó bị dính nhiều dòng)
     cleared = 0
     if rec.latitude is not None and rec.longitude is not None:
         lat_r = round(float(rec.latitude), 6)
@@ -127,13 +141,16 @@ def remove_single_map_point(record_id: int, db: Session = Depends(get_db)):
             db.query(TelemetryRecord)
             .filter(
                 TelemetryRecord.device_id == rec.device_id,
+                TelemetryRecord.owner_user_id == current_user.id,
                 TelemetryRecord.latitude.is_not(None),
                 TelemetryRecord.longitude.is_not(None),
             )
             .all()
         )
         for row in rows:
-            if row.id == record_id or (round(float(row.latitude), 6) == lat_r and round(float(row.longitude), 6) == lon_r):
+            if row.id == record_id or (
+                round(float(row.latitude), 6) == lat_r and round(float(row.longitude), 6) == lon_r
+            ):
                 row.latitude = None
                 row.longitude = None
                 row.gps_accuracy_m = None
@@ -146,10 +163,15 @@ def remove_single_map_point(record_id: int, db: Session = Depends(get_db)):
                 cleared += 1
 
         dev = db.query(Device).filter(Device.device_id == rec.device_id).first()
-        if dev and dev.current_location:
+        if dev and dev.owner_user_id == current_user.id and dev.current_location:
             cur_lat = dev.current_location.get("latitude")
             cur_lon = dev.current_location.get("longitude")
-            if cur_lat is not None and cur_lon is not None and round(float(cur_lat), 6) == lat_r and round(float(cur_lon), 6) == lon_r:
+            if (
+                cur_lat is not None
+                and cur_lon is not None
+                and round(float(cur_lat), 6) == lat_r
+                and round(float(cur_lon), 6) == lon_r
+            ):
                 dev.current_location = None
         db.commit()
 
@@ -158,15 +180,16 @@ def remove_single_map_point(record_id: int, db: Session = Depends(get_db)):
 
 @router.delete(
     "/points",
-    summary="Gỡ bỏ hàng loạt điểm tọa độ khỏi bản đồ (mặc định có thể lọc theo source=manual_pin)",
-    dependencies=[Depends(require_admin_auth)],
+    summary="Gỡ bỏ hàng loạt điểm tọa độ khỏi bản đồ của người dùng hiện tại",
 )
 def remove_map_points(
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
     source: Optional[str] = Query(None, description="Lọc theo nguồn tọa độ (vd: manual_pin)"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     query = db.query(TelemetryRecord).filter(
+        TelemetryRecord.owner_user_id == current_user.id,
         TelemetryRecord.latitude.is_not(None),
         TelemetryRecord.longitude.is_not(None),
     )
@@ -187,8 +210,7 @@ def remove_map_points(
         row.location_source = None
         row.located_at = None
 
-    # Đồng thời xóa current_location đang treo trên device nếu khớp nguồn
-    dev_query = db.query(Device)
+    dev_query = db.query(Device).filter(Device.owner_user_id == current_user.id)
     if device_id:
         dev_query = dev_query.filter(Device.device_id == device_id)
     for dev in dev_query.all():
@@ -208,6 +230,7 @@ def get_soil_map_geojson(
     session_id: Optional[int] = Query(None, description="Lọc theo phiên đo"),
     metric: str = Query("moisture", description="Chỉ số dùng cho nội suy IDW (moisture, ph, ec, temperature)"),
     limit: int = Query(200, ge=1, le=1000),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     selected_metric = metric if metric in SUPPORTED_METRICS else "moisture"
@@ -215,11 +238,13 @@ def get_soil_map_geojson(
     query = (
         db.query(TelemetryRecord)
         .filter(
+            TelemetryRecord.owner_user_id == current_user.id,
+            TelemetryRecord.is_field_soil.is_(True),
             TelemetryRecord.latitude.is_not(None),
             TelemetryRecord.longitude.is_not(None),
             TelemetryRecord.data_quality.notin_(["HARDWARE_ERROR", "AIR_IDLE"]),
         )
-        .order_by(desc(TelemetryRecord.created_at))
+        .order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id))
     )
     if device_id:
         query = query.filter(TelemetryRecord.device_id == device_id)
@@ -228,7 +253,6 @@ def get_soil_map_geojson(
 
     rows = query.limit(limit).all()
 
-    # Giữ bản ghi mới nhất cho mỗi tọa độ duy nhất (tránh chồng chéo hàng chục điểm tại cùng 1 góc)
     seen_coords: Dict[Tuple[float, float], TelemetryRecord] = {}
     for r in rows:
         key = (round(float(r.latitude), 6), round(float(r.longitude), 6))
@@ -337,14 +361,21 @@ def get_survey_area(
     concave_ratio: float = Query(0.45, ge=0.1, le=1.0, description="Hệ số tỉ lệ Concave Hull"),
     exclude_outliers: bool = Query(False, description="Loại bỏ điểm ngoại lai (> 25 m) khỏi hull/Voronoi"),
     metric: str = Query("moisture", description="Chỉ số gán màu các ô Voronoi"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if zone_id is not None:
+        assert_zone_owner(db, zone_id, current_user)
+
     selected_metric = metric if metric in SUPPORTED_METRICS else "moisture"
 
     query = (
         db.query(SoilBatch, TelemetryRecord)
         .join(TelemetryRecord, SoilBatch.telemetry_record_id == TelemetryRecord.id)
         .filter(
+            SoilBatch.owner_user_id == current_user.id,
+            TelemetryRecord.owner_user_id == current_user.id,
+            TelemetryRecord.is_field_soil.is_(True),
             SoilBatch.sample_status == "READY",
             SoilBatch.location_status == "CONFIRMED",
             SoilBatch.lat.is_not(None),
@@ -373,7 +404,10 @@ def get_survey_area(
     if telemetry_ids:
         tel_evals = (
             db.query(AIEvaluation)
-            .filter(AIEvaluation.telemetry_id.in_(telemetry_ids))
+            .filter(
+                AIEvaluation.telemetry_id.in_(telemetry_ids),
+                AIEvaluation.owner_user_id == current_user.id,
+            )
             .distinct(AIEvaluation.telemetry_id)
             .order_by(AIEvaluation.telemetry_id, desc(AIEvaluation.created_at), desc(AIEvaluation.id))
             .all()

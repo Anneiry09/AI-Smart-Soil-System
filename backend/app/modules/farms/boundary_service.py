@@ -3,19 +3,30 @@ from typing import List, Tuple
 from sqlalchemy import asc
 from sqlalchemy.orm import Session
 
-from app.modules.farms.models import Device, Zone
+from app.modules.farms.models import Device, Farm, Zone
 from app.modules.geo_map.geometry import compute_convex_hull, compute_spherical_area_m2
 from app.modules.telemetry.models import TelemetryRecord
 
 
 def collect_zone_points_for_boundary(db: Session, zone_id: int) -> List[Tuple[float, float]]:
-    """Thu thập tọa độ (lon, lat) từ các điểm đã chốt (PORTABLE) và thiết bị FIXED thuộc zone."""
+    """Thu thập tọa độ (lon, lat) từ các điểm đã chốt (PORTABLE) và thiết bị FIXED thuộc zone và chủ sở hữu vườn."""
+    owner_row = (
+        db.query(Farm.owner_user_id)
+        .join(Zone, Zone.farm_id == Farm.id)
+        .filter(Zone.id == zone_id)
+        .first()
+    )
+    if owner_row is None:
+        return []
+    farm_owner_id = owner_row[0]
+
     coords: List[Tuple[float, float]] = []
 
     pinned_rows = (
         db.query(TelemetryRecord.longitude, TelemetryRecord.latitude)
         .filter(
             TelemetryRecord.zone_id == zone_id,
+            TelemetryRecord.owner_user_id == farm_owner_id,
             TelemetryRecord.is_pinned_point.is_(True),
             TelemetryRecord.is_field_soil.is_(True),
             TelemetryRecord.data_quality != "HARDWARE_ERROR",
@@ -34,6 +45,7 @@ def collect_zone_points_for_boundary(db: Session, zone_id: int) -> List[Tuple[fl
         db.query(Device.longitude, Device.latitude)
         .filter(
             Device.zone_id == zone_id,
+            Device.owner_user_id == farm_owner_id,
             Device.deployment_mode == "FIXED",
             Device.latitude.is_not(None),
             Device.longitude.is_not(None),

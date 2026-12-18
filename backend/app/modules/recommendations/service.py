@@ -14,14 +14,75 @@ from app.modules.telemetry.models import TelemetryRecord
 logger = logging.getLogger("recommendations.service")
 
 
-def resolve_farm_coords(db: Session, device_id: str) -> Tuple[float, float]:
-    """Lấy tọa độ GPS của vườn gắn với thiết bị (nếu có), ngược lại dùng mặc định."""
+def resolve_farm_coords(
+    db: Session,
+    device_id: str,
+    owner_user_id: Optional[int] = None,
+) -> Tuple[float, float]:
+    """Lấy tọa độ GPS của vườn gắn với thiết bị/người sở hữu (nếu có), ngược lại dùng mặc định."""
     device = db.query(Device).filter(Device.device_id == device_id).first()
+
+    if owner_user_id is not None:
+        if (
+            device is not None
+            and device.owner_user_id == owner_user_id
+            and device.zone_id is not None
+        ):
+            zone = db.query(Zone).filter(Zone.id == device.zone_id).first()
+            if zone is not None:
+                farm = (
+                    db.query(Farm)
+                    .filter(
+                        Farm.id == zone.farm_id,
+                        Farm.owner_user_id == owner_user_id,
+                    )
+                    .first()
+                )
+                if farm is not None and farm.latitude is not None and farm.longitude is not None:
+                    return float(farm.latitude), float(farm.longitude)
+
+        rec_farm = (
+            db.query(Farm)
+            .join(Zone, Zone.farm_id == Farm.id)
+            .join(TelemetryRecord, TelemetryRecord.zone_id == Zone.id)
+            .filter(
+                TelemetryRecord.device_id == device_id,
+                TelemetryRecord.owner_user_id == owner_user_id,
+                Farm.owner_user_id == owner_user_id,
+                Farm.latitude.is_not(None),
+                Farm.longitude.is_not(None),
+            )
+            .order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id))
+            .first()
+        )
+        if rec_farm is not None:
+            return float(rec_farm.latitude), float(rec_farm.longitude)
+
+        fallback_farm = (
+            db.query(Farm)
+            .filter(
+                Farm.owner_user_id == owner_user_id,
+                Farm.latitude.is_not(None),
+                Farm.longitude.is_not(None),
+            )
+            .order_by(Farm.id.asc())
+            .first()
+        )
+        if fallback_farm is not None:
+            return float(fallback_farm.latitude), float(fallback_farm.longitude)
+
+        return DEFAULT_LATITUDE, DEFAULT_LONGITUDE
+
     if device and device.zone_id is not None:
         zone = db.query(Zone).filter(Zone.id == device.zone_id).first()
         if zone:
             farm = db.query(Farm).filter(Farm.id == zone.farm_id).first()
-            if farm and farm.latitude is not None and farm.longitude is not None:
+            if (
+                farm
+                and farm.latitude is not None
+                and farm.longitude is not None
+                and (device.owner_user_id is None or farm.owner_user_id == device.owner_user_id)
+            ):
                 return float(farm.latitude), float(farm.longitude)
     return DEFAULT_LATITUDE, DEFAULT_LONGITUDE
 
@@ -40,23 +101,29 @@ def _extract_metric_values(record: TelemetryRecord) -> Dict[str, float]:
     }
 
 
-def compute_ai_evaluation_for_device(db: Session, device_id: str) -> Optional[Dict[str, Any]]:
+def compute_ai_evaluation_for_device(
+    db: Session,
+    device_id: str,
+    owner_user_id: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
     """Tính toán trung vị 3-5 mẫu hợp lệ gần nhất và chạy SoilAIEvaluator (chế độ chỉ đọc)."""
+    query = db.query(TelemetryRecord).filter(
+        TelemetryRecord.device_id == device_id,
+        TelemetryRecord.is_field_soil.is_(True),
+        TelemetryRecord.data_quality == "VALID",
+    )
+    if owner_user_id is not None:
+        query = query.filter(TelemetryRecord.owner_user_id == owner_user_id)
+
     recent_records = (
-        db.query(TelemetryRecord)
-        .filter(
-            TelemetryRecord.device_id == device_id,
-            TelemetryRecord.is_field_soil.is_(True),
-            TelemetryRecord.data_quality == "VALID",
-        )
-        .order_by(desc(TelemetryRecord.created_at))
+        query.order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id))
         .limit(10)
         .all()
     )
     if not recent_records:
         return None
 
-    lat, lon = resolve_farm_coords(db, device_id)
+    lat, lon = resolve_farm_coords(db, device_id, owner_user_id=owner_user_id)
     weather = get_weather_by_coords(lat, lon)
 
     valid_records: List[TelemetryRecord] = []
@@ -128,15 +195,34 @@ def compute_ai_evaluation_for_device(db: Session, device_id: str) -> Optional[Di
     }
 
 
-def run_and_persist_ai_evaluation(telemetry_id: int, device_id: str, db_bind: Any) -> None:
+def run_and_persist_ai_evaluation(
+    telemetry_id: int,
+    device_id: str,
+    db_bind: Any,
+    owner_user_id: Optional[int] = None,
+) -> None:
     """
     Background task chạy sau khi POST /telemetry/ ghi nhận bản ghi VALID.
-    Tính và lưu snapshot vào bảng ai_evaluations.
+    Tính và lưu snapshot vào bảng ai_evaluations theo đúng owner_user_id.
     """
     SessionFactory = sessionmaker(autocommit=False, autoflush=False, bind=db_bind)
     with SessionFactory() as db:
         try:
-            computed = compute_ai_evaluation_for_device(db, device_id)
+            effective_owner_id = owner_user_id
+            if effective_owner_id is None:
+                rec_row = (
+                    db.query(TelemetryRecord.owner_user_id)
+                    .filter(TelemetryRecord.id == telemetry_id)
+                    .first()
+                )
+                if rec_row is not None:
+                    effective_owner_id = rec_row[0]
+
+            computed = compute_ai_evaluation_for_device(
+                db,
+                device_id,
+                owner_user_id=effective_owner_id,
+            )
             if not computed:
                 return
 
@@ -151,6 +237,7 @@ def run_and_persist_ai_evaluation(telemetry_id: int, device_id: str, db_bind: An
             eval_row = AIEvaluation(
                 telemetry_id=telemetry_id,
                 device_id=device_id,
+                owner_user_id=effective_owner_id,
                 model_a_version=soil_health.get("model_version"),
                 model_b_version=ai_res.get("model_b_version", "rf-crop-v1.0"),
                 health_code=str(soil_health.get("code", "UNKNOWN")),

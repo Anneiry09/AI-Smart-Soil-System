@@ -22,14 +22,419 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
   <!-- Daylight Botanical Theme -->
-  <link rel="stylesheet" href="/static/css/dashboard.css">
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261218e">
 </head>
 <body>
 
+  <!-- TRANG CHỦ LANDING PAGE — LÁT CẮT ĐỊA TẦNG SỐNG 3D (nongthinh.vn) -->
+  <div class="landing-view" id="landing-view" hidden>
+    <!-- Tầng mặt đất sáng (nối liền với Daylight Botanical Dashboard) -->
+    <section class="strata-hero" id="landing-hero" aria-label="Giới thiệu Smart Soil">
+      <!-- Đường đồng mức địa hình toàn chiều rộng (100vw), dịch chuyển nhẹ theo con trỏ -->
+      <svg class="strata-hero-topo" id="strata-hero-topo" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <g stroke="#13221C" fill="none" stroke-width="1">
+          <path d="M-80 210 C180 120 390 290 660 220 C930 150 1160 80 1440 160 C1560 194 1640 210 1700 195" stroke-opacity="0.06" />
+          <path d="M-80 290 C210 190 420 360 700 290 C980 220 1180 140 1470 230 C1580 264 1650 280 1700 270" stroke-opacity="0.075" />
+          <path d="M-80 375 C240 270 460 440 750 365 C1030 290 1210 215 1500 310 C1600 344 1660 360 1700 350" stroke-opacity="0.06" />
+          <path d="M-80 465 C220 365 490 520 790 445 C1070 375 1260 305 1530 395 C1620 425 1670 440 1700 432" stroke-opacity="0.055" />
+          <path d="M-80 560 C250 470 520 600 840 525 C1110 460 1300 400 1560 485 C1640 510 1675 520 1700 515" stroke-opacity="0.07" />
+          <path d="M-80 660 C280 580 560 690 880 615 C1140 555 1330 505 1590 585 C1650 604 1680 612 1700 608" stroke-opacity="0.055" />
+          <path d="M1060 -40 C1020 110 1130 210 1260 220 C1390 230 1520 140 1560 -20" stroke-opacity="0.065" />
+          <path d="M1125 -40 C1095 85 1175 160 1270 166 C1365 172 1460 105 1495 -20" stroke-opacity="0.055" />
+          <path d="M-60 60 C120 40 240 115 210 215 C180 315 20 350 -80 305" stroke-opacity="0.065" />
+          <path d="M-60 118 C80 102 168 152 146 218 C124 284 15 304 -80 272" stroke-opacity="0.05" />
+        </g>
+      </svg>
+
+      <header class="landing-nav">
+        <a href="#landing-hero" class="landing-brand">
+          <span class="landing-brand-mark" aria-hidden="true"><i class="fa-solid fa-seedling"></i></span>
+          <span class="landing-brand-text">
+            <span class="landing-brand-name">Smart Soil</span>
+            <span class="landing-brand-domain">nongthinh.vn</span>
+          </span>
+        </a>
+
+        <div class="landing-nav-actions" id="landing-nav-guest">
+          <button type="button" class="btn landing-btn-ghost" id="btn-landing-nav-login">Đăng nhập</button>
+          <button type="button" class="btn landing-btn-outline" id="btn-landing-nav-register">Tạo tài khoản</button>
+        </div>
+
+        <div class="landing-nav-actions" id="landing-nav-authed" hidden>
+          <button type="button" class="btn landing-btn-primary" id="btn-landing-return-app">Vào bảng điều khiển</button>
+          <button type="button" class="btn landing-btn-outline" id="btn-landing-logout">Đăng xuất</button>
+        </div>
+      </header>
+
+      <div class="strata-hero-inner">
+        <div class="strata-hero-copy">
+          <h1 class="strata-hero-title">
+            <span class="strata-h1-line">Mặt đất luôn im lặng.</span>
+            <span class="strata-h1-line">Cây trồng thì không.</span>
+          </h1>
+          <p class="strata-hero-lead">
+            Đọc hiểu những thay đổi diễn ra dưới tầng rễ để mỗi lần tưới hay bón đều vừa đúng lúc.
+          </p>
+          <div class="strata-hero-cta">
+            <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-login">Đăng nhập</button>
+            <button type="button" class="btn landing-btn-outline landing-btn-lg" id="btn-landing-register">Tạo tài khoản</button>
+            <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-open-dashboard" hidden>Vào bảng điều khiển</button>
+          </div>
+          <a href="#strata-earth" class="strata-scroll-link" id="btn-strata-scroll">
+            <span>Cuộn để đi xuống dưới mặt đất</span>
+            <span class="strata-scroll-bar" aria-hidden="true"></span>
+          </a>
+        </div>
+      </div>
+
+      <!-- Đường ranh mặt đất 3 lớp Parallax + Cây mầm mọc thẳng từ ranh giới 0 cm -->
+      <div class="strata-horizon-wrap" id="strata-horizon-wrap" aria-hidden="true">
+        <svg class="strata-horizon-layer is-far" viewBox="0 0 1440 190" preserveAspectRatio="none">
+          <path d="M0 108 C220 52 460 128 740 82 C1020 36 1250 98 1440 62 L1440 190 L0 190 Z" fill="#DCE6E0" />
+        </svg>
+        <svg class="strata-horizon-layer is-mid" viewBox="0 0 1440 190" preserveAspectRatio="none">
+          <path d="M0 132 C260 88 490 144 720 118 C950 92 1210 138 1440 102 L1440 190 L0 190 Z" fill="#2F3A2F" />
+          <path d="M0 134 C260 90 490 146 720 120 C950 94 1210 140 1440 104" stroke="#52B788" stroke-opacity="0.34" stroke-width="1.4" fill="none" />
+        </svg>
+        <svg class="strata-horizon-layer is-near" viewBox="0 0 1440 190" preserveAspectRatio="none">
+          <path d="M0 162 C190 142 360 174 560 166 C660 162 780 162 880 166 C1080 174 1250 140 1440 158 L1440 190 L0 190 Z" fill="#242A24" fill-opacity="0.58" />
+        </svg>
+
+        <!-- Cây mầm cắm trực tiếp vào đường ranh 0 cm, rễ đâm xuyên xuống tầng đất -->
+        <svg class="strata-sprout" id="strata-sprout" viewBox="0 0 280 290" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="140" cy="192" r="46" stroke="#157347" stroke-opacity="0.14" stroke-width="1" stroke-dasharray="3 5" />
+          <circle cx="140" cy="192" r="10" stroke="#52B788" stroke-opacity="0.5" stroke-width="1.2" class="strata-pulse-ring" />
+          <!-- Thân & lá vươn lên từ mặt đất -->
+          <path d="M140 192 C140 154 138 118 140 76" stroke="#157347" stroke-width="2.6" stroke-linecap="round" />
+          <path d="M140 132 C108 124 84 102 76 72 C108 76 132 96 140 132 Z" fill="#157347" fill-opacity="0.22" stroke="#157347" stroke-width="1.7" stroke-linejoin="round" />
+          <path d="M140 102 C174 92 198 70 206 38 C172 44 148 66 140 102 Z" fill="#157347" fill-opacity="0.28" stroke="#157347" stroke-width="1.7" stroke-linejoin="round" />
+          <path d="M140 76 C131 58 131 38 140 20 C149 38 149 58 140 76 Z" fill="#157347" fill-opacity="0.34" stroke="#157347" stroke-width="1.5" stroke-linejoin="round" />
+          <!-- Gân lá mảnh -->
+          <path d="M140 132 C120 116 102 98 88 82" stroke="#157347" stroke-opacity="0.45" stroke-width="1" stroke-linecap="round" />
+          <path d="M140 102 C162 84 180 66 194 48" stroke="#157347" stroke-opacity="0.45" stroke-width="1" stroke-linecap="round" />
+          <!-- Cổ rễ tại 0 cm & rễ chính đâm xuyên xuống địa tầng -->
+          <circle cx="140" cy="192" r="4.5" fill="#52B788" />
+          <path d="M140 192 L140 290" stroke="#52B788" stroke-opacity="0.72" stroke-width="1.8" />
+          <path d="M140 196 C130 228 112 256 90 286" stroke="#8FB89E" stroke-opacity="0.62" stroke-width="1.4" stroke-linecap="round" />
+          <path d="M140 198 C154 232 174 260 198 288" stroke="#8FB89E" stroke-opacity="0.62" stroke-width="1.4" stroke-linecap="round" />
+          <path d="M126 236 C106 244 86 248 66 260" stroke="#D4A359" stroke-opacity="0.48" stroke-width="1.1" stroke-linecap="round" />
+          <path d="M158 242 C178 250 196 254 216 266" stroke="#D4A359" stroke-opacity="0.48" stroke-width="1.1" stroke-linecap="round" />
+          <!-- Nhãn 0 cm đặt rõ trên nền sáng phía trên ranh đất -->
+          <line x1="146" y1="186" x2="164" y2="174" stroke="#13221C" stroke-opacity="0.5" stroke-width="1" />
+          <text x="169" y="177" fill="#13221C" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600">0 cm</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Dải lát cắt địa tầng liên tục với Sticky Scrollytelling & Canvas 3D -->
+    <section class="strata-earth" id="strata-earth" aria-label="Hành trình đọc hiểu lòng đất">
+      <!-- Sân khấu Canvas cố định 100vh + thước độ sâu mép phải -->
+      <div class="strata-stage" aria-hidden="true">
+        <canvas class="strata-canvas" id="strata-canvas"></canvas>
+
+        <!-- Thước đo độ sâu dọc neo sát mép phải màn hình -->
+        <aside class="strata-ruler" id="strata-ruler">
+          <div class="strata-ruler-track">
+            <div class="strata-ruler-fill" id="strata-ruler-fill"></div>
+          </div>
+          <ol class="strata-ruler-ticks">
+            <li data-tick="0"><span>0 cm</span></li>
+            <li data-tick="0.17"><span>−5 cm</span></li>
+            <li data-tick="0.33"><span>−10 cm</span></li>
+            <li data-tick="0.5"><span>−15 cm</span></li>
+            <li data-tick="0.6"><span>−18 cm</span></li>
+            <li data-tick="0.83"><span>−25 cm</span></li>
+            <li data-tick="1"><span>−30 cm</span></li>
+          </ol>
+          <div class="strata-probe-depth" id="strata-depth-readout">0 cm</div>
+        </aside>
+      </div>
+
+      <!-- 3 tầng nội dung bất đối xứng trôi phía trước sân khấu Canvas -->
+      <div class="strata-layers">
+        <div class="strata-container">
+          <!-- Tầng 1: Trên bề mặt (−5 cm) -->
+          <article class="strata-layer is-left is-active" data-strata-layer="0" data-depth="−5 cm">
+            <div class="strata-layer-text">
+              <span class="strata-depth-stamp">−5 cm</span>
+              <h2>Trên bề mặt</h2>
+              <p>
+                Mắt thường chỉ thấy mặt luống khô hay ướt. Chênh lệch thực sự nằm ngay bên dưới vài phân đất, nơi nhiệt độ và độ ẩm đổi khác từng giờ.
+              </p>
+            </div>
+            <div class="strata-layer-visual strata-tilt-wrap">
+              <ul class="strata-traces strata-tilt-inner" data-tilt aria-label="Ví dụ tín hiệu tầng mặt">
+                <li>
+                  <span class="strata-trace-label">Độ ẩm tầng mặt</span>
+                  <span class="strata-trace-line" aria-hidden="true"></span>
+                  <span class="strata-trace-val">62%</span>
+                </li>
+                <li>
+                  <span class="strata-trace-label">Nhiệt độ đất</span>
+                  <span class="strata-trace-line" aria-hidden="true"></span>
+                  <span class="strata-trace-val">27°C</span>
+                </li>
+                <li>
+                  <span class="strata-trace-label">Độ chua đất</span>
+                  <span class="strata-trace-line" aria-hidden="true"></span>
+                  <span class="strata-trace-val">pH 6.4</span>
+                </li>
+              </ul>
+            </div>
+          </article>
+
+          <!-- Tầng 2: Trong tầng rễ (−18 cm) -->
+          <article class="strata-layer is-right" data-strata-layer="1" data-depth="−18 cm">
+            <div class="strata-layer-visual">
+              <div class="strata-signals" role="group" aria-label="Bảy tín hiệu lòng đất">
+                <button type="button" class="strata-signal-btn is-selected" data-signal-idx="0" data-signal-note="Độ ẩm giữ nhịp hút dinh dưỡng ổn định quanh bộ rễ non.">Ẩm</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="1" data-signal-note="Nhiệt độ đất quyết định tốc độ hoạt động của vi sinh vật và rễ.">Nhiệt</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="2" data-signal-note="Độ dẫn điện EC phản ánh sớm lượng muối hòa tan và dư phân.">EC</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="3" data-signal-note="Độ chua pH mở hoặc khóa khả năng cây hấp thu các khoáng chất có sẵn.">pH</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="4" data-signal-note="Đạm N nuôi tán lá và chồi non, dễ hao hụt khi mưa kéo dài.">N</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="5" data-signal-note="Lân P thúc đẩy rễ bám sâu và hỗ trợ giai đoạn phân hóa mầm hoa.">P</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="6" data-signal-note="Kali K tăng sức chống chịu nắng hạn và chất lượng nông sản.">K</button>
+              </div>
+              <p class="strata-signal-note" id="strata-signal-note" aria-live="polite">
+                Độ ẩm giữ nhịp hút dinh dưỡng ổn định quanh bộ rễ non.
+              </p>
+            </div>
+            <div class="strata-layer-text">
+              <span class="strata-depth-stamp">−18 cm</span>
+              <h2>Trong tầng rễ</h2>
+              <p>
+                Bảy tín hiệu tách rời không tự nói nên điều gì cho tới khi chúng được đọc cùng nhau. Trí tuệ nhân tạo ghép từng biến động nhỏ thành một bức tranh liền mạch.
+              </p>
+            </div>
+          </article>
+
+          <!-- Tầng 3: Khi mọi thứ sáng tỏ (−30 cm) -->
+          <article class="strata-layer is-left" data-strata-layer="2" data-depth="−30 cm">
+            <div class="strata-layer-text">
+              <span class="strata-depth-stamp">−30 cm</span>
+              <h2>Khi mọi thứ sáng tỏ</h2>
+              <p>
+                Từ những dao động âm ỉ dưới lòng đất thành một gợi ý đủ ngắn để làm ngay trên luống. Đo tại vườn trên điện thoại. Theo dõi &amp; quản lý trên web.
+              </p>
+            </div>
+            <div class="strata-layer-visual strata-tilt-wrap">
+              <div class="strata-synthesis-panel strata-tilt-inner" data-tilt>
+                <div class="strata-synthesis-meta">
+                  <span class="strata-synthesis-status">
+                    <span class="strata-synthesis-dot" aria-hidden="true"></span>
+                    <span>Nhận định mẫu từ hệ thống</span>
+                  </span>
+                  <span class="strata-synthesis-time">06:40 hôm nay</span>
+                </div>
+                <p class="strata-synthesis-quote">
+                  Đất giữ ẩm ổn định, hơi chua nhẹ ở tầng rễ. Chưa cần tưới thêm trong hôm nay; cân nhắc bổ sung vôi nông nghiệp nhẹ sau đợt bón kế tiếp.
+                </p>
+                <dl class="strata-synthesis-metrics">
+                  <div>
+                    <dt>Độ ẩm hiện tại</dt>
+                    <dd>62% <span>mục tiêu 55–70%</span></dd>
+                  </div>
+                  <div>
+                    <dt>Độ chua đất</dt>
+                    <dd>pH 6.4 <span>mục tiêu 6.0–6.8</span></dd>
+                  </div>
+                </dl>
+              </div>
+              <div class="strata-closing-cta">
+                <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-bottom-cta">Tạo tài khoản</button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <footer class="landing-footer">
+      <div class="strata-container landing-footer-inner">
+        <span><strong>Smart Soil</strong> — nongthinh.vn</span>
+        <span>Lắng nghe đất trồng bằng trí tuệ nhân tạo</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- MODAL ĐĂNG NHẬP / ĐĂNG KÝ KÍNH MỜ (dùng chung tài khoản với ứng dụng di động) -->
+  <section class="auth-screen" id="auth-screen" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" hidden>
+    <div class="auth-card surface-card">
+      <div class="auth-card-head">
+        <div class="auth-brand">
+          <span class="brand-mark" aria-hidden="true"><i class="fa-solid fa-seedling"></i></span>
+          <span>
+            <span class="brand-title" id="auth-modal-title">Smart Soil</span>
+            <span class="brand-subtitle">Quan trắc và chẩn đoán đất IoT</span>
+          </span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-icon auth-close-btn" id="btn-auth-close" aria-label="Đóng cửa sổ đăng nhập">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+
+      <div class="auth-switch" role="tablist" aria-label="Đăng nhập hoặc đăng ký">
+        <button type="button" class="auth-switch-btn is-active" id="auth-tab-login" role="tab" aria-selected="true">Đăng nhập</button>
+        <button type="button" class="auth-switch-btn" id="auth-tab-register" role="tab" aria-selected="false">Tạo tài khoản</button>
+      </div>
+
+      <form class="auth-form" id="login-form" novalidate>
+        <div class="auth-notice" id="login-notice" role="status"></div>
+        <div>
+          <label class="field-label" for="login-email">Email</label>
+          <input type="email" id="login-email" class="geo-input" autocomplete="username" placeholder="ten@email.com" required />
+        </div>
+        <div>
+          <div class="auth-row-between">
+            <label class="field-label" for="login-password">Mật khẩu</label>
+            <button type="button" class="auth-link-btn" id="btn-forgot-password">Quên mật khẩu?</button>
+          </div>
+          <input type="password" id="login-password" class="geo-input" autocomplete="current-password" placeholder="Nhập mật khẩu" required />
+        </div>
+        <div class="auth-error" id="login-error" role="alert"></div>
+        <button type="button" class="btn btn-secondary btn-block" id="btn-login-verify-otp" hidden>
+          <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+          <span>Nhập mã OTP xác thực tài khoản</span>
+        </button>
+        <button type="submit" class="btn btn-primary btn-block btn-touch-48" id="btn-login-submit">
+          <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
+          <span>Đăng nhập</span>
+        </button>
+      </form>
+
+      <form class="auth-form" id="register-form" hidden novalidate>
+        <div>
+          <label class="field-label" for="register-full-name">Họ và tên</label>
+          <input type="text" id="register-full-name" class="geo-input" maxlength="120" autocomplete="name" placeholder="Nguyễn Văn A" required />
+        </div>
+        <div>
+          <label class="field-label" for="register-email">Email</label>
+          <input type="email" id="register-email" class="geo-input" autocomplete="username" placeholder="ten@email.com" required />
+        </div>
+        <div>
+          <span class="field-label">Kênh nhận mã xác thực OTP</span>
+          <div class="auth-channel-picker" id="register-channel-picker" role="radiogroup" aria-label="Chọn kênh nhận mã xác thực OTP">
+            <label class="auth-channel-option is-selected" data-channel="email">
+              <input type="radio" name="register-channel" value="email" checked />
+              <span><i class="fa-regular fa-envelope" aria-hidden="true"></i> Gmail</span>
+            </label>
+            <label class="auth-channel-option" data-channel="sms">
+              <input type="radio" name="register-channel" value="sms" />
+              <span><i class="fa-solid fa-comment-sms" aria-hidden="true"></i> SMS (SpeedSMS)</span>
+            </label>
+          </div>
+        </div>
+        <div>
+          <label class="field-label" id="register-phone-label" for="register-phone">Số điện thoại (không bắt buộc)</label>
+          <input type="tel" id="register-phone" class="geo-input" maxlength="30" autocomplete="tel" placeholder="09xx xxx xxx" />
+          <p class="auth-hint" id="register-phone-hint" hidden>Cần nhập số di động Việt Nam hợp lệ để nhận mã OTP qua SMS.</p>
+        </div>
+        <div>
+          <label class="field-label" for="register-password">Mật khẩu (tối thiểu 8 ký tự)</label>
+          <input type="password" id="register-password" class="geo-input" minlength="8" autocomplete="new-password" placeholder="Tạo mật khẩu" required />
+        </div>
+        <div class="auth-error" id="register-error" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-block btn-touch-48" id="btn-register-submit">
+          <i class="fa-solid fa-user-plus" aria-hidden="true"></i>
+          <span>Tạo tài khoản</span>
+        </button>
+      </form>
+
+      <form class="auth-form" id="otp-verify-form" hidden novalidate>
+        <p class="auth-hint" id="otp-verify-hint"></p>
+        <div class="auth-notice" id="otp-notice" role="status"></div>
+        <div id="otp-channel-wrap" hidden>
+          <span class="field-label">Kênh nhận / xác thực mã OTP</span>
+          <div class="auth-channel-picker" id="otp-channel-picker" role="radiogroup" aria-label="Chọn kênh xác thực mã OTP">
+            <label class="auth-channel-option is-selected" data-channel="email">
+              <input type="radio" name="otp-channel" value="email" checked />
+              <span><i class="fa-regular fa-envelope" aria-hidden="true"></i> Gmail</span>
+            </label>
+            <label class="auth-channel-option" data-channel="sms">
+              <input type="radio" name="otp-channel" value="sms" />
+              <span><i class="fa-solid fa-comment-sms" aria-hidden="true"></i> SMS (SpeedSMS)</span>
+            </label>
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="otp-code-input">Mã xác thực OTP (6 chữ số)</label>
+          <input type="text" id="otp-code-input" class="geo-input auth-otp-input" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" required />
+        </div>
+        <div class="auth-error" id="otp-error" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-block btn-touch-48" id="btn-otp-submit">
+          <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+          <span>Xác thực mã OTP</span>
+        </button>
+        <div class="auth-row-between">
+          <button type="button" class="auth-link-btn" id="btn-otp-resend">Gửi lại mã</button>
+          <button type="button" class="auth-link-btn" id="btn-otp-back">Quay lại</button>
+        </div>
+      </form>
+
+      <form class="auth-form" id="forgot-password-form" hidden novalidate>
+        <p class="auth-hint">Nhập email hoặc số điện thoại đã đăng ký để nhận mã OTP khôi phục mật khẩu (hiệu lực 5 phút).</p>
+        <div>
+          <label class="field-label" for="forgot-identifier">Email hoặc số điện thoại</label>
+          <input type="text" id="forgot-identifier" class="geo-input" autocomplete="username" placeholder="ten@email.com hoặc 09xx xxx xxx" required />
+        </div>
+        <div>
+          <span class="field-label">Kênh nhận mã khôi phục</span>
+          <div class="auth-channel-picker" id="forgot-channel-picker" role="radiogroup" aria-label="Chọn kênh nhận mã khôi phục mật khẩu">
+            <label class="auth-channel-option is-selected" data-channel="email">
+              <input type="radio" name="forgot-channel" value="email" checked />
+              <span><i class="fa-regular fa-envelope" aria-hidden="true"></i> Gmail</span>
+            </label>
+            <label class="auth-channel-option" data-channel="sms">
+              <input type="radio" name="forgot-channel" value="sms" />
+              <span><i class="fa-solid fa-comment-sms" aria-hidden="true"></i> SMS (SpeedSMS)</span>
+            </label>
+          </div>
+        </div>
+        <div class="auth-error" id="forgot-error" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-block btn-touch-48" id="btn-forgot-submit">
+          <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
+          <span>Gửi mã khôi phục</span>
+        </button>
+        <div class="auth-row-between">
+          <span></span>
+          <button type="button" class="auth-link-btn" id="btn-forgot-back">Quay lại đăng nhập</button>
+        </div>
+      </form>
+
+      <form class="auth-form" id="reset-password-form" hidden novalidate>
+        <p class="auth-hint" id="reset-hint"></p>
+        <div class="auth-notice" id="reset-notice" role="status"></div>
+        <div>
+          <label class="field-label" for="reset-code-input">Mã OTP khôi phục (6 chữ số)</label>
+          <input type="text" id="reset-code-input" class="geo-input auth-otp-input" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" required />
+        </div>
+        <div>
+          <label class="field-label" for="reset-new-password">Mật khẩu mới (tối thiểu 8 ký tự)</label>
+          <input type="password" id="reset-new-password" class="geo-input" minlength="8" autocomplete="new-password" placeholder="Nhập mật khẩu mới" required />
+        </div>
+        <div class="auth-error" id="reset-error" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-block btn-touch-48" id="btn-reset-submit">
+          <i class="fa-solid fa-key" aria-hidden="true"></i>
+          <span>Đặt lại mật khẩu</span>
+        </button>
+        <div class="auth-row-between">
+          <button type="button" class="auth-link-btn" id="btn-reset-resend">Gửi lại mã</button>
+          <button type="button" class="auth-link-btn" id="btn-reset-back">Quay lại đăng nhập</button>
+        </div>
+      </form>
+
+      <div class="google-signin-wrap" id="google-signin-wrap" hidden>
+        <div class="auth-divider"><span>hoặc</span></div>
+        <div id="google-signin-btn"></div>
+        <div class="auth-error" id="google-error" role="alert"></div>
+      </div>
+    </div>
+  </section>
+
   <!-- HEADER 1 TẦNG GỌN -->
-  <header class="app-header">
+  <header class="app-header" id="app-header" hidden>
     <div class="header-inner">
-      <a href="/" class="brand-link">
+      <a href="#landing" class="brand-link" id="btn-brand-landing" title="Xem trang giới thiệu Smart Soil">
         <span class="brand-mark" aria-hidden="true">
           <i class="fa-solid fa-seedling"></i>
         </span>
@@ -50,15 +455,23 @@
         </button>
         <button type="button" class="tab-btn" id="tab-btn-map" data-tab="map" role="tab" aria-selected="false" aria-controls="panel-map" tabindex="-1">
           <i class="fa-solid fa-map-location-dot" aria-hidden="true"></i>
-          <span>Vùng đã khảo sát</span>
+          <span>Bản đồ đất đã đo</span>
         </button>
         <button type="button" class="tab-btn" id="tab-btn-system" data-tab="system" role="tab" aria-selected="false" aria-controls="panel-system" tabindex="-1">
           <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
           <span>Hệ thống &amp; API</span>
         </button>
+        <button type="button" class="tab-btn" id="tab-btn-admin" data-tab="admin" role="tab" aria-selected="false" aria-controls="panel-admin" tabindex="-1" hidden>
+          <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+          <span>Quản trị</span>
+        </button>
       </nav>
 
       <div class="header-actions">
+        <span class="user-chip" id="user-chip" hidden>
+          <i class="fa-solid fa-circle-user" aria-hidden="true"></i>
+          <span id="user-chip-name">Tài khoản</span>
+        </span>
         <div class="status-pill pill-offline" id="device-pill">
           <span class="status-dot dot-red" id="pill-dot"></span>
           <span id="pill-text">Đang kiểm tra kết nối</span>
@@ -68,74 +481,65 @@
           <i class="fa-solid fa-arrows-rotate" id="refresh-spinner"></i>
         </button>
 
-        <a href="/api/v1/telemetry/export-csv" class="btn btn-secondary" download title="Tải dữ liệu định dạng CSV">
+        <button type="button" class="btn btn-secondary" title="Tải dữ liệu định dạng CSV" data-download-url="/api/v1/telemetry/export-csv">
           <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
           <span class="btn-export-label">Xuất CSV</span>
-        </a>
+        </button>
 
-        <a href="/api/v1/telemetry/export-xlsx" class="btn btn-secondary" download title="Tải file Excel (.xlsx) gồm 2 sheet Trung vị & Dữ liệu thô">
+        <button type="button" class="btn btn-secondary" title="Tải file Excel (.xlsx) gồm 2 sheet Trung vị & Dữ liệu thô" data-download-url="/api/v1/telemetry/export-xlsx">
           <i class="fa-solid fa-file-excel" style="color: var(--accent-botanical);" aria-hidden="true"></i>
           <span class="btn-export-label">Xuất Excel</span>
-        </a>
+        </button>
+
+        <button type="button" class="btn btn-secondary" id="btn-logout" title="Đăng xuất khỏi tài khoản">
+          <i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i>
+          <span class="btn-export-label">Đăng xuất</span>
+        </button>
       </div>
     </div>
   </header>
 
-  <main class="workspace-main">
+  <main class="workspace-main" id="app-main" hidden>
 
-    <!-- THANH ĐIỀU KHIỂN ESP32 (HTTP POLLING: ĐO 1 LÔ 10 MẪU / LIÊN TỤC / TẮT) -->
-    <section class="surface-card esp32-control-card" id="esp32-control-card" aria-label="Điều khiển thiết bị đo ESP32">
-      <div class="esp32-ctrl-row">
-        <div class="esp32-ctrl-info">
-          <div class="esp32-ctrl-head">
-            <span class="esp32-ctrl-title">
-              <i class="fa-solid fa-microchip" style="color: var(--accent-botanical);" aria-hidden="true"></i>
-              Điều khiển nhận/gửi ESP32
-            </span>
-            <span class="metric-badge badge-neutral" id="esp32-ctrl-badge">Đang tạm dừng (Chờ lệnh)</span>
-            <span class="mono-code esp32-batch-text" id="esp32-batch-text">Tiến độ lô: 0/10 mẫu</span>
-            <span class="metric-badge badge-neutral esp32-gps-badge" id="esp32-gps-status" style="display: none;"></span>
-          </div>
-          <div class="esp32-progress-track" aria-label="Tiến độ gom 10 mẫu thô">
-            <div class="esp32-progress-fill" id="esp32-batch-fill" style="width: 0%;"></div>
-          </div>
-          <div class="esp32-continuous-warn" id="esp32-continuous-warn" role="status" style="display: none;"></div>
-          <div class="esp32-env-row">
-            <label for="esp32-env-type" class="esp32-env-label-title">Môi trường đo:</label>
-            <select id="esp32-env-type" class="ctrl-select" onchange="onEsp32EnvTypeChange()" aria-label="Chọn chế độ dữ liệu AI">
-              <option value="field_production">Đất thực địa (Chạy AI)</option>
-              <option value="other_test">Mẫu thử nghiệm (Không chạy AI)</option>
-            </select>
-            <input type="text" id="esp32-env-label" class="ctrl-input" maxlength="120" list="env-label-suggestions" placeholder="Nhập tự do nhãn môi trường (vd: Gốc sầu riêng bệnh vàng lá)" aria-label="Tên môi trường đo" />
-            <datalist id="env-label-suggestions">
-              <option value="Đất vườn thực tế"></option>
-              <option value="Gốc cây bệnh"></option>
-              <option value="Vùng trũng"></option>
-              <option value="Nước máy test"></option>
-              <option value="Nước cất"></option>
-              <option value="Ngoài không khí"></option>
-            </datalist>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="sendEsp32Control('set_environment')" title="Lưu nhãn môi trường hiện tại">
-              <i class="fa-solid fa-tag" aria-hidden="true"></i>
-              <span>Gắn nhãn</span>
-            </button>
-          </div>
-          <p class="esp32-ctrl-note" id="esp32-ctrl-note">Mặc định ESP32 tạm dừng khi cắm nguồn để tránh dữ liệu rác. Chọn môi trường rồi bấm đo 1 lô 10 mẫu (5s/mẫu, ~45 giây) tự tắt hoặc đo liên tục — tự động lấy GPS khi bấm đo.</p>
+    <!-- TRẠNG THÁI SỞ HỮU MÁY ĐO (chưa có máy / đang dùng / đã ngắt kết nối) -->
+    <section class="surface-card device-state-banner" id="device-state-banner" aria-live="polite" hidden>
+      <div class="device-state-main">
+        <span class="device-state-icon" id="device-state-icon" aria-hidden="true"><i class="fa-solid fa-plug"></i></span>
+        <div class="device-state-text">
+          <strong id="device-state-title">Đang kiểm tra máy đo…</strong>
+          <p class="farmer-hint-text" id="device-state-desc"></p>
         </div>
+      </div>
+      <div class="device-state-actions">
+        <select id="device-switcher" class="ctrl-select" aria-label="Chọn máy đo đang dùng" hidden></select>
+        <button type="button" class="btn btn-primary btn-touch-48" id="btn-open-claim">
+          <i class="fa-solid fa-qrcode" aria-hidden="true"></i>
+          <span>Kết nối máy đo</span>
+        </button>
+        <button type="button" class="btn btn-danger-outline btn-touch-48" id="btn-unbind-device" hidden>
+          <i class="fa-solid fa-link-slash" aria-hidden="true"></i>
+          <span>Hủy kết nối máy đo</span>
+        </button>
+      </div>
+    </section>
 
-        <div class="esp32-ctrl-actions">
-          <button type="button" class="btn btn-primary" id="btn-esp32-batch" onclick="sendEsp32Control('start_batch', 10)">
-            <i class="fa-solid fa-bolt" aria-hidden="true"></i>
-            <span>Đo 1 lô (10 mẫu → Tự tắt)</span>
-          </button>
-          <button type="button" class="btn btn-secondary" id="btn-esp32-cont" onclick="sendEsp32Control('start_continuous')">
-            <i class="fa-solid fa-play" aria-hidden="true"></i>
-            <span>Bật đo liên tục</span>
-          </button>
-          <button type="button" class="btn btn-danger-outline" id="btn-esp32-stop" onclick="sendEsp32Control('stop')">
-            <i class="fa-solid fa-stop" aria-hidden="true"></i>
-            <span>Tắt ESP32</span>
-          </button>
+    <!-- THANH TRẠNG THÁI TRỰC TIẾP (CHỈ ĐỌC — ĐO & ĐỊNH VỊ GPS TỪ ỨNG DỤNG MOBILE) -->
+    <section class="surface-card live-status-bar" id="live-status-bar" aria-label="Trạng thái hoạt động máy đo" aria-live="polite">
+      <div class="live-status-main">
+        <span class="status-dot dot-red" id="live-status-dot" aria-hidden="true"></span>
+        <div class="live-status-info">
+          <div class="live-status-head">
+            <strong id="live-status-device">Chưa chọn máy đo</strong>
+            <span class="metric-badge badge-neutral" id="live-status-conn">Chưa gắn máy</span>
+            <span class="metric-badge badge-neutral" id="live-status-activity">Đang rảnh</span>
+          </div>
+          <p class="live-status-note">Sử dụng ứng dụng Mobile để đo đất và định vị GPS ngoài vườn.</p>
+        </div>
+      </div>
+      <div class="live-status-progress" id="live-status-progress" hidden>
+        <span class="live-status-progress-text tabular-nums" id="live-status-progress-text">0/10 mẫu</span>
+        <div class="live-status-progress-track" aria-hidden="true">
+          <div class="live-status-progress-fill" id="live-status-progress-fill" style="width: 0%;"></div>
         </div>
       </div>
     </section>
@@ -150,8 +554,8 @@
         <div class="offline-banner" id="offline-banner" role="status">
           <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
           <div>
-            <h4>Thiết bị đo đang tạm ngừng gửi dữ liệu (Ngoại tuyến)</h4>
-            <p id="offline-detail">ESP32 hiện chưa gửi dữ liệu mới. Bảng điều khiển đang hiển thị bản ghi lưu trữ cuối cùng trong cơ sở dữ liệu.</p>
+            <h4>Máy đo đất đang tạm ngừng gửi số liệu</h4>
+            <p id="offline-detail">Máy đo đất hiện chưa gửi số đo mới. Màn hình đang hiển thị lần đo gần nhất đã lưu.</p>
           </div>
         </div>
 
@@ -209,7 +613,7 @@
                 </span>
                 <span class="ai-chip ai-chip-live" id="ai-source-badge">
                   <i class="fa-solid fa-satellite-dish" aria-hidden="true"></i>
-                  <span>Cảm biến ESP32 và Open-Meteo</span>
+                  <span>Máy đo đất và dự báo thời tiết</span>
                 </span>
                 <span class="ai-chip ai-chip-info" id="ai-weather-badge" style="display: none;">
                   <i class="fa-solid fa-cloud-sun-rain" aria-hidden="true"></i>
@@ -242,7 +646,7 @@
           <div class="section-head">
             <div>
               <h2 class="section-title"><i class="fa-solid fa-gauge-high" style="color: var(--accent-botanical);" aria-hidden="true"></i> Chỉ số thổ nhưỡng thực tế</h2>
-              <p class="section-subtitle">Cập nhật tự động từ đầu đo 7-in-1 theo chu kỳ 3 giây</p>
+              <p class="section-subtitle">Cập nhật tự động từ đầu đo 7-in-1 (5 giây/mẫu khi đo, 12 giây khi nghỉ)</p>
             </div>
             <div class="section-meta">
               <span>Bản ghi <strong class="mono-code" id="meta-record-id">#---</strong></span>
@@ -278,7 +682,7 @@
 
             <article class="metric-card">
               <div class="metric-top">
-                <span class="metric-name">Độ chua pH</span>
+                <span class="metric-name">Độ chua (pH)</span>
                 <i class="fa-solid fa-flask-vial metric-icon-ph" aria-hidden="true"></i>
               </div>
               <div class="metric-val-wrap">
@@ -290,7 +694,7 @@
 
             <article class="metric-card">
               <div class="metric-top">
-                <span class="metric-name">Độ dẫn điện EC</span>
+                <span class="metric-name">Muối hòa tan (EC)</span>
                 <i class="fa-solid fa-bolt metric-icon-ec" aria-hidden="true"></i>
               </div>
               <div class="metric-val-wrap">
@@ -461,14 +865,14 @@
                 <p class="section-subtitle">Từng mẫu Modbus gửi trực tiếp từ ESP32 mỗi 5 giây (10 mẫu ≈ 45 giây/lô)</p>
               </div>
               <div class="raw-actions-group">
-                <a href="/api/v1/telemetry/raw/export-csv?device_id=ESP32_SOIL_01" download class="btn btn-secondary btn-sm">
+                <button type="button" class="btn btn-secondary btn-sm" data-download-url="/api/v1/telemetry/raw/export-csv">
                   <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
                   <span>CSV thô</span>
-                </a>
-                <a href="/api/v1/telemetry/raw/export-xlsx?device_id=ESP32_SOIL_01" download class="btn btn-secondary btn-sm">
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" data-download-url="/api/v1/telemetry/raw/export-xlsx">
                   <i class="fa-solid fa-file-excel" style="color: var(--accent-botanical);" aria-hidden="true"></i>
                   <span>Excel thô</span>
-                </a>
+                </button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="deleteRawBulk('unconsumed')" title="Xóa các mẫu thô đang gom dở chưa chốt trung vị">
                   <i class="fa-solid fa-broom" aria-hidden="true"></i>
                   <span>Xóa đang gom</span>
@@ -495,7 +899,7 @@
                 </thead>
                 <tbody id="raw-logs-tbody">
                   <tr>
-                    <td colspan="7" style="text-align: center; padding: 24px; color: var(--ink-secondary);">Chưa có mẫu đo thô. Hãy chọn môi trường rồi bấm "Đo 1 lô (10 mẫu)" hoặc "Bật đo liên tục".</td>
+                    <td colspan="7" style="text-align: center; padding: 24px; color: var(--ink-secondary);">Chưa có mẫu đo thô. Sử dụng ứng dụng Mobile để đo đất và định vị GPS ngoài vườn.</td>
                   </tr>
                 </tbody>
               </table>
@@ -510,14 +914,10 @@
                 <p class="section-subtitle">Ghi rõ môi trường &amp; tính từ bản ghi thô nào → nào (chạm dòng để làm nổi bật dải thô)</p>
               </div>
               <div class="raw-actions-group">
-                <a href="/api/v1/telemetry/export-xlsx?device_id=ESP32_SOIL_01" download class="btn btn-secondary btn-sm">
+                <button type="button" class="btn btn-secondary btn-sm" data-download-url="/api/v1/telemetry/export-xlsx">
                   <i class="fa-solid fa-file-excel" style="color: var(--accent-botanical);" aria-hidden="true"></i>
                   <span>Excel 2 sheet</span>
-                </a>
-                <a href="/api/v1/telemetry/history?limit=50" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">
-                  <i class="fa-solid fa-code" aria-hidden="true"></i>
-                  <span>JSON</span>
-                </a>
+                </button>
               </div>
             </div>
 
@@ -546,237 +946,162 @@
     </section>
 
     <!-- ===================================================================
-         TAB 3: BẢN ĐỒ VÙNG ĐÃ KHẢO SÁT (70% MAP + 30% CONTROL SIDEBAR)
+         TAB 3: BẢN ĐỒ ĐẤT ĐÃ ĐO
          =================================================================== -->
     <section id="panel-map" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-map" hidden>
       <div class="tab-stack" id="geo-map-section">
         <div class="section-head" style="margin-bottom: 0;">
           <div>
-            <h2 class="section-title"><i class="fa-solid fa-map-location-dot" style="color: var(--accent-water);" aria-hidden="true"></i> Vùng đã khảo sát và định vị điểm đo</h2>
-            <p class="section-subtitle prose-limit">Hiển thị diện tích vùng đã khảo sát ước lượng từ các mẫu đất đã xác nhận (không phải diện tích đất sở hữu), phủ Voronoi cắt khít biên trên ảnh vệ tinh Esri.</p>
+            <h2 class="section-title"><i class="fa-solid fa-map-location-dot" style="color: var(--accent-botanical);" aria-hidden="true"></i> Bản đồ đất đã đo</h2>
+            <p class="section-subtitle farmer-hint-text">
+              <strong id="geo-area-info">0 điểm · khoảng 0 m² đã kiểm tra</strong> · Màu sắc ước lượng quanh các lỗ đã cắm máy.
+            </p>
           </div>
-          <span class="ai-chip ai-chip-info" id="survey-area-summary-badge">Vùng đã khảo sát: 0 m² · 0 mẫu</span>
-        </div>
-
-        <div class="map-stats-bar">
-          <div class="geo-stat-chip">
-            <span class="geo-stat-label"><i class="fa-solid fa-location-crosshairs" style="color: var(--accent-botanical);" aria-hidden="true"></i> Vị trí gần nhất</span>
-            <span class="geo-stat-value mono-code" id="geo-latest-coords">Chưa có tọa độ</span>
-          </div>
-          <div class="geo-stat-chip">
-            <span class="geo-stat-label"><i class="fa-solid fa-clock" style="color: var(--status-warning-dot);" aria-hidden="true"></i> Thời gian vị trí</span>
-            <span class="geo-stat-value tabular-nums" id="geo-latest-time">--:--:--</span>
-          </div>
-          <div class="geo-stat-chip">
-            <span class="geo-stat-label"><i class="fa-solid fa-layer-group" style="color: #7C3AED;" aria-hidden="true"></i> Số mẫu trung vị</span>
-            <span class="geo-stat-value" id="geo-sample-count">-- mẫu</span>
-          </div>
-          <div class="geo-stat-chip">
-            <span class="geo-stat-label"><i class="fa-solid fa-draw-polygon" style="color: var(--accent-water);" aria-hidden="true"></i> Vùng đã khảo sát</span>
-            <span class="geo-stat-value" id="geo-area-info">0 m² · 0 mẫu</span>
-          </div>
+          <span class="ai-chip ai-chip-info" id="survey-area-summary-badge">0 điểm · khoảng 0 m² đã kiểm tra</span>
         </div>
 
         <div class="map-workspace">
           <div class="map-canvas-card">
             <div class="survey-toolbar">
-              <div class="survey-metric-chips" role="group" aria-label="Chọn 1 chỉ số hiển thị Voronoi">
+              <div class="survey-metric-chips" role="group" aria-label="Chọn chỉ số đất muốn xem màu">
                 <button type="button" class="survey-metric-chip is-active" data-metric="moisture" aria-pressed="true" onclick="selectSurveyMetric('moisture')">Độ ẩm</button>
-                <button type="button" class="survey-metric-chip" data-metric="ph" aria-pressed="false" onclick="selectSurveyMetric('ph')">pH</button>
-                <button type="button" class="survey-metric-chip" data-metric="ec" aria-pressed="false" onclick="selectSurveyMetric('ec')">EC</button>
-                <button type="button" class="survey-metric-chip" data-metric="nitrogen" aria-pressed="false" onclick="selectSurveyMetric('nitrogen')">N</button>
-                <button type="button" class="survey-metric-chip" data-metric="phosphorus" aria-pressed="false" onclick="selectSurveyMetric('phosphorus')">P</button>
-                <button type="button" class="survey-metric-chip" data-metric="potassium" aria-pressed="false" onclick="selectSurveyMetric('potassium')">K</button>
+                <button type="button" class="survey-metric-chip" data-metric="ph" aria-pressed="false" onclick="selectSurveyMetric('ph')">Độ chua (pH)</button>
+                <button type="button" class="survey-metric-chip" data-metric="ec" aria-pressed="false" onclick="selectSurveyMetric('ec')">Muối hòa tan (EC)</button>
+                <button type="button" class="survey-metric-chip" data-metric="nitrogen" aria-pressed="false" onclick="selectSurveyMetric('nitrogen')">Đạm (N)</button>
+                <button type="button" class="survey-metric-chip" data-metric="phosphorus" aria-pressed="false" onclick="selectSurveyMetric('phosphorus')">Lân (P)</button>
+                <button type="button" class="survey-metric-chip" data-metric="potassium" aria-pressed="false" onclick="selectSurveyMetric('potassium')">Kali (K)</button>
                 <button type="button" class="survey-metric-chip" data-metric="temperature" aria-pressed="false" onclick="selectSurveyMetric('temperature')">Nhiệt độ</button>
               </div>
 
-              <div class="survey-legend-bar" aria-label="Chú giải 3 ngưỡng màu">
+              <div class="survey-legend-bar" aria-label="Chú giải 3 mức màu đất">
                 <span class="survey-legend-title"><strong id="survey-legend-metric">Độ ẩm</strong>:</span>
-                <span class="survey-legend-item">
-                  <span class="legend-dot legend-dot-good"></span>
-                  <span>Tốt: <strong id="survey-legend-good">40 – 75%</strong></span>
-                </span>
-                <span class="survey-legend-item">
-                  <span class="legend-dot legend-dot-warn"></span>
-                  <span>Cảnh báo: <strong id="survey-legend-warn">30 – 40% hoặc 75 – 85%</strong></span>
-                </span>
-                <span class="survey-legend-item">
-                  <span class="legend-dot legend-dot-bad"></span>
-                  <span>Cần xử lý: <strong id="survey-legend-bad">&lt; 30% hoặc &gt; 85%</strong></span>
-                </span>
+                <span class="legend-pill-good" id="survey-legend-good">✓ Tốt: 40 – 75%</span>
+                <span class="legend-pill-warn" id="survey-legend-warn">! Theo dõi: 30 – 40% hoặc 75 – 85%</span>
+                <span class="legend-pill-bad" id="survey-legend-bad">✕ Cần xử lý: Dưới 30% hoặc trên 85%</span>
               </div>
 
               <div class="survey-outlier-banner" id="survey-outlier-banner" style="display: none;" role="status">
                 <div class="survey-outlier-msg">
                   <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-                  <span id="survey-outlier-text">Phát hiện điểm nằm cách xa cụm đo (&gt; 25 m).</span>
+                  <span id="survey-outlier-text"></span>
                 </div>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-exclude-outliers" onclick="toggleExcludeOutliers()">
-                  Loại điểm ngoại lai
+                <button type="button" class="btn btn-secondary btn-touch-48" id="btn-toggle-exclude-outliers" onclick="toggleExcludeOutliers()">
+                  Tạm ẩn điểm xa
                 </button>
               </div>
             </div>
 
-            <div id="soil-leaflet-map" class="map-canvas-box"></div>
+            <div class="map-canvas-wrap">
+              <div id="soil-leaflet-map" class="map-canvas-box"></div>
+
+              <div id="map-guide-overlay" class="map-guide-overlay" role="status">
+                <i class="fa-solid fa-circle-info" style="color: var(--accent-botanical); margin-top: 2px;" aria-hidden="true"></i>
+                <span id="map-guide-text">Chưa có điểm đo nào. Sử dụng ứng dụng Mobile để đo đất và định vị GPS ngoài vườn.</span>
+              </div>
+
+              <div class="map-floating-controls">
+                <button type="button" class="map-fab-btn" id="btn-map-fit-all" onclick="fitMapToAllPoints()">
+                  <i class="fa-solid fa-expand" aria-hidden="true"></i>
+                  <span>Xem toàn bộ vườn</span>
+                </button>
+              </div>
+            </div>
           </div>
 
-          <aside class="map-sidebar" aria-label="Điều khiển bản đồ vùng đã khảo sát">
+          <aside class="map-sidebar" aria-label="Bộ lọc khu vườn và quản lý đường viền bản đồ">
             <div class="map-control-group">
-              <div class="map-group-title">1. Vùng đã khảo sát &amp; tham số</div>
+              <div class="map-group-title">Khu vườn &amp; hiển thị</div>
               <div>
-                <label class="field-label" for="geo-zone-select">Chọn lô hoặc vùng</label>
+                <label class="field-label" for="geo-zone-select">Chọn khu vườn hoặc lô</label>
                 <select id="geo-zone-select" class="geo-select" onchange="onZoneSelectionChange()">
-                  <option value="">Tất cả điểm (Tổng quan)</option>
+                  <option value="">Tất cả điểm đã đo</option>
                 </select>
               </div>
-              <div>
-                <label class="field-label" for="map-metric-select">Chỉ số hiển thị Voronoi</label>
-                <select id="map-metric-select" class="geo-select" onchange="selectSurveyMetric(this.value)">
-                  <option value="moisture">Độ ẩm (%)</option>
-                  <option value="ph">Độ chua pH</option>
-                  <option value="ec">Độ dẫn điện EC (µS/cm)</option>
-                  <option value="nitrogen">Đạm N (mg/kg)</option>
-                  <option value="phosphorus">Lân P (mg/kg)</option>
-                  <option value="potassium">Kali K (mg/kg)</option>
-                  <option value="temperature">Nhiệt độ (°C)</option>
-                </select>
-              </div>
-              <div class="survey-slider-wrap">
-                <div class="survey-slider-head">
-                  <label class="field-label" for="survey-buffer-slider" style="margin-bottom: 0;">Bán kính nới biên (buffer)</label>
-                  <span class="mono-code survey-buffer-badge" id="survey-buffer-val">1.5 m</span>
-                </div>
-                <input type="range" id="survey-buffer-slider" class="survey-range-input" min="1.5" max="3.0" step="0.1" value="1.5" oninput="onSurveyBufferChange(this.value)" />
-                <div class="survey-range-scale">
-                  <span>1.5 m</span>
-                  <span>2.2 m</span>
-                  <span>3.0 m</span>
-                </div>
-              </div>
-              <label class="survey-toggle-row" for="survey-concave-toggle">
-                <input type="checkbox" id="survey-concave-toggle" disabled onchange="onSurveyConcaveToggle(this.checked)" />
-                <span>
-                  <strong>Bao lõm (Concave Hull)</strong>
-                  <small id="survey-concave-hint">Cần tối thiểu 8 mẫu đủ chuẩn.</small>
-                </span>
-              </label>
+
               <div class="btn-row">
-                <button type="button" class="btn btn-secondary" onclick="refreshSoilMap()">
-                  <i class="fa-solid fa-rotate" aria-hidden="true"></i> Cập nhật bản đồ
+                <button type="button" class="btn btn-secondary btn-touch-48" onclick="refreshSoilMap()">
+                  <i class="fa-solid fa-rotate" aria-hidden="true"></i> Làm mới bản đồ
                 </button>
-                <button type="button" class="btn btn-secondary" onclick="quickCreateZonePrompt()">
+                <button type="button" class="btn btn-secondary btn-touch-48" onclick="quickCreateZonePrompt()">
                   <i class="fa-solid fa-plus" aria-hidden="true"></i> Tạo lô mới
                 </button>
               </div>
-            </div>
 
-            <div class="map-control-group">
-              <div class="unlocated-head">
-                <span class="map-group-title">2. Chờ gắn vị trí</span>
-                <span class="metric-badge badge-warning" id="unlocated-batches-count">0</span>
+              <div class="survey-slider-wrap">
+                <div class="survey-slider-head">
+                  <label class="field-label" for="survey-buffer-slider" style="margin-bottom: 0;">Độ phủ quanh mỗi điểm đo</label>
+                  <span class="mono-code survey-buffer-badge" id="survey-buffer-val">2,0 m · Vừa</span>
+                </div>
+                <input type="range" id="survey-buffer-slider" class="survey-range-input" min="1.5" max="3.0" step="0.1" value="2.0" oninput="onSurveyBufferChange(this.value)" />
+                <div class="survey-range-scale">
+                  <span>1,5 m (Gọn)</span>
+                  <span>2,0 m (Vừa)</span>
+                  <span>3,0 m (Rộng)</span>
+                </div>
               </div>
-              <p class="unlocated-desc">Các lô đo đã hoàn tất nhưng chưa xác nhận tọa độ. Chọn để đặt ghim tay trên ảnh vệ tinh hoặc gắn GPS trực tiếp.</p>
-              <div id="unlocated-batches-list" class="unlocated-list">
-                <div class="unlocated-empty">Đang tải danh sách chờ gắn vị trí...</div>
-              </div>
+
+              <label class="survey-toggle-row" for="survey-concave-toggle">
+                <input type="checkbox" id="survey-concave-toggle" disabled onchange="onSurveyConcaveToggle(this.checked)" />
+                <span>
+                  <strong>Ôm sát hình dáng vườn</strong>
+                  <small id="survey-concave-hint">Bật khi vườn hình chữ L, chữ U hoặc có ao ở giữa (cần từ 8 điểm trở lên).</small>
+                </span>
+              </label>
             </div>
 
             <details class="map-advanced-details">
               <summary class="map-advanced-summary">
-                <span>3. Ranh giới lô &amp; chốt cố định (Nâng cao)</span>
+                <span>Đường viền lô và dọn điểm</span>
                 <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
               </summary>
               <div class="map-advanced-body">
                 <div class="map-control-group">
-                  <div class="map-group-title">Chốt điểm đo thủ công / Cố định</div>
-                  <div>
-                    <label class="field-label" for="geo-deploy-mode">Chế độ thiết bị</label>
-                    <select id="geo-deploy-mode" class="geo-select" onchange="onDeployModeChange()">
-                      <option value="PORTABLE">Di động (PORTABLE)</option>
-                      <option value="FIXED">Cắm cố định (FIXED)</option>
-                    </select>
-                  </div>
-                  <div id="geo-record-picker-wrap">
-                    <label class="field-label" for="geo-record-select">Bản ghi Trung vị cần chốt (1-1)</label>
-                    <select id="geo-record-select" class="geo-select" onchange="onUnpinnedRecordChange()">
-                      <option value="">Đang tải danh sách lô chưa chốt...</option>
-                    </select>
-                    <div id="geo-record-age-hint" class="geo-age-hint"></div>
-                  </div>
-                  <div>
-                    <label class="field-label" for="geo-label-input">Nhãn điểm đo</label>
-                    <input type="text" id="geo-label-input" class="geo-input" placeholder="Ví dụ: Góc Tây Bắc" />
-                  </div>
-                  <div>
-                    <label class="field-label" for="geo-env-label-input">Nhãn môi trường đo (tùy chọn)</label>
-                    <input type="text" id="geo-env-label-input" class="geo-input" maxlength="120" list="env-label-suggestions" placeholder="Để trống giữ nguyên nhãn của lô" />
-                  </div>
-                  <div class="coords-pair">
-                    <div>
-                      <label class="field-label" for="geo-lat-input">Vĩ độ (Lat)</label>
-                      <input type="number" step="0.000001" id="geo-lat-input" class="geo-input mono-code" placeholder="10.823100" oninput="syncDraggablePinFromInputs()" />
-                    </div>
-                    <div>
-                      <label class="field-label" for="geo-lon-input">Kinh độ (Lon)</label>
-                      <input type="number" step="0.000001" id="geo-lon-input" class="geo-input mono-code" placeholder="106.629700" oninput="syncDraggablePinFromInputs()" />
-                    </div>
-                  </div>
-                  <button type="button" class="btn btn-primary btn-block" id="btn-confirm-pin" onclick="confirmPinAction()">
-                    <i class="fa-solid fa-map-pin" aria-hidden="true"></i> Chốt điểm tại ghim
-                  </button>
-                  <button type="button" class="btn btn-secondary btn-block" onclick="panToBrowserHint()" title="Di chuyển ghim sơ bộ theo trình duyệt">
-                    <i class="fa-solid fa-crosshairs" aria-hidden="true"></i> Đưa ghim về vị trí tạm
-                  </button>
-                </div>
-
-                <div class="map-control-group">
-                  <div class="map-group-title">Ranh giới vùng và dọn điểm</div>
                   <div class="btn-row" style="align-items: center; justify-content: space-between;">
-                    <span class="field-label" style="margin-bottom: 0;">Trạng thái ranh giới</span>
+                    <span class="field-label" style="margin-bottom: 0;">Trạng thái đường viền</span>
                     <span class="metric-badge badge-neutral" id="geo-boundary-status">Chưa chọn lô</span>
                   </div>
                   <div>
-                    <label class="field-label" for="geo-boundary-mode">Thuật toán dựng đa giác</label>
+                    <label class="field-label" for="geo-boundary-mode">Cách vẽ đường viền</label>
                     <select id="geo-boundary-mode" class="geo-select">
-                      <option value="convex_hull">Bao lồi (Convex Hull)</option>
-                      <option value="ordered">Theo thứ tự chốt điểm</option>
+                      <option value="convex_hull">Tự động bo quanh các điểm</option>
+                      <option value="ordered">Nối theo thứ tự đã chấm</option>
                     </select>
                   </div>
-                  <button type="button" class="btn btn-secondary btn-block" id="btn-rebuild-boundary" onclick="rebuildZoneBoundaryAction()">
-                    <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i> Dựng ranh giới vùng
+                  <button type="button" class="btn btn-secondary btn-block btn-touch-48" id="btn-rebuild-boundary" onclick="rebuildZoneBoundaryAction()">
+                    <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i> Dựng lại đường viền lô
                   </button>
-                  <button type="button" class="btn btn-secondary btn-block" id="btn-toggle-boundary-lock" onclick="toggleBoundaryLockAction()" disabled>
-                    <i class="fa-solid fa-lock" aria-hidden="true"></i> Khóa ranh giới
+                  <button type="button" class="btn btn-secondary btn-block btn-touch-48" id="btn-toggle-boundary-lock" onclick="toggleBoundaryLockAction()" disabled>
+                    <i class="fa-solid fa-lock" aria-hidden="true"></i> Khóa đường viền
                   </button>
-                  <button type="button" class="btn btn-secondary btn-block" id="btn-draw-boundary" onclick="toggleManualBoundaryMode()">
-                    <i class="fa-solid fa-pen-ruler" aria-hidden="true"></i> Vẽ ranh giới thủ công
+                  <button type="button" class="btn btn-secondary btn-block btn-touch-48" id="btn-draw-boundary" onclick="toggleManualBoundaryMode()">
+                    <i class="fa-solid fa-pen-ruler" aria-hidden="true"></i> Vẽ đường viền bằng tay
                   </button>
                   <div id="geo-draw-actions" class="status-feedback" style="display: none;">
                     <div class="btn-row" style="justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                      <strong>Chế độ vẽ thủ công</strong>
-                      <span class="mono-code" id="geo-draw-count">0 đỉnh</span>
+                      <strong>Đang vẽ đường viền</strong>
+                      <span class="mono-code" id="geo-draw-count">0 góc</span>
                     </div>
                     <div class="btn-row">
                       <button type="button" class="btn btn-secondary btn-sm" onclick="undoManualBoundaryVertex()">
-                        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Hoàn tác đỉnh
+                        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Lùi 1 góc
                       </button>
                       <button type="button" class="btn btn-primary btn-sm" onclick="saveManualBoundaryAction()">
-                        <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Lưu đa giác
+                        <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Lưu đường viền
                       </button>
                       <button type="button" class="btn btn-danger-outline btn-sm" onclick="cancelManualBoundaryMode()">
                         <i class="fa-solid fa-xmark" aria-hidden="true"></i> Hủy vẽ
                       </button>
                     </div>
                   </div>
-                  <button type="button" class="btn btn-danger-outline btn-block" onclick="clearManualPins()">
-                    <i class="fa-solid fa-trash-can" aria-hidden="true"></i> Gỡ điểm chấm tay
+                  <button type="button" class="btn btn-danger-outline btn-block btn-touch-48" onclick="clearManualPins()">
+                    <i class="fa-solid fa-trash-can" aria-hidden="true"></i> Xóa các điểm chấm tay
                   </button>
                 </div>
               </div>
             </details>
 
             <div id="geo-checkin-status" class="status-feedback">
-              Chạm vào ô Voronoi hoặc điểm đo để xem đủ 7 chỉ số và chỉnh vị trí. Các lô chưa có GPS nằm ở mục Chờ gắn vị trí.
+              Chạm vào ô màu hoặc chấm đo trên ảnh vườn để xem đủ 7 chỉ số hoặc gỡ điểm lỗi.
             </div>
           </aside>
         </div>
@@ -833,11 +1158,11 @@
                   </div>
                 </div>
                 <div class="wifi-form-actions">
-                  <button type="button" class="btn btn-secondary" onclick="submitWifiCommand('add')">
+                  <button type="button" data-requires-device class="btn btn-secondary" onclick="submitWifiCommand('add')">
                     <i class="fa-solid fa-bookmark" aria-hidden="true"></i>
                     <span>Thêm sẵn (Pre-save)</span>
                   </button>
-                  <button type="button" class="btn btn-primary" onclick="submitWifiCommand('switch')">
+                  <button type="button" data-requires-device class="btn btn-primary" onclick="submitWifiCommand('switch')">
                     <i class="fa-solid fa-right-left" aria-hidden="true"></i>
                     <span>Đổi Wi-Fi ngay (Switch + Rollback)</span>
                   </button>
@@ -964,10 +1289,134 @@
               <i class="fa-solid fa-file-lines" aria-hidden="true"></i>
               <span>Mở ReDoc (/redoc)</span>
             </a>
-            <a href="/api/v1/telemetry/latest" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
-              <i class="fa-solid fa-bolt" aria-hidden="true"></i>
-              <span>Số đo mới nhất (JSON)</span>
-            </a>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         TAB 5: QUẢN TRỊ (chỉ hiện với tài khoản ADMIN)
+         =================================================================== -->
+    <section id="panel-admin" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-admin" hidden>
+      <div class="tab-stack">
+        <article class="surface-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-gauge" style="color: var(--accent-botanical);" aria-hidden="true"></i> Tổng quan hệ thống</h2>
+              <p class="section-subtitle">Tài khoản, máy đo đang kết nối và trạng thái trực tuyến</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-admin-refresh">
+              <i class="fa-solid fa-rotate" aria-hidden="true"></i> Làm mới
+            </button>
+          </div>
+          <div class="admin-stats-grid" id="admin-overview-cards"></div>
+        </article>
+
+        <article class="surface-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-microchip" style="color: var(--accent-water);" aria-hidden="true"></i> 1. Cấp phát thiết bị mới</h2>
+              <p class="section-subtitle">Tạo mã thiết bị, mã ghép nối và mã QR dán lên hộp. Khóa phần cứng chỉ hiện đúng 1 lần.</p>
+            </div>
+          </div>
+          <form class="admin-inline-form" id="admin-provision-form" novalidate>
+            <div>
+              <label class="field-label" for="admin-new-device-id">Mã thiết bị</label>
+              <input type="text" id="admin-new-device-id" class="geo-input mono-code" maxlength="50" placeholder="ESP32_FIELD_02" required />
+            </div>
+            <div>
+              <label class="field-label" for="admin-new-device-name">Tên gọi</label>
+              <input type="text" id="admin-new-device-name" class="geo-input" maxlength="100" placeholder="Máy đo số 2" required />
+            </div>
+            <button type="submit" class="btn btn-primary btn-touch-48"><i class="fa-solid fa-plus" aria-hidden="true"></i> Tạo thiết bị</button>
+          </form>
+          <div class="admin-feedback" id="admin-provision-feedback" role="status"></div>
+          <div class="admin-provision-result" id="admin-provision-result" hidden></div>
+        </article>
+
+        <article class="surface-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-sliders" style="color: var(--accent-botanical);" aria-hidden="true"></i> 2. Hiệu chuẩn, đo thử nghiệm &amp; xuất dữ liệu</h2>
+              <p class="section-subtitle">Chỉ Quản trị viên được đo mẫu thử nghiệm. Máy đang thuộc người dùng khác sẽ bị chặn.</p>
+            </div>
+          </div>
+          <div class="admin-two-col">
+            <form class="admin-form-stack" id="admin-calibration-form" novalidate>
+              <div class="map-group-title">Hệ số hiệu chuẩn cảm biến</div>
+              <div>
+                <label class="field-label" for="admin-cal-device">Thiết bị</label>
+                <select id="admin-cal-device" class="geo-select"></select>
+              </div>
+              <div class="coords-pair">
+                <div><label class="field-label" for="admin-cal-ph-offset">pH offset</label><input type="number" step="0.01" id="admin-cal-ph-offset" class="geo-input mono-code" /></div>
+                <div><label class="field-label" for="admin-cal-ph-scale">pH scale</label><input type="number" step="0.01" min="0.01" id="admin-cal-ph-scale" class="geo-input mono-code" /></div>
+              </div>
+              <div class="coords-pair">
+                <div><label class="field-label" for="admin-cal-ec-scale">EC scale</label><input type="number" step="0.01" min="0.01" id="admin-cal-ec-scale" class="geo-input mono-code" /></div>
+                <div><label class="field-label" for="admin-cal-temp-offset">Nhiệt độ offset</label><input type="number" step="0.1" id="admin-cal-temp-offset" class="geo-input mono-code" /></div>
+              </div>
+              <div>
+                <label class="field-label" for="admin-cal-moisture-offset">Độ ẩm offset</label>
+                <input type="number" step="0.1" id="admin-cal-moisture-offset" class="geo-input mono-code" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-touch-48"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Lưu hiệu chuẩn</button>
+            </form>
+
+            <div class="admin-form-stack" id="admin-testmode-box">
+              <div class="map-group-title">Chế độ đo thử nghiệm</div>
+              <div>
+                <label class="field-label" for="admin-test-session">Tên phiên thử nghiệm</label>
+                <input type="text" id="admin-test-session" class="geo-input" maxlength="120" placeholder="Hiệu chuẩn nước cất" />
+              </div>
+              <div>
+                <label class="field-label" for="admin-test-label">Nhãn môi trường</label>
+                <input type="text" id="admin-test-label" class="geo-input" maxlength="120" placeholder="Nước cất" />
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary btn-touch-48" id="btn-admin-test-start"><i class="fa-solid fa-play" aria-hidden="true"></i> Bật đo thử</button>
+                <button type="button" class="btn btn-secondary btn-touch-48" id="btn-admin-test-stop"><i class="fa-solid fa-stop" aria-hidden="true"></i> Tắt &amp; trả máy</button>
+              </div>
+              <div class="map-group-title">Xuất dữ liệu sạch cho AI</div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary btn-sm" data-download-url="/api/v1/admin/export-csv?field_only=true" data-download-name="du-lieu-dat-that.csv"><i class="fa-solid fa-file-csv" aria-hidden="true"></i> CSV đất thật</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-download-url="/api/v1/admin/export-xlsx?field_only=true" data-download-name="du-lieu-dat-that.xlsx"><i class="fa-solid fa-file-excel" aria-hidden="true"></i> Excel đất thật</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-download-url="/api/v1/admin/export-csv?test_only=true" data-download-name="du-lieu-hieu-chuan.csv"><i class="fa-solid fa-file-csv" aria-hidden="true"></i> CSV hiệu chuẩn</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-download-url="/api/v1/admin/export-xlsx?test_only=true" data-download-name="du-lieu-hieu-chuan.xlsx"><i class="fa-solid fa-file-excel" aria-hidden="true"></i> Excel hiệu chuẩn</button>
+              </div>
+            </div>
+          </div>
+          <div class="admin-feedback" id="admin-calibration-feedback" role="status"></div>
+        </article>
+
+        <article class="surface-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-link-slash" style="color: var(--status-warning-dot);" aria-hidden="true"></i> 3. Thiết bị &amp; quyền sở hữu</h2>
+              <p class="section-subtitle">Gỡ quyền sở hữu cưỡng chế khi người dùng mất tài khoản hoặc mất điện thoại.</p>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>Thiết bị</th><th>Chủ sở hữu</th><th>Trạng thái</th><th>Mã ghép nối</th><th>Thao tác</th></tr></thead>
+              <tbody id="admin-devices-tbody"><tr><td colspan="5" class="admin-empty">Đang tải…</td></tr></tbody>
+            </table>
+          </div>
+          <div class="admin-logs-box" id="admin-logs-box" hidden></div>
+        </article>
+
+        <article class="surface-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-users" style="color: var(--accent-water);" aria-hidden="true"></i> 4. Tài khoản người dùng</h2>
+              <p class="section-subtitle">Khóa tài khoản sẽ đăng xuất ngay mọi thiết bị của người đó.</p>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>Tài khoản</th><th>Vai trò</th><th>Số máy đang dùng</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+              <tbody id="admin-users-tbody"><tr><td colspan="5" class="admin-empty">Đang tải…</td></tr></tbody>
+            </table>
           </div>
         </article>
       </div>
@@ -975,58 +1424,47 @@
 
   </main>
 
-  <!-- MODAL XÁC NHẬN / CHỈNH VỊ TRÍ / GẮN GPS CHO LÔ ĐO -->
-  <div id="confirm-pin-modal" class="pin-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-pin-modal-title" hidden>
-    <div class="pin-modal-card">
+  <!-- MODAL GHÉP NỐI MÁY ĐO (nhập mã in trên hộp hoặc dán nội dung mã QR) -->
+  <div id="claim-modal" class="pin-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="claim-modal-title" hidden>
+    <div class="pin-modal-card claim-modal-card">
       <div class="pin-modal-head">
         <div>
-          <h3 class="pin-modal-title" id="confirm-pin-modal-title">Xác nhận vị trí mẫu đo</h3>
-          <p class="pin-modal-sub" id="confirm-pin-modal-sub">Kiểm tra vòng tròn sai số và kéo ghim nếu cần tinh chỉnh đúng hố đo.</p>
+          <h3 class="pin-modal-title" id="claim-modal-title">Kết nối máy đo</h3>
+          <p class="pin-modal-sub">Nhập mã in trên hộp máy đo (ví dụ NT-8492K7) hoặc dán nội dung mã QR.</p>
         </div>
-        <button type="button" class="btn btn-secondary btn-icon" onclick="closeConfirmPinModal()" aria-label="Đóng hộp thoại">
+        <button type="button" class="btn btn-secondary btn-icon btn-touch-48" id="btn-claim-close" aria-label="Đóng hộp thoại">
           <i class="fa-solid fa-xmark" aria-hidden="true"></i>
         </button>
       </div>
-
-      <div class="pin-modal-warn" id="confirm-pin-accuracy-warn" style="display: none;" role="alert"></div>
-
-      <div class="pin-modal-gps-bar" id="confirm-pin-gps-bar" style="display: none;">
-        <span id="confirm-pin-gps-text">Đang thu cụm GPS trình duyệt...</span>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="stopModalGpsAndKeep()">
-          <i class="fa-solid fa-hand" aria-hidden="true"></i> Dừng thu &amp; giữ vị trí
-        </button>
-      </div>
-
-      <div id="confirm-pin-leaflet-map" class="pin-modal-map"></div>
-
       <div class="pin-modal-meta">
-        <div class="pin-modal-coords mono-code" id="confirm-pin-coords-text">Chạm lên bản đồ để đặt ghim...</div>
         <div>
-          <label class="field-label" for="confirm-pin-label">Nhãn điểm đo (tùy chọn)</label>
-          <input type="text" id="confirm-pin-label" class="geo-input" maxlength="60" placeholder="Ví dụ: Gốc sầu riêng #3, Đầu luống B" />
+          <label class="field-label" for="claim-code-input">Mã ghép nối</label>
+          <input type="text" id="claim-code-input" class="geo-input mono-code" maxlength="255" autocomplete="off" placeholder="NT-8492K7" />
         </div>
-        <div class="pin-modal-error" id="confirm-pin-error" role="alert"></div>
+        <div class="pin-modal-error" id="claim-error" role="alert"></div>
       </div>
-
       <div class="pin-modal-footer">
-        <button type="button" class="btn btn-secondary" onclick="closeConfirmPinModal()">Để sau</button>
-        <button type="button" class="btn btn-primary" id="btn-modal-confirm-pin" onclick="submitConfirmPinModal()">
-          <i class="fa-solid fa-check" aria-hidden="true"></i> Xác nhận vị trí GPS
+        <button type="button" class="btn btn-secondary btn-touch-48" id="btn-claim-cancel">Để sau</button>
+        <button type="button" class="btn btn-primary btn-touch-48" id="btn-claim-submit">
+          <i class="fa-solid fa-link" aria-hidden="true"></i> Kết nối
         </button>
       </div>
     </div>
   </div>
 
-  <footer class="app-footer">
+  <footer class="app-footer" id="app-footer" hidden>
     <span>Hệ thống IOT phân tích tình hình của đất và gợi ý hướng chăm sóc cho cây trồng</span>
     <span>FastAPI, PostgreSQL 16 và cảm biến Modbus RTU</span>
   </footer>
 
-  <script src="/static/js/core.js"></script>
-  <script src="/static/js/gps_collector.js"></script>
-  <script src="/static/js/telemetry.js"></script>
-  <script src="/static/js/ai.js"></script>
-  <script src="/static/js/map.js"></script>
-  <script src="/static/js/wifi.js"></script>
+  <script src="/static/js/core.js?v=20261218e"></script>
+  <script src="/static/js/farmer_labels.js?v=20261218e"></script>
+  <script src="/static/js/telemetry.js?v=20261218e"></script>
+  <script src="/static/js/ai.js?v=20261218e"></script>
+  <script src="/static/js/map.js?v=20261218e"></script>
+  <script src="/static/js/wifi.js?v=20261218e"></script>
+  <script src="/static/js/landing.js?v=20261218e"></script>
+  <script src="/static/js/auth.js?v=20261218e"></script>
+  <script src="/static/js/admin.js?v=20261218e"></script>
 </body>
 </html>

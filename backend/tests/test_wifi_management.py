@@ -1,22 +1,55 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy import inspect
 
 from app.core.config import settings
 from app.modules.farms.models import Device
+from tests.conftest import create_auth_user, seed_devices_for_user
 
 
-def _register_device(client, device_id: str = "ESP32_WIFI_01", issue_api_key: bool = True):
-    res = client.post(
-        "/api/v1/farms/devices",
-        json={
-            "device_id": device_id,
-            "name": f"Node {device_id}",
-            "issue_api_key": issue_api_key,
-        },
+@pytest.fixture()
+def wifi_owner(db_session):
+    user, headers = create_auth_user(
+        db_session, email="wifi.owner@smartsoil.vn", role="USER"
     )
-    assert res.status_code == 201
-    return res.json()
+    seed_devices_for_user(
+        db_session,
+        user,
+        "ESP32_WIFI_01",
+        "ESP32_WIFI_AUTH",
+        "ESP32_WIFI_PW",
+        "ESP32_WIFI_SW",
+        "ESP32_WIFI_LEAK",
+        "ESP32_WIFI_ACK",
+        "ESP32_WIFI_TTL",
+        "ESP32_WIFI_FORGET",
+        "ESP32_THROTTLE",
+        "ESP32_WIFI_IDEMP",
+    )
+    return user, headers
+
+
+@pytest.fixture(autouse=True)
+def _attach_wifi_owner_headers(request):
+    if "client" not in request.fixturenames:
+        return
+    client = request.getfixturevalue("client")
+    _, headers = request.getfixturevalue("wifi_owner")
+    client.headers.update(headers)
+
+
+def _register_device(
+    db_session,
+    owner,
+    device_id: str = "ESP32_WIFI_01",
+    issue_api_key: bool = True,
+):
+    seeded = seed_devices_for_user(
+        db_session, owner, device_id, issue_api_key=issue_api_key
+    )
+    dev, plain_key = seeded[device_id]
+    return {"device_id": dev.device_id, "plain_api_key": plain_key}
 
 
 def test_wifi_schema_columns_and_indexes_exist(test_engine):
@@ -33,33 +66,43 @@ def test_wifi_schema_columns_and_indexes_exist(test_engine):
     assert {"uq_one_active_wifi_switch_per_device", "idx_wifi_cmd_device_status"}.issubset(cmd_indexes)
 
 
-def test_enqueue_wifi_commands_requires_admin_auth(client, monkeypatch):
-    monkeypatch.setattr(settings, "ADMIN_API_KEY", "wifi-admin-secret")
+def test_enqueue_wifi_commands_requires_admin_auth(client, db_session):
+    owner_headers = {"Authorization": client.headers.pop("Authorization")}
+    _, stranger_headers = create_auth_user(
+        db_session, email="wifi.stranger@smartsoil.vn", role="USER"
+    )
 
     url = "/api/v1/farms/devices/ESP32_WIFI_AUTH/wifi/commands"
     payload = {"action": "add", "ssid": "FarmNet24", "password": "password123"}
 
-    # Missing key -> 401
+    # Missing JWT -> 401
     assert client.post(url, json=payload).status_code == 401
 
-    # Wrong key -> 403
-    assert client.post(url, json=payload, headers={"X-Admin-Key": "wrong"}).status_code == 403
+    # Non-owner JWT -> 403
+    assert client.post(url, json=payload, headers=stranger_headers).status_code == 403
 
-    # Valid key -> 201 for add, switch, forget
-    headers = {"X-Admin-Key": "wifi-admin-secret"}
-    r_add = client.post(url, json={"action": "add", "ssid": "FarmNet24", "password": "password123"}, headers=headers)
+    # Valid owner JWT -> 201 for add, switch, forget
+    r_add = client.post(
+        url,
+        json={"action": "add", "ssid": "FarmNet24", "password": "password123"},
+        headers=owner_headers,
+    )
     assert r_add.status_code == 201
     assert "password" not in r_add.json()
 
     r_switch = client.post(
         url,
         json={"action": "switch", "ssid": "BackupWiFi", "password": "password456"},
-        headers=headers,
+        headers=owner_headers,
     )
     assert r_switch.status_code == 201
     assert "password" not in r_switch.json()
 
-    r_forget = client.post(url, json={"action": "forget", "ssid": "OldWiFi"}, headers=headers)
+    r_forget = client.post(
+        url,
+        json={"action": "forget", "ssid": "OldWiFi"},
+        headers=owner_headers,
+    )
     assert r_forget.status_code == 201
     assert "password" not in r_forget.json()
 
@@ -293,8 +336,9 @@ def test_forget_blocks_sole_connected_network_unless_confirmed(client):
     assert r_ok.json()["confirm_disconnect"] is True
 
 
-def test_wifi_sync_enforces_device_key_and_strips_password(client, db_session, monkeypatch):
-    dev = _register_device(client, device_id="ESP32_WIFI_SYNC", issue_api_key=True)
+def test_wifi_sync_enforces_device_key_and_strips_password(client, db_session, wifi_owner, monkeypatch):
+    owner, _ = wifi_owner
+    dev = _register_device(db_session, owner, device_id="ESP32_WIFI_SYNC", issue_api_key=True)
     api_key = dev["plain_api_key"]
     sync_url = "/api/v1/farms/devices/ESP32_WIFI_SYNC/wifi/sync"
 
@@ -335,11 +379,12 @@ def test_wifi_sync_enforces_device_key_and_strips_password(client, db_session, m
 def test_last_seen_at_write_throttling_within_5_seconds(client, db_session):
     device_id = "ESP32_THROTTLE"
     ctrl_url = f"/api/v1/farms/devices/{device_id}/control?heartbeat=true"
+    dash_url = f"/api/v1/farms/devices/{device_id}/control?heartbeat=false"
 
     # First heartbeat writes last_seen_at
     r1 = client.get(ctrl_url)
     assert r1.status_code == 200
-    assert r1.json()["is_online"] is True
+    assert client.get(dash_url).json()["is_online"] is True
 
     db_session.expire_all()
     dev1 = db_session.query(Device).filter(Device.device_id == device_id).one()
@@ -349,7 +394,7 @@ def test_last_seen_at_write_throttling_within_5_seconds(client, db_session):
     # Immediate second heartbeat (< 5s) keeps is_online=True without overwriting last_seen_at in DB
     r2 = client.get(ctrl_url)
     assert r2.status_code == 200
-    assert r2.json()["is_online"] is True
+    assert client.get(dash_url).json()["is_online"] is True
 
     db_session.expire_all()
     dev2 = db_session.query(Device).filter(Device.device_id == device_id).one()
@@ -362,19 +407,20 @@ def test_last_seen_at_write_throttling_within_5_seconds(client, db_session):
 
     r3 = client.get(ctrl_url)
     assert r3.status_code == 200
-    assert r3.json()["is_online"] is True
+    assert client.get(dash_url).json()["is_online"] is True
 
     db_session.expire_all()
     dev3 = db_session.query(Device).filter(Device.device_id == device_id).one()
     assert dev3.last_seen_at > stale_ts
 
 
-def test_partial_unique_index_and_edge_cases(client, db_session, monkeypatch):
+def test_partial_unique_index_and_edge_cases(client, db_session, wifi_owner, monkeypatch):
     import pytest
     from sqlalchemy.exc import IntegrityError
     from app.modules.farms.models import DeviceWifiCommand
 
-    dev = _register_device(client, device_id="ESP32_WIFI_EDGE", issue_api_key=True)
+    owner, _ = wifi_owner
+    dev = _register_device(db_session, owner, device_id="ESP32_WIFI_EDGE", issue_api_key=True)
     api_key = dev["plain_api_key"]
     cmd_url = "/api/v1/farms/devices/ESP32_WIFI_EDGE/wifi/commands"
 
@@ -429,10 +475,13 @@ def test_partial_unique_index_and_edge_cases(client, db_session, monkeypatch):
     )
 
 
-def test_unauthenticated_heartbeat_cannot_claim_or_leak_pending_wifi_command(client, db_session, monkeypatch):
+def test_unauthenticated_heartbeat_cannot_claim_or_leak_pending_wifi_command(
+    client, db_session, wifi_owner, monkeypatch
+):
     from app.modules.farms.models import DeviceWifiCommand
 
-    dev = _register_device(client, device_id="ESP32_WIFI_HB_AUTH", issue_api_key=True)
+    owner, _ = wifi_owner
+    dev = _register_device(db_session, owner, device_id="ESP32_WIFI_HB_AUTH", issue_api_key=True)
     api_key = dev["plain_api_key"]
     secret_pw = "HeartbeatSecret99"
 

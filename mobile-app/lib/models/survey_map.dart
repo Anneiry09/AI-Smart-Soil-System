@@ -135,7 +135,7 @@ class SoilBatchItem {
     final rawMetrics = json['metrics'];
     return SoilBatchItem(
       id: (json['id'] as num).toInt(),
-      deviceId: (json['device_id'] ?? 'ESP32_SOIL_01').toString(),
+      deviceId: (json['device_id'] ?? '').toString(),
       controlEpoch: (json['control_epoch'] as num?)?.toInt() ?? 0,
       batchSeq: (json['batch_seq'] as num?)?.toInt() ?? 0,
       mode: (json['mode'] ?? 'SINGLE_BATCH').toString(),

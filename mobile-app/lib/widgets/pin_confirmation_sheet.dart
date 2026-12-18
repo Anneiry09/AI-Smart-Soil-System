@@ -6,12 +6,13 @@ import '../models/survey_map.dart';
 import '../services/api_service.dart';
 import '../services/gps_session_collector.dart';
 import '../theme/app_theme.dart';
+import '../utils/farmer_labels.dart';
 
-/// Bottom sheet xác nhận ghim GPS hoặc kéo chỉnh vị trí thủ công trên ảnh vệ tinh.
+/// Bottom sheet xác nhận ghim vị trí hoặc kéo chỉnh chấm đỏ trên ảnh vệ tinh.
 Future<SoilBatchItem?> showPinConfirmationSheet(
   BuildContext context, {
   required int batchId,
-  required String title,
+  String title = FarmerLabels.pinSheetTitle,
   double? initialLat,
   double? initialLon,
   double? initialAccuracyM,
@@ -30,7 +31,7 @@ Future<SoilBatchItem?> showPinConfirmationSheet(
     ),
     builder: (ctx) => _PinConfirmationSheetBody(
       batchId: batchId,
-      title: title,
+      title: title.trim().isEmpty ? FarmerLabels.pinSheetTitle : title,
       initialLat: initialLat,
       initialLon: initialLon,
       initialAccuracyM: initialAccuracyM,
@@ -69,7 +70,8 @@ class _PinConfirmationSheetBody extends StatefulWidget {
   });
 
   @override
-  State<_PinConfirmationSheetBody> createState() => _PinConfirmationSheetBodyState();
+  State<_PinConfirmationSheetBody> createState() =>
+      _PinConfirmationSheetBodyState();
 }
 
 class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
@@ -85,6 +87,8 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
   LatLng? _gpsAnchorCenter;
   double? _accuracyM;
   bool _hasGpsPosition = false;
+  bool _hasGpsCapability = true;
+  bool _isReducedAccuracy = false;
   bool _isManuallyMoved = false;
   bool _isCollectingGps = false;
   bool _isSaving = false;
@@ -124,18 +128,40 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
     super.dispose();
   }
 
+  IconData _signalIcon(StatusTone tone) {
+    switch (tone) {
+      case StatusTone.optimal:
+        return Icons.gps_fixed_rounded;
+      case StatusTone.warning:
+        return Icons.gps_not_fixed_rounded;
+      case StatusTone.danger:
+        return Icons.location_off_rounded;
+      case StatusTone.info:
+        return Icons.my_location_rounded;
+      case StatusTone.neutral:
+        return Icons.location_disabled_rounded;
+    }
+  }
+
   Future<void> _toggleLiveGps() async {
     if (_isCollectingGps) {
       _autoStopTimer?.cancel();
       await _gpsCollector.stop();
-      if (mounted) setState(() => _isCollectingGps = false);
+      if (mounted) {
+        setState(() {
+          _isCollectingGps = false;
+          _gpsStatusText = null;
+        });
+      }
       return;
     }
 
     setState(() {
       _isCollectingGps = true;
+      _hasGpsCapability = true;
+      _isReducedAccuracy = false;
       _gpsWarningText = null;
-      _gpsStatusText = 'Đang thu cụm GNSS...';
+      _gpsStatusText = 'Đang dò vị trí tại chỗ bạn đứng…';
       _errorText = null;
     });
 
@@ -143,13 +169,26 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
       requestPermission: true,
       onUpdate: (snap) {
         if (!mounted) return;
+        final est = snap.estimate;
+        final latestAcc = est?.accuracyM ?? snap.latestAccuracyM;
         setState(() {
-          _gpsStatusText = snap.formattedStatus;
-          _gpsWarningText = snap.warning ??
-              (snap.estimate?.lowConfidence == true
-                  ? 'Tín hiệu yếu (tán cây rậm / ít vệ tinh) — cân nhắc kéo ghim chỉnh tay.'
-                  : null);
-          final est = snap.estimate;
+          _isReducedAccuracy = snap.isReducedAccuracy;
+          if (snap.isReducedAccuracy) {
+            _hasGpsCapability = false;
+            _gpsWarningText = FarmerLabels.gpsSignal(
+              null,
+              isReducedAccuracy: true,
+            ).hint;
+          } else if (est != null && est.accuracyM > 25.0) {
+            _accuracyM = est.accuracyM;
+            _gpsWarningText = FarmerLabels.gpsSignal(est.accuracyM).hint;
+          } else {
+            _gpsWarningText = null;
+            if (latestAcc != null && latestAcc.isFinite && latestAcc > 0) {
+              _accuracyM = latestAcc;
+            }
+          }
+
           if (est != null && est.accuracyM <= 25.0) {
             _pinCenter = LatLng(est.lat, est.lon);
             _gpsAnchorCenter = _pinCenter;
@@ -167,7 +206,7 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
           if (mounted) {
             setState(() {
               _isCollectingGps = false;
-              _gpsStatusText = 'Đã khóa cụm GPS (${snap.formattedStatus})';
+              _gpsStatusText = 'Đã dò xong vị trí tại chỗ bạn đứng.';
             });
           }
         }
@@ -176,9 +215,18 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
 
     if (!mounted) return;
     if (!ok) {
+      final reduced = _gpsCollector.isReducedAccuracy;
+      final signal = FarmerLabels.gpsSignal(
+        null,
+        isReducedAccuracy: reduced,
+        hasGpsCapability: false,
+      );
       setState(() {
         _isCollectingGps = false;
-        _gpsWarningText = _gpsCollector.snapshot.warning;
+        _hasGpsCapability = false;
+        _isReducedAccuracy = reduced;
+        _gpsStatusText = null;
+        _gpsWarningText = signal.hint;
       });
       return;
     }
@@ -187,7 +235,12 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
     _autoStopTimer = Timer(const Duration(seconds: 38), () {
       if (_isCollectingGps && mounted) {
         unawaited(_gpsCollector.stop());
-        setState(() => _isCollectingGps = false);
+        setState(() {
+          _isCollectingGps = false;
+          _gpsStatusText = _hasGpsPosition
+              ? 'Đã dò xong vị trí tại chỗ bạn đứng.'
+              : null;
+        });
       }
     });
   }
@@ -233,15 +286,29 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
         _accuracyM != null &&
         _accuracyM! > 15.0 &&
         _accuracyM! <= 25.0;
-    final bool canConfirmGps =
-        !_isManuallyMoved && _hasGpsPosition && _accuracyM != null && _accuracyM! <= 25.0;
+    final bool canConfirmGps = !_isManuallyMoved &&
+        _hasGpsPosition &&
+        _accuracyM != null &&
+        _accuracyM! <= 25.0;
+
+    final bool showSignalBadge = !_isManuallyMoved &&
+        (_accuracyM != null ||
+            _isCollectingGps ||
+            !_hasGpsCapability ||
+            _isReducedAccuracy);
+    final GpsSignalInfo gpsInfo = FarmerLabels.gpsSignal(
+      _accuracyM,
+      isReducedAccuracy: _isReducedAccuracy,
+      hasGpsCapability: _hasGpsCapability,
+    );
+    final StatusPalette gpsPalette = StatusPalette.of(gpsInfo.tone);
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
         16,
         12,
         16,
-        MediaQuery.of(context).viewInsets.bottom + 16,
+        MediaQuery.of(context).viewInsets.bottom + 18,
       ),
       child: SingleChildScrollView(
         child: Column(
@@ -260,54 +327,125 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
             ),
             const SizedBox(height: 12),
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.pin_drop_rounded, color: AppColors.botanical, size: 22),
+                const Padding(
+                  padding: EdgeInsets.only(top: 2),
+                  child: Icon(
+                    Icons.location_on_rounded,
+                    color: AppColors.dangerDot,
+                    size: 24,
+                  ),
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     widget.title,
                     style: const TextStyle(
-                      fontSize: 16,
+                      fontSize: 17,
                       fontWeight: FontWeight.w700,
                       color: AppColors.inkPrimary,
                     ),
                   ),
                 ),
-                if (_accuracyM != null && !_isManuallyMoved)
-                  StatusPill(
-                    label: '±${_accuracyM!.toStringAsFixed(1)} m',
-                    tone: _accuracyM! <= 8.0
-                        ? StatusTone.optimal
-                        : (_accuracyM! <= 15.0 ? StatusTone.warning : StatusTone.danger),
-                  ),
               ],
             ),
             const SizedBox(height: 6),
             Text(
               _isManuallyMoved
-                  ? 'Đang dùng vị trí kéo tay (manual_pin) — bấm Lưu vị trí đã chỉnh.'
-                  : 'Kéo ảnh vệ tinh nếu muốn đặt lại ghim chính xác tại hố đo.',
-              style: const TextStyle(fontSize: 12, color: AppColors.inkSecondary),
+                  ? 'Đã kéo chấm đỏ tới chỗ mới. Bấm «Đúng chỗ, lưu lại» để lưu.'
+                  : FarmerLabels.pinSheetHint,
+              style: const TextStyle(
+                fontSize: 15,
+                height: 1.35,
+                color: AppColors.inkSecondary,
+              ),
             ),
-            if (isMidAccuracyWarning) ...[
-              const SizedBox(height: 8),
+            if (showSignalBadge) ...[
+              const SizedBox(height: 10),
               Container(
-                padding: const EdgeInsets.all(10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: gpsPalette.bg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: gpsPalette.border),
+                ),
+                child: Row(
+                  children: [
+                    if (_isCollectingGps)
+                      const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.botanical,
+                        ),
+                      )
+                    else
+                      Icon(
+                        _signalIcon(gpsInfo.tone),
+                        size: 18,
+                        color: gpsPalette.dot,
+                      ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _isCollectingGps && _gpsStatusText != null
+                            ? _gpsStatusText!
+                            : gpsInfo.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: gpsPalette.ink,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (!_isCollectingGps &&
+                _gpsStatusText != null &&
+                !showSignalBadge) ...[
+              const SizedBox(height: 8),
+              Text(
+                _gpsStatusText!,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.optimalInk,
+                ),
+              ),
+            ],
+            if (isMidAccuracyWarning) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: AppColors.warningBg,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.warningBorder),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.warningDot, width: 1.5),
                 ),
                 child: const Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.warning_amber_rounded, color: AppColors.warningDot, size: 18),
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      color: AppColors.warningDot,
+                      size: 22,
+                    ),
                     SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Sai số GPS 15–25 m: điểm sẽ hiển thị mờ và không tính vào diện tích vùng khảo sát, hãy kéo ghim chỉnh tay để đưa vào bản đồ',
+                        FarmerLabels.midAccuracySheetWarning,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 15,
+                          height: 1.35,
                           fontWeight: FontWeight.w600,
                           color: AppColors.warningInk,
                         ),
@@ -318,57 +456,28 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
               ),
             ],
             if (_gpsWarningText != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               Container(
-                padding: const EdgeInsets.all(10),
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: AppColors.dangerBg,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: AppColors.dangerBorder),
                 ),
                 child: Text(
                   _gpsWarningText!,
                   style: const TextStyle(
-                    fontSize: 12,
+                    fontSize: 15,
+                    height: 1.35,
                     fontWeight: FontWeight.w500,
                     color: AppColors.dangerInk,
                   ),
                 ),
               ),
             ],
-            if (_gpsStatusText != null) ...[
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  if (_isCollectingGps)
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: AppColors.botanical,
-                      ),
-                    )
-                  else
-                    const Icon(Icons.satellite_alt_rounded, size: 15, color: AppColors.botanical),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      _gpsStatusText!,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.inkPrimary,
-                        fontFeatures: AppTheme.tabularFigures,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             SizedBox(
-              height: 230,
+              height: 220,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(14),
                 child: Stack(
@@ -407,7 +516,8 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                                 radius: _accuracyM!,
                                 useRadiusInMeter: true,
                                 color: AppColors.water.withValues(alpha: 0.16),
-                                borderColor: AppColors.water.withValues(alpha: 0.7),
+                                borderColor:
+                                    AppColors.water.withValues(alpha: 0.7),
                                 borderStrokeWidth: 1.5,
                               ),
                             ],
@@ -416,36 +526,24 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                     ),
                     IgnorePointer(
                       child: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: AppColors.surface.withValues(alpha: 0.92),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(color: AppColors.borderStrong),
-                              ),
-                              child: Text(
-                                '${_pinCenter.latitude.toStringAsFixed(6)}, ${_pinCenter.longitude.toStringAsFixed(6)}',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.inkPrimary,
-                                  fontFeatures: AppTheme.tabularFigures,
-                                ),
-                              ),
+                        child: Container(
+                          width: 26,
+                          height: 26,
+                          decoration: BoxDecoration(
+                            color: AppColors.dangerDot,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: Colors.white,
+                              width: 3.5,
                             ),
-                            Icon(
-                              Icons.location_pin,
-                              size: 38,
-                              color: _isManuallyMoved
-                                  ? AppColors.botanical
-                                  : AppColors.warningDot,
-                              shadows: const [Shadow(color: Colors.black54, blurRadius: 4)],
-                            ),
-                            const SizedBox(height: 18),
-                          ],
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Colors.black54,
+                                blurRadius: 8,
+                                offset: Offset(0, 2),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -453,67 +551,105 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                 ),
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             TextField(
               controller: _labelCtrl,
               maxLength: 60,
+              style: const TextStyle(
+                fontSize: 15,
+                color: AppColors.inkPrimary,
+              ),
               decoration: const InputDecoration(
-                labelText: 'Nhãn điểm đo (tùy chọn)',
-                hintText: 'Ví dụ: Gốc sầu riêng #3',
+                labelText: 'Tên điểm đo (không bắt buộc)',
+                hintText: 'Ví dụ: Gốc sầu riêng số 3',
+                labelStyle: TextStyle(
+                  fontSize: 15,
+                  color: AppColors.inkSecondary,
+                ),
+                hintStyle: TextStyle(
+                  fontSize: 15,
+                  color: AppColors.inkMuted,
+                ),
                 counterText: '',
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 14,
+                ),
               ),
             ),
             if (_errorText != null) ...[
               const SizedBox(height: 8),
               Text(
                 _errorText!,
-                style: const TextStyle(fontSize: 12, color: AppColors.dangerInk),
+                style: const TextStyle(
+                  fontSize: 15,
+                  color: AppColors.dangerInk,
+                ),
               ),
             ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                OutlinedButton.icon(
-                  onPressed: _isSaving ? null : _toggleLiveGps,
-                  icon: Icon(
-                    _isCollectingGps ? Icons.stop_rounded : Icons.my_location_rounded,
-                    size: 17,
-                  ),
-                  label: Text(_isCollectingGps ? 'Dừng GPS' : 'Thu GPS'),
+            const SizedBox(height: 14),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.botanical,
+                foregroundColor: Colors.white,
+                minimumSize: const Size(double.infinity, 52),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: _isSaving
-                        ? null
-                        : () => _submit(asManualPin: _isManuallyMoved || !canConfirmGps),
-                    icon: _isSaving
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                          )
-                        : Icon(
-                            _isManuallyMoved || !canConfirmGps
-                                ? Icons.push_pin_rounded
-                                : Icons.check_circle_outline_rounded,
-                            size: 18,
-                          ),
-                    label: Text(
-                      _isManuallyMoved || !canConfirmGps
-                          ? 'Lưu vị trí đã chỉnh'
-                          : 'Xác nhận GPS',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
+                textStyle: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
                 ),
-              ],
+              ),
+              onPressed: _isSaving
+                  ? null
+                  : () =>
+                      _submit(asManualPin: _isManuallyMoved || !canConfirmGps),
+              icon: _isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.check_circle_rounded, size: 22),
+              label: const Text(FarmerLabels.pinConfirmCta),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 48),
+                textStyle: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              onPressed: _isSaving ? null : _toggleLiveGps,
+              icon: Icon(
+                _isCollectingGps
+                    ? Icons.stop_rounded
+                    : Icons.my_location_rounded,
+                size: 20,
+              ),
+              label: Text(
+                _isCollectingGps ? 'Dừng dò vị trí' : 'Lấy chỗ đang đứng',
+              ),
             ),
             const SizedBox(height: 6),
             TextButton(
-              onPressed: _isSaving ? null : () => Navigator.of(context).pop(null),
-              child: const Text('Để sau (giữ ở mục Chờ gắn vị trí)'),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(double.infinity, 48),
+                foregroundColor: AppColors.inkSecondary,
+                textStyle: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              onPressed:
+                  _isSaving ? null : () => Navigator.of(context).pop(null),
+              child: const Text(FarmerLabels.pinDeferCta),
             ),
           ],
         ),

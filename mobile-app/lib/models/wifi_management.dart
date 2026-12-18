@@ -108,7 +108,7 @@ class WifiCommandItem {
   factory WifiCommandItem.fromJson(Map<String, dynamic> json) {
     return WifiCommandItem(
       id: (json['id'] as num?)?.toInt() ?? 0,
-      deviceId: (json['device_id'] ?? 'ESP32_SOIL_01').toString(),
+      deviceId: (json['device_id'] ?? '').toString(),
       action: (json['action'] ?? '').toString(),
       ssid: (json['ssid'] ?? '').toString(),
       confirmDisconnect: json['confirm_disconnect'] == true,
@@ -173,7 +173,7 @@ class WifiOverview {
     final rawRecent = (json['recent_commands'] as List<dynamic>?) ?? const [];
 
     return WifiOverview(
-      deviceId: (json['device_id'] ?? 'ESP32_SOIL_01').toString(),
+      deviceId: (json['device_id'] ?? '').toString(),
       wifiStatus: rawStatus is Map
           ? WifiStatusInfo.fromJson(Map<String, dynamic>.from(rawStatus))
           : null,

@@ -1,13 +1,15 @@
 from datetime import datetime, timezone
 from typing import List
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import require_admin_auth
-from app.modules.farms.models import Zone
+from app.modules.auth.dependencies import assert_zone_owner, get_current_user
+from app.modules.auth.models import User
+from app.modules.farms.models import Device
 from app.modules.recommendations.schemas import (
     AIEvaluationHistoryItem,
     CareActionCreate,
@@ -31,12 +33,30 @@ router = APIRouter(prefix="/recommendations", tags=["Recommendations"])
     response_model=CareActionResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Ghi nhận nhật ký chăm sóc thực tế (tưới nước, bón vôi, rửa mặn...)",
-    dependencies=[Depends(require_admin_auth)],
 )
-def create_care_action(payload: CareActionCreate, db: Session = Depends(get_db)):
-    zone = db.query(Zone).filter(Zone.id == payload.zone_id).first()
-    if not zone:
-        raise HTTPException(status_code=404, detail="Không tìm thấy khu vực (zone)")
+def create_care_action(
+    payload: CareActionCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    assert_zone_owner(db, payload.zone_id, current_user)
+    if payload.evaluation_id is not None:
+        eval_row = (
+            db.query(AIEvaluation)
+            .filter(AIEvaluation.id == payload.evaluation_id)
+            .first()
+        )
+        if eval_row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Không tìm thấy bản ghi đánh giá AI.",
+            )
+        if eval_row.owner_user_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bạn không có quyền gắn nhật ký chăm sóc với đánh giá AI của tài khoản khác.",
+            )
+
     action = CareAction(**payload.model_dump())
     db.add(action)
     db.commit()
@@ -49,7 +69,12 @@ def create_care_action(payload: CareActionCreate, db: Session = Depends(get_db))
     response_model=List[CareActionResponse],
     summary="Lấy lịch sử nhật ký chăm sóc của một khu vực",
 )
-def list_care_actions(zone_id: int, db: Session = Depends(get_db)):
+def list_care_actions(
+    zone_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    assert_zone_owner(db, zone_id, current_user)
     return (
         db.query(CareAction)
         .filter(CareAction.zone_id == zone_id)
@@ -62,13 +87,20 @@ def list_care_actions(zone_id: int, db: Session = Depends(get_db)):
 @router.get(
     "/{device_id}/history",
     response_model=List[AIEvaluationHistoryItem],
-    summary="Lấy lịch sử các bản ghi chẩn đoán AI đã lưu",
+    summary="Lấy lịch sử các bản ghi chẩn đoán AI đã lưu của người dùng",
 )
-def get_ai_evaluation_history(device_id: str, db: Session = Depends(get_db)):
+def get_ai_evaluation_history(
+    device_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     return (
         db.query(AIEvaluation)
-        .filter(AIEvaluation.device_id == device_id)
-        .order_by(desc(AIEvaluation.created_at))
+        .filter(
+            AIEvaluation.device_id == device_id,
+            AIEvaluation.owner_user_id == current_user.id,
+        )
+        .order_by(desc(AIEvaluation.created_at), desc(AIEvaluation.id))
         .limit(50)
         .all()
     )
@@ -76,19 +108,26 @@ def get_ai_evaluation_history(device_id: str, db: Session = Depends(get_db)):
 
 @router.get(
     "/{device_id}",
-    summary="Lấy chẩn đoán & khuyến nghị AI mới nhất (chỉ đọc, ưu tiên snapshot đã lưu)",
+    summary="Lấy chẩn đoán & khuyến nghị AI mới nhất của người dùng (ưu tiên snapshot đã lưu)",
 )
-def get_recommendations_for_device(device_id: str, db: Session = Depends(get_db)):
+def get_recommendations_for_device(
+    device_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """
     Endpoint chỉ đọc (không mutate DB):
-    - Kiểm tra trạng thái ONLINE / OFFLINE (< 60s) theo bản ghi telemetry mới nhất.
-    - Kiểm tra lỗi phần cứng Lớp 0 trên bản ghi mới nhất.
-    - Ưu tiên đọc snapshot AIEvaluation mới nhất; chỉ tính fallback read-only nếu chưa có snapshot.
+    - Cô lập hoàn toàn theo owner_user_id == current_user.id và is_field_soil == True.
+    - Nếu thiết bị hiện không thuộc quyền sở hữu của current_user thì báo is_online=False, OFFLINE.
     """
     latest_record = (
         db.query(TelemetryRecord)
-        .filter(TelemetryRecord.device_id == device_id)
-        .order_by(desc(TelemetryRecord.created_at))
+        .filter(
+            TelemetryRecord.device_id == device_id,
+            TelemetryRecord.owner_user_id == current_user.id,
+            TelemetryRecord.is_field_soil.is_(True),
+        )
+        .order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id))
         .first()
     )
 
@@ -113,8 +152,18 @@ def get_recommendations_for_device(device_id: str, db: Session = Depends(get_db)
     else:
         age_seconds = 999999.0
 
-    is_online = bool(age_seconds <= 60.0)
-    device_status = "ONLINE" if is_online else "OFFLINE"
+    device = db.query(Device).filter(Device.device_id == device_id).first()
+    currently_owns_device = (
+        device is not None
+        and bool(device.is_active)
+        and device.owner_user_id == current_user.id
+    )
+    if currently_owns_device:
+        is_online = bool(age_seconds <= 60.0)
+        device_status = "ONLINE" if is_online else "OFFLINE"
+    else:
+        is_online = False
+        device_status = "OFFLINE"
 
     latest_err = SoilAIEvaluator.check_hardware_error(
         moisture=float(latest_record.moisture),
@@ -126,7 +175,7 @@ def get_recommendations_for_device(device_id: str, db: Session = Depends(get_db)
         k=float(latest_record.potassium or 0.0),
     )
     if latest_err is not None:
-        lat, lon = resolve_farm_coords(db, device_id)
+        lat, lon = resolve_farm_coords(db, device_id, owner_user_id=current_user.id)
         weather = get_weather_by_coords(lat, lon)
         return {
             "device_id": device_id,
@@ -148,18 +197,21 @@ def get_recommendations_for_device(device_id: str, db: Session = Depends(get_db)
             "ai_evaluation": latest_err,
         }
 
-    # Ưu tiên đọc snapshot đã được BackgroundTasks lưu vào ai_evaluations
+    # Ưu tiên đọc snapshot đã được BackgroundTasks lưu vào ai_evaluations của đúng current_user
     latest_eval = (
         db.query(AIEvaluation)
-        .filter(AIEvaluation.device_id == device_id)
-        .order_by(desc(AIEvaluation.created_at))
+        .filter(
+            AIEvaluation.device_id == device_id,
+            AIEvaluation.owner_user_id == current_user.id,
+        )
+        .order_by(desc(AIEvaluation.created_at), desc(AIEvaluation.id))
         .first()
     )
     if latest_eval and latest_eval.payload_snapshot:
         snap = latest_eval.payload_snapshot
         snap_weather = snap.get("weather")
         if not snap_weather:
-            lat, lon = resolve_farm_coords(db, device_id)
+            lat, lon = resolve_farm_coords(db, device_id, owner_user_id=current_user.id)
             snap_weather = get_weather_by_coords(lat, lon)
         return {
             "evaluation_id": latest_eval.id,
@@ -175,9 +227,11 @@ def get_recommendations_for_device(device_id: str, db: Session = Depends(get_db)
         }
 
     # Read-only fallback nếu chưa có snapshot nào trong DB
-    computed = compute_ai_evaluation_for_device(db, device_id)
+    computed = compute_ai_evaluation_for_device(
+        db, device_id, owner_user_id=current_user.id
+    )
     if not computed:
-        lat, lon = resolve_farm_coords(db, device_id)
+        lat, lon = resolve_farm_coords(db, device_id, owner_user_id=current_user.id)
         weather = get_weather_by_coords(lat, lon)
         return {
             "device_id": device_id,
