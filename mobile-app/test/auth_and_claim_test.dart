@@ -216,13 +216,16 @@ void main() {
   });
 
   testWidgets(
-      'Unauthenticated SmartSoilApp shows 3-region WelcomeOnboardingScreen, swipes, and navigates to AuthScreen modes',
+      'Unauthenticated SmartSoilApp shows Living Soil Stratigraphy onboarding, swipes, and navigates to AuthScreen modes',
       (tester) async {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1.0;
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(() {
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
+      tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
     });
 
     final storage = AuthStorage.inMemory();
@@ -233,26 +236,43 @@ void main() {
 
     expect(find.byType(WelcomeOnboardingScreen), findsOneWidget);
     expect(find.byType(AuthScreen), findsNothing);
-    expect(find.text('Miền Bắc • Quảng Ninh'), findsOneWidget);
-    expect(find.text('Đo 7 chỉ số đất tức thì'), findsOneWidget);
+    expect(find.byType(BackdropFilter), findsNothing);
 
-    // Trượt ngang sang trang 2: Khánh Hòa
+    // Đã gỡ hoàn toàn chủ đề 3 tỉnh và thuật ngữ kỹ thuật khô
+    for (final forbidden in const [
+      'Quảng Ninh',
+      'Khánh Hòa',
+      'Đồng Nai',
+      'GNSS',
+      'Voronoi',
+      'Modbus',
+    ]) {
+      expect(find.textContaining(forbidden), findsNothing);
+    }
+
+    expect(find.text('−5 cm'), findsOneWidget);
+    expect(find.text('Đo 7 chỉ số đất ngay tại chỗ'), findsOneWidget);
+    expect(find.text('62%'), findsOneWidget);
+    expect(find.text('pH 6.4'), findsOneWidget);
+
+    // Trượt ngang sang trang 2 (−18 cm)
     await tester.drag(
       find.byKey(const Key('onboarding-page-view')),
       const Offset(-360, 0),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Miền Trung • Khánh Hòa'), findsOneWidget);
-    expect(find.text('Định vị GNSS & Bản đồ đất'), findsOneWidget);
+    expect(find.text('−18 cm'), findsOneWidget);
+    expect(find.text('Chốt tọa độ & bản đồ khu vườn'), findsOneWidget);
 
-    // Trượt ngang sang trang 3: Đồng Nai
+    // Trượt ngang sang trang 3 (−30 cm)
     await tester.drag(
       find.byKey(const Key('onboarding-page-view')),
       const Offset(-360, 0),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Miền Nam • Đồng Nai'), findsOneWidget);
-    expect(find.text('Chẩn đoán AI & Khuyến nghị'), findsOneWidget);
+    expect(find.text('−30 cm'), findsOneWidget);
+    expect(find.text('Nhận phác đồ chăm sóc từ AI'), findsOneWidget);
+    expect(find.text('06:40 hôm nay'), findsOneWidget);
 
     // Bấm "Bỏ qua" -> mở AuthScreen ở tab Đăng nhập
     await tester.tap(find.byKey(const Key('onboarding-skip-btn')));
@@ -278,6 +298,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AuthScreen), findsOneWidget);
     expect(find.byKey(const Key('auth-fullname-field')), findsNothing);
+  });
+
+  testWidgets(
+      'WelcomeOnboardingScreen pauses ambient animation on background lifecycle and respects disableAnimations',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: WelcomeOnboardingScreen(
+          onSkip: () {},
+          onLogin: () {},
+          onRegister: () {},
+        ),
+      ),
+    );
+
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.takeException(), isNull);
+
+    // Khóa màn hình / vào background -> dừng AnimationController
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(tester.binding.hasScheduledFrame, isFalse);
+
+    // Quay lại foreground -> hoạt động lại an toàn
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
