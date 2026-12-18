@@ -153,8 +153,13 @@ class ApiService {
           return detail.trim();
         }
         if (detail is List && detail.isNotEmpty && detail.first is Map) {
-          final firstMsg = (detail.first as Map)['msg']?.toString();
-          if (firstMsg != null && firstMsg.isNotEmpty) return firstMsg;
+          final rawMsg = (detail.first as Map)['msg']?.toString();
+          if (rawMsg != null && rawMsg.isNotEmpty) {
+            final cleaned = rawMsg
+                .replaceFirst(RegExp(r'^Value error,\s*', caseSensitive: false), '')
+                .trim();
+            return cleaned.isNotEmpty ? cleaned : rawMsg;
+          }
         }
       }
     } catch (_) {}
