@@ -25,6 +25,10 @@ import 'package:smart_soil_app/widgets/wifi_control_card.dart';
 
 void main() {
   testWidgets('App smoke test shows welcome onboarding when signed out', (WidgetTester tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+
     await tester.pumpWidget(
       SmartSoilApp(authStorage: AuthStorage.inMemory(), enableAutoFetch: false),
     );

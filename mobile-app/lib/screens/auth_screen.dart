@@ -3,6 +3,7 @@ import '../models/auth_models.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/soil_stratigraphy_painter.dart';
 
 class AuthScreen extends StatefulWidget {
   final ValueChanged<AuthTokenResponse> onAuthenticated;
@@ -117,7 +118,15 @@ class _AuthScreenState extends State<AuthScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.canvas,
-      body: SafeArea(
+      body: Stack(
+        children: [
+          const Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: IgnorePointer(child: AuthTopoBanner(height: 170)),
+          ),
+          SafeArea(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(20),
@@ -186,7 +195,7 @@ class _AuthScreenState extends State<AuthScreen> {
                               ),
                               SizedBox(height: 2),
                               Text(
-                                'Quan trắc và chẩn đoán đất IoT',
+                                'Quan trắc và chẩn đoán đất',
                                 style: TextStyle(
                                   fontSize: 13.5,
                                   color: AppColors.inkSecondary,
@@ -222,7 +231,7 @@ class _AuthScreenState extends State<AuthScreen> {
                           Expanded(
                             child: _ModeTabButton(
                               key: const Key('auth-mode-register'),
-                              label: 'Đăng ký',
+                              label: 'Tạo tài khoản',
                               selected: _isRegisterMode,
                               onTap: () => setState(() {
                                 _isRegisterMode = true;
@@ -348,6 +357,8 @@ class _AuthScreenState extends State<AuthScreen> {
             ),
           ),
         ),
+      ),
+        ],
       ),
     );
   }

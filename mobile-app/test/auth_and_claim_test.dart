@@ -10,6 +10,7 @@ import 'package:smart_soil_app/screens/welcome_onboarding_screen.dart';
 import 'package:smart_soil_app/services/auth_storage.dart';
 import 'package:smart_soil_app/theme/app_theme.dart';
 import 'package:smart_soil_app/utils/claim_qr_parser.dart';
+import 'package:smart_soil_app/widgets/soil_stratigraphy_painter.dart';
 
 void main() {
   group('parseClaimQrPayload', () {
@@ -99,19 +100,26 @@ void main() {
       ),
     );
 
+    expect(find.byType(AuthTopoBanner), findsOneWidget);
     expect(find.text('Đăng nhập'), findsWidgets);
-    expect(find.text('Đăng ký'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('auth-mode-register')),
+        matching: find.text('Tạo tài khoản'),
+      ),
+      findsOneWidget,
+    );
 
     // Bấm submit khi đang để trống -> hiển thị lỗi validate
     await tester.tap(find.byKey(const Key('auth-submit-btn')));
     await tester.pump();
     expect(find.textContaining('email'), findsWidgets);
 
-    // Chuyển sang tab Đăng ký
+    // Chuyển sang tab Tạo tài khoản
     await tester.tap(find.byKey(const Key('auth-mode-register')));
     await tester.pumpAndSettle();
     expect(find.text('Họ và tên'), findsOneWidget);
-    expect(find.text('Tạo tài khoản'), findsOneWidget);
+    expect(find.text('Tạo tài khoản'), findsWidgets);
   });
 
   testWidgets(
