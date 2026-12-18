@@ -14,6 +14,7 @@ from app.core.config import Settings, settings
 from app.core.security import (
     generate_otp_code,
     hash_otp_code,
+    hash_password,
     mask_email,
     mask_phone,
     normalize_vn_phone,
@@ -845,3 +846,467 @@ def test_notifier_failure_returns_502_and_marks_otp_consumed(client, db_session,
 
     otp_row = db_session.query(AuthOtpCode).filter(AuthOtpCode.destination == "boom@example.com").one()
     assert otp_row.consumed_at is not None
+
+
+# ---------------------------------------------------------------------------
+# Part 3: Forgot Password & Reset Password (5-Minute OTP)
+# ---------------------------------------------------------------------------
+
+_UNIFORM_FORGOT_MSG = (
+    "Nếu thông tin khớp với tài khoản đang hoạt động, mã OTP 6 số có hiệu lực 5 phút đã được gửi."
+)
+_RESET_SUCCESS_MSG = "Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại."
+
+
+def _register_verified_user(
+    client,
+    captured_otps,
+    email: str,
+    password: str = "OldPassword#123",
+    phone: str | None = None,
+) -> dict:
+    payload = {
+        "email": email,
+        "password": password,
+        "full_name": "Reset Tester",
+        "verification_channel": "email",
+    }
+    if phone is not None:
+        payload["phone"] = phone
+    reg = client.post("/api/v1/auth/register", json=payload)
+    assert reg.status_code == 201, reg.text
+    code = captured_otps[-1]["code"]
+    verify = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": email, "code": code, "channel": "email"},
+    )
+    assert verify.status_code == 200, verify.text
+    return verify.json()
+
+
+def test_forgot_and_reset_password_via_email_revokes_existing_tokens(
+    client, db_session, captured_otps
+) -> None:
+    tokens = _register_verified_user(client, captured_otps, "reset.email@example.com")
+    old_access = tokens["access_token"]
+    old_refresh = tokens["refresh_token"]
+    user_id = tokens["user"]["id"]
+
+    user_before = db_session.query(User).filter(User.id == user_id).one()
+    old_version = int(user_before.token_version)
+    captured_otps.clear()
+
+    # Default channel is email; leading/trailing spaces & uppercase accepted
+    forgot = client.post(
+        "/api/v1/auth/forgot-password",
+        json={"identifier": "  RESET.Email@Example.COM "},
+    )
+    assert forgot.status_code == 200, forgot.text
+    assert forgot.json() == {
+        "message": _UNIFORM_FORGOT_MSG,
+        "expires_in_seconds": 300,
+        "resend_after_seconds": 60,
+    }
+
+    assert len(captured_otps) == 1
+    sent = captured_otps[0]
+    assert sent["channel"] == "email"
+    assert sent["destination"] == "reset.email@example.com"
+    assert sent["purpose"] == "RESET_PASSWORD"
+
+    # Plaintext OTP never stored
+    otp_row = (
+        db_session.query(AuthOtpCode)
+        .filter(
+            AuthOtpCode.user_id == user_id,
+            AuthOtpCode.purpose == "RESET_PASSWORD",
+        )
+        .one()
+    )
+    assert otp_row.code_hash != sent["code"]
+    assert len(otp_row.code_hash) == 64
+
+    reset = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": "reset.email@example.com",
+            "channel": "email",
+            "code": f" {sent['code']} ",
+            "new_password": "NewPassword#456",
+        },
+    )
+    assert reset.status_code == 200, reset.text
+    assert reset.json() == {"message": _RESET_SUCCESS_MSG}
+
+    db_session.expire_all()
+    user_after = db_session.query(User).filter(User.id == user_id).one()
+    assert int(user_after.token_version) == old_version + 1
+    assert user_after.email_verified is True
+
+    # Old access & refresh tokens immediately rejected with 401
+    me_old = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {old_access}"})
+    assert me_old.status_code == 401
+
+    refresh_old = client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh})
+    assert refresh_old.status_code == 401
+
+    # Old password fails; new password logs in cleanly
+    login_old = client.post(
+        "/api/v1/auth/login",
+        json={"email": "reset.email@example.com", "password": "OldPassword#123"},
+    )
+    assert login_old.status_code == 401
+
+    login_new = client.post(
+        "/api/v1/auth/login",
+        json={"email": "reset.email@example.com", "password": "NewPassword#456"},
+    )
+    assert login_new.status_code == 200, login_new.text
+
+
+def test_forgot_and_reset_password_via_vn_phone_marks_phone_verified(
+    client, db_session, captured_otps
+) -> None:
+    tokens = _register_verified_user(
+        client,
+        captured_otps,
+        "reset.sms@example.com",
+        phone="0909 111 222",
+    )
+    assert tokens["user"]["phone_verified"] is False
+    user_id = tokens["user"]["id"]
+    captured_otps.clear()
+
+    forgot = client.post(
+        "/api/v1/auth/forgot-password",
+        json={"identifier": "+84 909-111-222", "channel": "sms"},
+    )
+    assert forgot.status_code == 200, forgot.text
+    assert forgot.json()["message"] == _UNIFORM_FORGOT_MSG
+
+    assert len(captured_otps) == 1
+    sent = captured_otps[0]
+    assert sent["channel"] == "sms"
+    assert sent["destination"] == "84909111222"
+    assert sent["purpose"] == "RESET_PASSWORD"
+
+    reset = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": "0909111222",
+            "channel": "sms",
+            "code": sent["code"],
+            "new_password": "SmsNewPassword#7",
+        },
+    )
+    assert reset.status_code == 200, reset.text
+    assert reset.json() == {"message": _RESET_SUCCESS_MSG}
+
+    db_session.expire_all()
+    user_after = db_session.query(User).filter(User.id == user_id).one()
+    assert user_after.phone_verified is True
+
+    login_new = client.post(
+        "/api/v1/auth/login",
+        json={"email": "reset.sms@example.com", "password": "SmsNewPassword#7"},
+    )
+    assert login_new.status_code == 200, login_new.text
+
+
+def test_forgot_password_anti_enumeration_uniform_200_without_dispatch(
+    client, db_session, captured_otps
+) -> None:
+    # Active user without phone
+    _register_verified_user(client, captured_otps, "nophone.reset@example.com", phone=None)
+
+    # Inactive user
+    inactive = User(
+        email="inactive.reset@example.com",
+        password_hash=hash_password("Password#123"),
+        full_name="Inactive User",
+        phone="84908887766",
+        email_verified=True,
+        is_active=False,
+    )
+    db_session.add(inactive)
+    db_session.commit()
+    captured_otps.clear()
+
+    expected_body = {
+        "message": _UNIFORM_FORGOT_MSG,
+        "expires_in_seconds": 300,
+        "resend_after_seconds": 60,
+    }
+
+    cases = [
+        {"identifier": "does.not.exist@example.com", "channel": "email"},
+        {"identifier": "0901999888", "channel": "sms"},
+        {"identifier": "not-a-valid-phone", "channel": "sms"},
+        {"identifier": "inactive.reset@example.com", "channel": "email"},
+        {"identifier": "nophone.reset@example.com", "channel": "sms"},
+    ]
+    for payload in cases:
+        resp = client.post("/api/v1/auth/forgot-password", json=payload)
+        assert resp.status_code == 200, f"Failed for {payload}: {resp.text}"
+        assert resp.json() == expected_body, f"Mismatch for {payload}: {resp.json()}"
+
+    assert len(captured_otps) == 0
+
+
+def test_forgot_password_disabled_channel_returns_503(
+    client, captured_otps, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "")
+    resp_email = client.post(
+        "/api/v1/auth/forgot-password",
+        json={"identifier": "anyone@example.com", "channel": "email"},
+    )
+    assert resp_email.status_code == 503
+
+    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "")
+    resp_sms = client.post(
+        "/api/v1/auth/forgot-password",
+        json={"identifier": "0901234567", "channel": "sms"},
+    )
+    assert resp_sms.status_code == 503
+    assert len(captured_otps) == 0
+
+
+def test_register_otp_cannot_be_used_to_reset_password(client, captured_otps) -> None:
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "wrongpurpose@example.com",
+            "password": "Password#123",
+            "full_name": "Wrong Purpose",
+        },
+    )
+    assert reg.status_code == 201
+    reg_code = captured_otps[-1]["code"]
+
+    reset = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": "wrongpurpose@example.com",
+            "channel": "email",
+            "code": reg_code,
+            "new_password": "HackedPassword#1",
+        },
+    )
+    assert reset.status_code == 400
+
+
+def test_reset_password_rejects_wrong_expired_replayed_unknown_inactive_and_long_pw(
+    client, db_session, captured_otps
+) -> None:
+    # Unknown & inactive users
+    inactive = User(
+        email="inactive.confirm@example.com",
+        password_hash=hash_password("Password#123"),
+        full_name="Inactive Confirm",
+        email_verified=True,
+        is_active=False,
+    )
+    db_session.add(inactive)
+    db_session.commit()
+
+    unknown_resp = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": "nobody@example.com",
+            "channel": "email",
+            "code": "123456",
+            "new_password": "NewPassword#1",
+        },
+    )
+    assert unknown_resp.status_code == 400
+
+    inactive_resp = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": "inactive.confirm@example.com",
+            "channel": "email",
+            "code": "123456",
+            "new_password": "NewPassword#1",
+        },
+    )
+    assert inactive_resp.status_code == 400
+
+    # Password > 72 UTF-8 bytes -> 422
+    long_pw = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": "nobody@example.com",
+            "channel": "email",
+            "code": "123456",
+            "new_password": "ă" * 40,
+        },
+    )
+    assert long_pw.status_code == 422
+
+    # Wrong & expired OTP
+    _register_verified_user(client, captured_otps, "reset.exp@example.com")
+    captured_otps.clear()
+    assert (
+        client.post(
+            "/api/v1/auth/forgot-password",
+            json={"identifier": "reset.exp@example.com", "channel": "email"},
+        ).status_code
+        == 200
+    )
+    exp_code = captured_otps[-1]["code"]
+    wrong_code = "000000" if exp_code != "000000" else "999999"
+
+    wrong_resp = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": "reset.exp@example.com",
+            "channel": "email",
+            "code": wrong_code,
+            "new_password": "NewPassword#1",
+        },
+    )
+    assert wrong_resp.status_code == 400
+
+    otp_row = (
+        db_session.query(AuthOtpCode)
+        .filter(
+            AuthOtpCode.destination == "reset.exp@example.com",
+            AuthOtpCode.purpose == "RESET_PASSWORD",
+        )
+        .one()
+    )
+    otp_row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db_session.commit()
+
+    exp_resp = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": "reset.exp@example.com",
+            "channel": "email",
+            "code": exp_code,
+            "new_password": "NewPassword#1",
+        },
+    )
+    assert exp_resp.status_code == 400
+
+    # Replayed OTP rejected
+    _register_verified_user(client, captured_otps, "reset.replay@example.com")
+    captured_otps.clear()
+    assert (
+        client.post(
+            "/api/v1/auth/forgot-password",
+            json={"identifier": "reset.replay@example.com", "channel": "email"},
+        ).status_code
+        == 200
+    )
+    replay_code = captured_otps[-1]["code"]
+    first_reset = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": "reset.replay@example.com",
+            "channel": "email",
+            "code": replay_code,
+            "new_password": "FirstNewPassword#1",
+        },
+    )
+    assert first_reset.status_code == 200
+
+    second_reset = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": "reset.replay@example.com",
+            "channel": "email",
+            "code": replay_code,
+            "new_password": "SecondNewPassword#2",
+        },
+    )
+    assert second_reset.status_code == 400
+
+
+def test_google_only_user_can_set_password_via_forgot_password(
+    client, db_session, captured_otps
+) -> None:
+    google_user = User(
+        email="google.setpw@example.com",
+        password_hash=None,
+        full_name="Google SetPw",
+        google_sub="google-sub-setpw",
+        email_verified=True,
+        is_active=True,
+    )
+    db_session.add(google_user)
+    db_session.commit()
+
+    before_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "google.setpw@example.com", "password": "BrandNewPassword#9"},
+    )
+    assert before_login.status_code == 401
+
+    forgot = client.post(
+        "/api/v1/auth/forgot-password",
+        json={"identifier": "google.setpw@example.com", "channel": "email"},
+    )
+    assert forgot.status_code == 200
+    assert len(captured_otps) == 1
+    code = captured_otps[-1]["code"]
+
+    reset = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": "google.setpw@example.com",
+            "channel": "email",
+            "code": code,
+            "new_password": "BrandNewPassword#9",
+        },
+    )
+    assert reset.status_code == 200, reset.text
+
+    after_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "google.setpw@example.com", "password": "BrandNewPassword#9"},
+    )
+    assert after_login.status_code == 200, after_login.text
+    assert after_login.json()["user"]["has_password"] is True
+
+
+def test_forgot_password_respects_resend_cooldown(client, db_session, captured_otps) -> None:
+    _register_verified_user(client, captured_otps, "reset.cooldown@example.com")
+    captured_otps.clear()
+
+    first = client.post(
+        "/api/v1/auth/forgot-password",
+        json={"identifier": "reset.cooldown@example.com", "channel": "email"},
+    )
+    assert first.status_code == 200
+    assert len(captured_otps) == 1
+
+    # Immediate retry within 60s -> 429 with Retry-After (matches resend_otp convention)
+    too_soon = client.post(
+        "/api/v1/auth/forgot-password",
+        json={"identifier": "reset.cooldown@example.com", "channel": "email"},
+    )
+    assert too_soon.status_code == 429
+    assert int(too_soon.headers["Retry-After"]) >= 1
+    assert len(captured_otps) == 1
+
+    # Backdate past cooldown -> succeeds
+    otp_row = (
+        db_session.query(AuthOtpCode)
+        .filter(
+            AuthOtpCode.destination == "reset.cooldown@example.com",
+            AuthOtpCode.purpose == "RESET_PASSWORD",
+        )
+        .one()
+    )
+    otp_row.created_at = datetime.now(timezone.utc) - timedelta(seconds=65)
+    db_session.commit()
+
+    second = client.post(
+        "/api/v1/auth/forgot-password",
+        json={"identifier": "reset.cooldown@example.com", "channel": "email"},
+    )
+    assert second.status_code == 200
+    assert len(captured_otps) == 2

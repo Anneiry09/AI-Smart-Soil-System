@@ -143,3 +143,36 @@ class ResendOtpRequest(BaseModel):
 
 class UpdatePreferencesRequest(BaseModel):
     preferred_otp_channel: Literal["email", "sms"]
+
+
+class ForgotPasswordRequest(BaseModel):
+    identifier: str = Field(..., min_length=1, max_length=255)
+    channel: Literal["email", "sms"] = "email"
+
+    @field_validator("identifier", mode="before")
+    @classmethod
+    def _strip_identifier(cls, v: object) -> object:
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
+
+class ResetPasswordRequest(BaseModel):
+    identifier: str = Field(..., min_length=1, max_length=255)
+    channel: Literal["email", "sms"]
+    code: str = Field(..., min_length=6, max_length=6)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("identifier", "code", mode="before")
+    @classmethod
+    def _strip_text(cls, v: object) -> object:
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
+    @field_validator("new_password")
+    @classmethod
+    def _validate_password_bytes(cls, v: str) -> str:
+        if len(v.encode("utf-8")) > 72:
+            raise ValueError("Mật khẩu không được vượt quá 72 byte UTF-8.")
+        return v

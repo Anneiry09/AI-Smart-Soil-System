@@ -9,10 +9,12 @@ from app.modules.auth.models import User
 from app.modules.auth.schemas import (
     AuthConfigResponse,
     AuthTokenResponse,
+    ForgotPasswordRequest,
     LogoutRequest,
     OtpChallengeResponse,
     RefreshTokenRequest,
     ResendOtpRequest,
+    ResetPasswordRequest,
     UpdatePreferencesRequest,
     UserLoginRequest,
     UserProfileResponse,
@@ -21,10 +23,12 @@ from app.modules.auth.schemas import (
 )
 from app.modules.auth.service import (
     authenticate_user,
+    confirm_password_reset,
     get_auth_config,
     logout_user,
     refresh_user_tokens,
     register_user,
+    request_password_reset,
     resend_otp,
     update_user_preferences,
     verify_registration_otp,
@@ -55,6 +59,18 @@ def verify_otp_endpoint(payload: VerifyOtpRequest, db: Session = Depends(get_db)
 def resend_otp_endpoint(payload: ResendOtpRequest, db: Session = Depends(get_db)):
     """Gửi lại mã OTP xác thực đăng ký hoặc khôi phục mật khẩu (có giới hạn tần suất)."""
     return resend_otp(db, payload)
+
+
+@router.post("/forgot-password", status_code=status.HTTP_200_OK)
+def forgot_password_endpoint(payload: ForgotPasswordRequest, db: Session = Depends(get_db)):
+    """Yêu cầu gửi mã OTP 6 số có hiệu lực 5 phút để đặt lại mật khẩu."""
+    return request_password_reset(db, payload)
+
+
+@router.post("/reset-password", status_code=status.HTTP_200_OK)
+def reset_password_endpoint(payload: ResetPasswordRequest, db: Session = Depends(get_db)):
+    """Xác thực OTP khôi phục mật khẩu, đổi mật khẩu mới và thu hồi mọi phiên JWT cũ."""
+    return confirm_password_reset(db, payload)
 
 
 @router.post("/login", status_code=status.HTTP_200_OK, response_model=AuthTokenResponse)

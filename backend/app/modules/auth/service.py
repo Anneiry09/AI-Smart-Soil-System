@@ -26,8 +26,10 @@ from app.modules.auth.models import AuthOtpCode, User
 from app.modules.auth.schemas import (
     AuthConfigResponse,
     AuthTokenResponse,
+    ForgotPasswordRequest,
     OtpChallengeResponse,
     ResendOtpRequest,
+    ResetPasswordRequest,
     UpdatePreferencesRequest,
     UserLoginRequest,
     UserProfileResponse,
@@ -413,6 +415,56 @@ def resend_otp(db: Session, payload: ResendOtpRequest) -> OtpChallengeResponse:
         destination=payload.identifier.strip(),
         message=generic_msg,
     )
+
+
+def request_password_reset(db: Session, payload: ForgotPasswordRequest) -> dict:
+    """Gửi mã OTP 5 phút khôi phục mật khẩu với phản hồi đồng nhất chống dò tài khoản."""
+    _ensure_channel_enabled(payload.channel)
+    uniform_response = {
+        "message": "Nếu thông tin khớp với tài khoản đang hoạt động, mã OTP 6 số có hiệu lực 5 phút đã được gửi.",
+        "expires_in_seconds": settings.OTP_EXPIRE_SECONDS,
+        "resend_after_seconds": settings.OTP_RESEND_COOLDOWN_SECONDS,
+    }
+
+    user = _find_user_by_identifier(db, payload.identifier)
+    if user is None or not user.is_active:
+        return uniform_response
+
+    destination = _resolve_channel_destination(user, payload.channel)
+    if not destination:
+        return uniform_response
+
+    create_and_send_otp(db, user, "RESET_PASSWORD", payload.channel, destination)
+    return uniform_response
+
+
+def confirm_password_reset(db: Session, payload: ResetPasswordRequest) -> dict:
+    """Xác thực mã OTP khôi phục mật khẩu, cập nhật mật khẩu mới và thu hồi toàn bộ JWT cũ."""
+    user = _find_user_by_identifier(db, payload.identifier)
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mã OTP không hợp lệ hoặc đã hết hạn.",
+        )
+
+    destination = _resolve_channel_destination(user, payload.channel)
+    if not destination:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mã OTP không hợp lệ hoặc đã hết hạn.",
+        )
+
+    verify_and_consume_otp(db, user, "RESET_PASSWORD", payload.channel, destination, payload.code)
+    user.password_hash = hash_password(payload.new_password)
+    if payload.channel == "email":
+        user.email_verified = True
+    else:
+        user.phone_verified = True
+    user.token_version = int(user.token_version) + 1
+
+    db.add(user)
+    db.commit()
+    return {"message": "Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại."}
 
 
 def update_user_preferences(
