@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:smart_soil_app/main.dart';
 import 'package:smart_soil_app/models/auth_models.dart';
 import 'package:smart_soil_app/models/soil_data.dart';
 import 'package:smart_soil_app/screens/app_shell_screen.dart';
 import 'package:smart_soil_app/screens/auth_screen.dart';
 import 'package:smart_soil_app/screens/control_tab.dart';
+import 'package:smart_soil_app/screens/welcome_onboarding_screen.dart';
 import 'package:smart_soil_app/services/auth_storage.dart';
 import 'package:smart_soil_app/theme/app_theme.dart';
 import 'package:smart_soil_app/utils/claim_qr_parser.dart';
@@ -211,5 +213,103 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Đất trồng thực tế (chạy AI)'), findsNothing);
     expect(find.text('Nước cất'), findsNothing);
+  });
+
+  testWidgets(
+      'Unauthenticated SmartSoilApp shows 3-region WelcomeOnboardingScreen, swipes, and navigates to AuthScreen modes',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final storage = AuthStorage.inMemory();
+    await tester.pumpWidget(
+      SmartSoilApp(authStorage: storage, enableAutoFetch: false),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(WelcomeOnboardingScreen), findsOneWidget);
+    expect(find.byType(AuthScreen), findsNothing);
+    expect(find.text('Miền Bắc • Quảng Ninh'), findsOneWidget);
+    expect(find.text('Đo 7 chỉ số đất tức thì'), findsOneWidget);
+
+    // Trượt ngang sang trang 2: Khánh Hòa
+    await tester.drag(
+      find.byKey(const Key('onboarding-page-view')),
+      const Offset(-360, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Miền Trung • Khánh Hòa'), findsOneWidget);
+    expect(find.text('Định vị GNSS & Bản đồ đất'), findsOneWidget);
+
+    // Trượt ngang sang trang 3: Đồng Nai
+    await tester.drag(
+      find.byKey(const Key('onboarding-page-view')),
+      const Offset(-360, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Miền Nam • Đồng Nai'), findsOneWidget);
+    expect(find.text('Chẩn đoán AI & Khuyến nghị'), findsOneWidget);
+
+    // Bấm "Bỏ qua" -> mở AuthScreen ở tab Đăng nhập
+    await tester.tap(find.byKey(const Key('onboarding-skip-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AuthScreen), findsOneWidget);
+    expect(find.byKey(const Key('auth-fullname-field')), findsNothing);
+    expect(find.byKey(const Key('auth-back-btn')), findsOneWidget);
+
+    // Quay lại màn hình chào rồi bấm "Tạo tài khoản" -> mở AuthScreen ở tab Đăng ký
+    await tester.tap(find.byKey(const Key('auth-back-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byType(WelcomeOnboardingScreen), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('onboarding-register-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AuthScreen), findsOneWidget);
+    expect(find.byKey(const Key('auth-fullname-field')), findsOneWidget);
+
+    // Quay lại rồi bấm "Đăng nhập" -> mở AuthScreen ở tab Đăng nhập
+    await tester.tap(find.byKey(const Key('auth-back-btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('onboarding-login-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AuthScreen), findsOneWidget);
+    expect(find.byKey(const Key('auth-fullname-field')), findsNothing);
+  });
+
+  testWidgets(
+      'Authenticated SmartSoilApp skips WelcomeOnboardingScreen and opens AppShellScreen directly',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final storage = AuthStorage.inMemory();
+    await storage.saveSession(
+      accessToken: 'valid_access_token',
+      refreshToken: 'valid_refresh_token',
+      user: const AuthUser(
+        id: 9,
+        email: 'grower@nongthinh.vn',
+        fullName: 'Nhà vườn Đồng Nai',
+        role: 'USER',
+        isActive: true,
+      ),
+    );
+
+    await tester.pumpWidget(
+      SmartSoilApp(authStorage: storage, enableAutoFetch: false),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(WelcomeOnboardingScreen), findsNothing);
+    expect(find.byType(AuthScreen), findsNothing);
+    expect(find.byType(AppShellScreen), findsOneWidget);
   });
 }

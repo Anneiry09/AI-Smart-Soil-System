@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'models/auth_models.dart';
 import 'screens/app_shell_screen.dart';
 import 'screens/auth_screen.dart';
+import 'screens/welcome_onboarding_screen.dart';
 import 'services/api_service.dart';
 import 'services/auth_storage.dart';
 import 'theme/app_theme.dart';
@@ -12,8 +13,13 @@ void main() {
 
 class SmartSoilApp extends StatelessWidget {
   final AuthStorage? authStorage;
+  final bool enableAutoFetch;
 
-  const SmartSoilApp({super.key, this.authStorage});
+  const SmartSoilApp({
+    super.key,
+    this.authStorage,
+    this.enableAutoFetch = true,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -21,15 +27,22 @@ class SmartSoilApp extends StatelessWidget {
       title: 'Smart Soil',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme(),
-      home: _AuthGate(authStorage: authStorage),
+      home: _AuthGate(
+        authStorage: authStorage,
+        enableAutoFetch: enableAutoFetch,
+      ),
     );
   }
 }
 
 class _AuthGate extends StatefulWidget {
   final AuthStorage? authStorage;
+  final bool enableAutoFetch;
 
-  const _AuthGate({this.authStorage});
+  const _AuthGate({
+    this.authStorage,
+    this.enableAutoFetch = true,
+  });
 
   @override
   State<_AuthGate> createState() => _AuthGateState();
@@ -37,6 +50,8 @@ class _AuthGate extends StatefulWidget {
 
 class _AuthGateState extends State<_AuthGate> {
   bool _checkingSession = true;
+  bool _showAuth = false;
+  bool _authInitialIsRegister = false;
   AuthUser? _currentUser;
   String? _authNotice;
 
@@ -55,6 +70,8 @@ class _AuthGateState extends State<_AuthGate> {
     setState(() {
       _currentUser = null;
       _checkingSession = false;
+      _showAuth = true;
+      _authInitialIsRegister = false;
       _authNotice = 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
     });
   }
@@ -99,6 +116,16 @@ class _AuthGateState extends State<_AuthGate> {
     if (!mounted) return;
     setState(() {
       _currentUser = null;
+      _showAuth = false;
+      _authInitialIsRegister = false;
+      _authNotice = null;
+    });
+  }
+
+  void _openAuth({required bool isRegister}) {
+    setState(() {
+      _showAuth = true;
+      _authInitialIsRegister = isRegister;
       _authNotice = null;
     });
   }
@@ -115,11 +142,27 @@ class _AuthGateState extends State<_AuthGate> {
     }
 
     if (_currentUser == null) {
+      if (!_showAuth) {
+        return WelcomeOnboardingScreen(
+          onSkip: () => _openAuth(isRegister: false),
+          onLogin: () => _openAuth(isRegister: false),
+          onRegister: () => _openAuth(isRegister: true),
+        );
+      }
       return AuthScreen(
+        key: ValueKey<bool>(_authInitialIsRegister),
+        initialIsRegister: _authInitialIsRegister,
         initialNotice: _authNotice,
+        onBack: () {
+          setState(() {
+            _showAuth = false;
+            _authNotice = null;
+          });
+        },
         onAuthenticated: (auth) {
           setState(() {
             _currentUser = auth.user;
+            _showAuth = false;
             _authNotice = null;
           });
         },
@@ -127,6 +170,7 @@ class _AuthGateState extends State<_AuthGate> {
     }
 
     return AppShellScreen(
+      enableAutoFetch: widget.enableAutoFetch,
       currentUser: _currentUser,
       onLogout: _handleLogout,
     );

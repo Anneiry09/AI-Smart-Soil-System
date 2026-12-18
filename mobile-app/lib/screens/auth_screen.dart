@@ -7,11 +7,15 @@ import '../widgets/app_toast.dart';
 class AuthScreen extends StatefulWidget {
   final ValueChanged<AuthTokenResponse> onAuthenticated;
   final String? initialNotice;
+  final bool initialIsRegister;
+  final VoidCallback? onBack;
 
   const AuthScreen({
     super.key,
     required this.onAuthenticated,
     this.initialNotice,
+    this.initialIsRegister = false,
+    this.onBack,
   });
 
   @override
@@ -32,6 +36,7 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   void initState() {
     super.initState();
+    _isRegisterMode = widget.initialIsRegister;
     _errorText = widget.initialNotice;
   }
 
@@ -124,6 +129,33 @@ class _AuthScreenState extends State<AuthScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (widget.onBack != null) ...[
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          key: const Key('auth-back-btn'),
+                          onPressed: widget.onBack,
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppColors.inkSecondary,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            minimumSize: const Size(0, 36),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                          label: const Text(
+                            'Quay lại',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     Row(
                       children: [
                         Container(

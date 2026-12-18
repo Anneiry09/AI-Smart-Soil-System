@@ -15,16 +15,22 @@ import 'package:smart_soil_app/screens/control_tab.dart';
 import 'package:smart_soil_app/screens/history_tab.dart';
 import 'package:smart_soil_app/screens/overview_tab.dart';
 import 'package:smart_soil_app/screens/soil_map_screen.dart';
+import 'package:smart_soil_app/screens/welcome_onboarding_screen.dart';
 import 'package:smart_soil_app/services/api_service.dart';
+import 'package:smart_soil_app/services/auth_storage.dart';
 import 'package:smart_soil_app/theme/app_theme.dart';
 import 'package:smart_soil_app/utils/qr_matrix.dart';
 import 'package:smart_soil_app/widgets/app_toast.dart';
 import 'package:smart_soil_app/widgets/wifi_control_card.dart';
 
 void main() {
-  testWidgets('App smoke test', (WidgetTester tester) async {
-    await tester.pumpWidget(const SmartSoilApp());
+  testWidgets('App smoke test shows welcome onboarding when signed out', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      SmartSoilApp(authStorage: AuthStorage.inMemory(), enableAutoFetch: false),
+    );
+    await tester.pumpAndSettle();
     expect(find.byType(SmartSoilApp), findsOneWidget);
+    expect(find.byType(WelcomeOnboardingScreen), findsOneWidget);
   });
 
   test('AiRecommendation.fromJson parses normal evaluation and hardware error', () {
