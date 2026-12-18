@@ -1611,3 +1611,40 @@ def test_google_login_unconfigured_503_and_empty_token_422(
 
     short_resp = client.post("/api/v1/auth/google", json={"id_token": "short"})
     assert short_resp.status_code == 422
+
+
+def test_unverified_sms_login_returns_channel_header_and_blocks_cross_channel_resend_cooldown(
+    client, captured_otps
+) -> None:
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "cross.channel@example.com",
+            "password": "StrongPassword#1",
+            "full_name": "Nông Dân Cross",
+            "phone": "0909 111 222",
+            "verification_channel": "sms",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    assert len(captured_otps) == 1
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "cross.channel@example.com", "password": "StrongPassword#1"},
+    )
+    assert login.status_code == 403
+    assert login.headers.get("X-Auth-Verification-Channel") == "sms"
+
+    # Switching SMS -> email within the 60s cooldown on the same user must return 429
+    resend = client.post(
+        "/api/v1/auth/resend-otp",
+        json={
+            "identifier": "cross.channel@example.com",
+            "purpose": "REGISTER",
+            "channel": "email",
+        },
+    )
+    assert resend.status_code == 429, resend.text
+    assert int(resend.headers.get("Retry-After", "0")) >= 1
+    assert len(captured_otps) == 1

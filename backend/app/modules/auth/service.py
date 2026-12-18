@@ -3,7 +3,7 @@ import math
 from typing import Literal, Optional
 
 from fastapi import HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -114,7 +114,10 @@ def create_and_send_otp(
     latest = (
         db.query(AuthOtpCode)
         .filter(
-            AuthOtpCode.destination == destination,
+            or_(
+                AuthOtpCode.destination == destination,
+                AuthOtpCode.user_id == user.id,
+            ),
             AuthOtpCode.purpose == purpose,
         )
         .order_by(AuthOtpCode.created_at.desc(), AuthOtpCode.id.desc())
@@ -505,6 +508,7 @@ def authenticate_user(db: Session, payload: UserLoginRequest) -> AuthTokenRespon
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tài khoản chưa được xác thực. Vui lòng nhập mã OTP gửi qua Email hoặc SMS.",
+            headers={"X-Auth-Verification-Channel": user.preferred_otp_channel or "email"},
         )
 
     return _build_auth_token_response(user)

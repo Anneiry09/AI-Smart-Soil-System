@@ -22,7 +22,7 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
   <!-- Daylight Botanical Theme -->
-  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261218d">
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261218e">
 </head>
 <body>
 
@@ -343,6 +343,19 @@
       <form class="auth-form" id="otp-verify-form" hidden novalidate>
         <p class="auth-hint" id="otp-verify-hint"></p>
         <div class="auth-notice" id="otp-notice" role="status"></div>
+        <div id="otp-channel-wrap" hidden>
+          <span class="field-label">Kênh nhận / xác thực mã OTP</span>
+          <div class="auth-channel-picker" id="otp-channel-picker" role="radiogroup" aria-label="Chọn kênh xác thực mã OTP">
+            <label class="auth-channel-option is-selected" data-channel="email">
+              <input type="radio" name="otp-channel" value="email" checked />
+              <span><i class="fa-regular fa-envelope" aria-hidden="true"></i> Gmail</span>
+            </label>
+            <label class="auth-channel-option" data-channel="sms">
+              <input type="radio" name="otp-channel" value="sms" />
+              <span><i class="fa-solid fa-comment-sms" aria-hidden="true"></i> SMS (SpeedSMS)</span>
+            </label>
+          </div>
+        </div>
         <div>
           <label class="field-label" for="otp-code-input">Mã xác thực OTP (6 chữ số)</label>
           <input type="text" id="otp-code-input" class="geo-input auth-otp-input" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" required />
@@ -1444,14 +1457,14 @@
     <span>FastAPI, PostgreSQL 16 và cảm biến Modbus RTU</span>
   </footer>
 
-  <script src="/static/js/core.js?v=20261218d"></script>
-  <script src="/static/js/farmer_labels.js?v=20261218d"></script>
-  <script src="/static/js/telemetry.js?v=20261218d"></script>
-  <script src="/static/js/ai.js?v=20261218d"></script>
-  <script src="/static/js/map.js?v=20261218d"></script>
-  <script src="/static/js/wifi.js?v=20261218d"></script>
-  <script src="/static/js/landing.js?v=20261218d"></script>
-  <script src="/static/js/auth.js?v=20261218d"></script>
-  <script src="/static/js/admin.js?v=20261218d"></script>
+  <script src="/static/js/core.js?v=20261218e"></script>
+  <script src="/static/js/farmer_labels.js?v=20261218e"></script>
+  <script src="/static/js/telemetry.js?v=20261218e"></script>
+  <script src="/static/js/ai.js?v=20261218e"></script>
+  <script src="/static/js/map.js?v=20261218e"></script>
+  <script src="/static/js/wifi.js?v=20261218e"></script>
+  <script src="/static/js/landing.js?v=20261218e"></script>
+  <script src="/static/js/auth.js?v=20261218e"></script>
+  <script src="/static/js/admin.js?v=20261218e"></script>
 </body>
 </html>

@@ -631,7 +631,7 @@ def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
 
 def test_web_auth_otp_forgot_password_and_google_contracts(client):
     html = client.get("/").text
-    assert "/static/css/dashboard.css?v=20261218d" in html
+    assert "/static/css/dashboard.css?v=20261218e" in html
     for script in (
         "core.js",
         "farmer_labels.js",
@@ -643,7 +643,7 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         "auth.js",
         "admin.js",
     ):
-        assert f"/static/js/{script}?v=20261218d" in html, f"Chưa bump cache-busting cho {script}"
+        assert f"/static/js/{script}?v=20261218e" in html, f"Chưa bump cache-busting cho {script}"
 
     assert 'id="auth-tab-register"' in html
     assert ">Tạo tài khoản<" in html[html.index('id="auth-tab-register"'):html.index('id="auth-tab-register"') + 120]
@@ -656,6 +656,8 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         'id="btn-forgot-password"',
         'id="register-channel-picker"',
         'id="forgot-channel-picker"',
+        'id="otp-channel-wrap"',
+        'id="otp-channel-picker"',
         "auth-channel-picker",
         'id="otp-verify-form"',
         'id="otp-verify-hint"',
@@ -685,7 +687,13 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
     ):
         assert token in html, f"Thiếu phần tử auth mới trong index.html: {token}"
 
-    for hidden_id in ("otp-verify-form", "forgot-password-form", "reset-password-form", "google-signin-wrap"):
+    for hidden_id in (
+        "otp-verify-form",
+        "otp-channel-wrap",
+        "forgot-password-form",
+        "reset-password-form",
+        "google-signin-wrap",
+    ):
         assert re.search(rf'id="{hidden_id}"[^>]*\bhidden\b', html), f"#{hidden_id} phải ẩn mặc định"
 
     auth_js = client.get("/static/js/auth.js").text
@@ -710,6 +718,9 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
 
     assert "width: 380," not in auth_js, "auth.js không được hardcode width: 380 trong renderButton"
     assert "targetWidth" in auth_js and "clientWidth" in auth_js
+    assert "signin_with" in auth_js, "auth.js phải dùng nhãn ngắn signin_with khi khung hẹp (< 310px)"
+    assert "X-Auth-Verification-Channel" in auth_js
+    assert "/^Value error,\\s*/i" in auth_js
 
     css = client.get("/static/css/dashboard.css").text
     for selector in (

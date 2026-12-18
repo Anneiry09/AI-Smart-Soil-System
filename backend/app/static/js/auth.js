@@ -37,7 +37,7 @@
   let resendTimerId = null;
   let googleScriptPromise = null;
   let googleInitialized = false;
-  let lastRenderedGoogleWidth = 0;
+  let lastRenderedGoogleKey = '';
 
   function parseErrorMessage(data, fallback) {
     if (!data) return fallback;
@@ -47,7 +47,8 @@
     if (Array.isArray(data.detail) && data.detail.length > 0) {
       const first = data.detail[0];
       if (first && typeof first.msg === 'string') {
-        return first.msg;
+        const cleaned = first.msg.replace(/^Value error,\s*/i, '').trim();
+        return cleaned || first.msg;
       }
     }
     if (typeof data.message === 'string' && data.message.trim()) {
@@ -119,6 +120,25 @@
     });
   }
 
+  function formatChannelLabel(channel) {
+    return channel === 'sms' ? 'SMS' : 'Gmail';
+  }
+
+  function setOtpChannelSelection(channel) {
+    const normalized = channel === 'sms' && authConfig.sms_enabled ? 'sms' : 'email';
+    const target = document.querySelector(`input[name="otp-channel"][value="${normalized}"]`);
+    if (target) target.checked = true;
+    syncChannelPickerStyles('otp-channel-picker');
+    return normalized;
+  }
+
+  function updateResumeOtpHint() {
+    const hint = document.getElementById('otp-verify-hint');
+    if (!hint || !pendingOtp) return;
+    const label = formatChannelLabel(pendingOtp.channel);
+    hint.textContent = `Tài khoản ${pendingOtp.identifier} chưa được xác thực. Nhập mã OTP 6 số đã nhận qua ${label} hoặc bấm «Gửi lại mã» để nhận mã mới.`;
+  }
+
   function syncRegisterPhoneRequirement() {
     const isSms = getSelectedChannel('register-channel') === 'sms';
     const phoneInput = document.getElementById('register-phone');
@@ -160,6 +180,7 @@
     [
       { pickerId: 'register-channel-picker', groupName: 'register-channel' },
       { pickerId: 'forgot-channel-picker', groupName: 'forgot-channel' },
+      { pickerId: 'otp-channel-picker', groupName: 'otp-channel' },
     ].forEach(({ pickerId, groupName }) => {
       const picker = document.getElementById(pickerId);
       if (!picker) return;
@@ -243,17 +264,19 @@
     if (!btnEl) return;
 
     const targetWidth = computeGoogleButtonWidth(btnEl);
-    if (lastRenderedGoogleWidth === targetWidth && btnEl.childElementCount > 0) {
+    const buttonText = targetWidth < 310 ? 'signin_with' : 'continue_with';
+    const renderKey = `${targetWidth}:${buttonText}`;
+    if (lastRenderedGoogleKey === renderKey && btnEl.childElementCount > 0) {
       return;
     }
 
-    lastRenderedGoogleWidth = targetWidth;
+    lastRenderedGoogleKey = renderKey;
     btnEl.innerHTML = '';
     window.google.accounts.id.renderButton(btnEl, {
       theme: 'outline',
       size: 'large',
       width: targetWidth,
-      text: 'continue_with',
+      text: buttonText,
       locale: 'vi',
     });
   }
@@ -276,7 +299,7 @@
       renderGoogleButton();
     } catch (_) {
       googleScriptPromise = null;
-      lastRenderedGoogleWidth = 0;
+      lastRenderedGoogleKey = '';
       setErrorText('google-error', 'Không thể tải nút đăng nhập Google. Vui lòng thử lại sau.');
     }
   }
@@ -619,7 +642,22 @@
         const msg = parseErrorMessage(data, 'Email hoặc mật khẩu không chính xác.');
         setErrorText('login-error', msg);
         if (res.status === 403 && msg.toLowerCase().includes('chưa được xác thực')) {
-          pendingOtp = { identifier: email, channel: 'email', purpose: 'REGISTER' };
+          const headerChannel = (res.headers.get('X-Auth-Verification-Channel') || '').trim().toLowerCase();
+          let resolvedChannel = 'email';
+          if (headerChannel === 'sms' && authConfig.sms_enabled) {
+            resolvedChannel = 'sms';
+          } else if (headerChannel === 'email') {
+            resolvedChannel = 'email';
+          } else if (
+            pendingOtp &&
+            pendingOtp.identifier &&
+            pendingOtp.identifier.toLowerCase() === email.toLowerCase() &&
+            pendingOtp.channel === 'sms' &&
+            authConfig.sms_enabled
+          ) {
+            resolvedChannel = 'sms';
+          }
+          pendingOtp = { identifier: email, channel: resolvedChannel, purpose: 'REGISTER', returnMode: 'login' };
           if (verifyBtn) verifyBtn.hidden = false;
         }
         return;
@@ -645,10 +683,10 @@
       pendingOtp.returnMode = 'login';
     }
     switchAuthMode('otp');
-    const hint = document.getElementById('otp-verify-hint');
-    if (hint) {
-      hint.textContent = `Tài khoản ${pendingOtp.identifier} chưa được xác thực. Nhập mã OTP 6 số đã nhận hoặc bấm «Gửi lại mã» để nhận mã mới.`;
-    }
+    const channelWrap = document.getElementById('otp-channel-wrap');
+    if (channelWrap) channelWrap.hidden = !authConfig.sms_enabled;
+    pendingOtp.channel = setOtpChannelSelection(pendingOtp.channel);
+    updateResumeOtpHint();
     const codeInput = document.getElementById('otp-code-input');
     if (codeInput) {
       codeInput.value = '';
@@ -705,6 +743,9 @@
         const identifier = resolvedChannel === 'sms' ? phone : email;
         pendingOtp = { identifier, channel: resolvedChannel, purpose: 'REGISTER', returnMode: 'register' };
         switchAuthMode('otp');
+        const channelWrap = document.getElementById('otp-channel-wrap');
+        if (channelWrap) channelWrap.hidden = true;
+        setOtpChannelSelection(resolvedChannel);
         const expireMinutes = Math.max(
           1,
           Math.round((Number(data.expires_in_seconds) || authConfig.otp_expire_seconds || 300) / 60)
@@ -822,6 +863,18 @@
         return;
       }
       setErrorText(noticeId, parseErrorMessage(data, 'Mã xác thực OTP mới đã được gửi.'));
+      if (btnId === 'btn-otp-resend' && data && data.masked_destination) {
+        const resolvedChannel = setOtpChannelSelection(data.channel || pendingOtp.channel);
+        pendingOtp.channel = resolvedChannel;
+        const expireMinutes = Math.max(
+          1,
+          Math.round((Number(data.expires_in_seconds) || authConfig.otp_expire_seconds || 300) / 60)
+        );
+        const hint = document.getElementById('otp-verify-hint');
+        if (hint) {
+          hint.textContent = `Mã OTP 6 số mới đã được gửi qua ${formatChannelLabel(resolvedChannel)} tới ${data.masked_destination}. Mã có hiệu lực trong ${expireMinutes} phút.`;
+        }
+      }
       startResendCountdown(btnId, (data && data.resend_after_seconds) || 60);
       countdownStarted = true;
     } catch (_) {
@@ -1141,6 +1194,15 @@
     });
     document.querySelectorAll('input[name="forgot-channel"]').forEach((input) => {
       input.addEventListener('change', () => syncChannelPickerStyles('forgot-channel-picker'));
+    });
+    document.querySelectorAll('input[name="otp-channel"]').forEach((input) => {
+      input.addEventListener('change', () => {
+        syncChannelPickerStyles('otp-channel-picker');
+        if (pendingOtp) {
+          pendingOtp.channel = getSelectedChannel('otp-channel');
+          updateResumeOtpHint();
+        }
+      });
     });
 
     const authScreenEl = document.getElementById('auth-screen');
