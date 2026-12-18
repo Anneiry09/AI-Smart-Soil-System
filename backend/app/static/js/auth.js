@@ -37,6 +37,7 @@
   let resendTimerId = null;
   let googleScriptPromise = null;
   let googleInitialized = false;
+  let lastRenderedGoogleWidth = 0;
 
   function parseErrorMessage(data, fallback) {
     if (!data) return fallback;
@@ -136,6 +137,18 @@
     return Boolean(authConfig.google_enabled && authConfig.google_web_client_id);
   }
 
+  function isGoogleSignInVisible() {
+    const authScreen = document.getElementById('auth-screen');
+    const isTabMode = currentAuthMode === 'login' || currentAuthMode === 'register';
+    return Boolean(
+      authScreen &&
+      !authScreen.hidden &&
+      isTabMode &&
+      !SD.getCurrentUser() &&
+      isGoogleSignInAvailable()
+    );
+  }
+
   function updateGoogleSectionVisibility() {
     const wrap = document.getElementById('google-signin-wrap');
     if (!wrap) return;
@@ -164,8 +177,8 @@
     });
     syncRegisterPhoneRequirement();
     updateGoogleSectionVisibility();
-    if (isGoogleSignInAvailable()) {
-      ensureGoogleSignInRendered();
+    if (isGoogleSignInVisible()) {
+      ensureGoogleSignInReady();
     }
   }
 
@@ -217,12 +230,41 @@
     return googleScriptPromise;
   }
 
-  async function ensureGoogleSignInRendered() {
-    if (!isGoogleSignInAvailable()) return;
-    const container = document.getElementById('google-signin-btn');
-    if (!container) return;
+  function computeGoogleButtonWidth(btnEl) {
+    const wrapEl = document.getElementById('google-signin-wrap');
+    const containerWidth = btnEl.clientWidth || (wrapEl ? wrapEl.clientWidth : 0);
+    return Math.min(380, Math.max(220, Math.floor(containerWidth || (window.innerWidth - 70) || 320)));
+  }
+
+  function renderGoogleButton() {
+    if (!isGoogleSignInVisible()) return;
+    if (!(window.google && window.google.accounts && window.google.accounts.id)) return;
+    const btnEl = document.getElementById('google-signin-btn');
+    if (!btnEl) return;
+
+    const targetWidth = computeGoogleButtonWidth(btnEl);
+    if (lastRenderedGoogleWidth === targetWidth && btnEl.childElementCount > 0) {
+      return;
+    }
+
+    lastRenderedGoogleWidth = targetWidth;
+    btnEl.innerHTML = '';
+    window.google.accounts.id.renderButton(btnEl, {
+      theme: 'outline',
+      size: 'large',
+      width: targetWidth,
+      text: 'continue_with',
+      locale: 'vi',
+    });
+  }
+
+  async function ensureGoogleSignInReady() {
+    if (!isGoogleSignInVisible()) return;
+    const btnEl = document.getElementById('google-signin-btn');
+    if (!btnEl) return;
     try {
       await loadGoogleGsiScript();
+      if (!isGoogleSignInVisible()) return;
       if (!(window.google && window.google.accounts && window.google.accounts.id)) return;
       if (!googleInitialized) {
         window.google.accounts.id.initialize({
@@ -231,16 +273,10 @@
         });
         googleInitialized = true;
       }
-      container.innerHTML = '';
-      window.google.accounts.id.renderButton(container, {
-        theme: 'outline',
-        size: 'large',
-        width: 380,
-        text: 'continue_with',
-        locale: 'vi',
-      });
+      renderGoogleButton();
     } catch (_) {
       googleScriptPromise = null;
+      lastRenderedGoogleWidth = 0;
       setErrorText('google-error', 'Không thể tải nút đăng nhập Google. Vui lòng thử lại sau.');
     }
   }
@@ -305,6 +341,9 @@
 
     clearAllAuthMessages();
     updateGoogleSectionVisibility();
+    if (isGoogleSignInVisible()) {
+      ensureGoogleSignInReady();
+    }
   }
 
   function resetClientUiState() {
@@ -1109,10 +1148,17 @@
       const authModalObserver = new window.MutationObserver(() => {
         if (authScreenEl.hidden) {
           clearResendCountdown();
+        } else if (isGoogleSignInVisible()) {
+          ensureGoogleSignInReady();
         }
       });
       authModalObserver.observe(authScreenEl, { attributes: true, attributeFilter: ['hidden'] });
     }
+    window.addEventListener('resize', () => {
+      if (isGoogleSignInVisible()) {
+        ensureGoogleSignInReady();
+      }
+    });
     document.getElementById('btn-logout')?.addEventListener('click', handleLogout);
     document.getElementById('btn-landing-logout')?.addEventListener('click', handleLogout);
     document.getElementById('btn-brand-landing')?.addEventListener('click', openLandingPreview);

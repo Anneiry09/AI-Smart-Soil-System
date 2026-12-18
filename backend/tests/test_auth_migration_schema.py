@@ -29,7 +29,7 @@ MIGRATION_0011_PATH = (
     Path(__file__).resolve().parents[1]
     / "alembic"
     / "versions"
-    / "0011_auth_verification_and_google_oauth.py"
+    / "0011_auth_otp_google_oauth.py"
 )
 
 
@@ -806,7 +806,7 @@ def test_migration_0011_upgrade_backfill_and_downgrade(test_engine, db_session):
     from alembic.runtime.migration import MigrationContext
 
     mod = _load_migration("migration_0011", MIGRATION_0011_PATH)
-    assert mod.revision == "0011_auth_verification_and_google_oauth"
+    assert mod.revision == "0011_auth_otp_google_oauth"
     assert mod.down_revision == "0010_auth_and_device_binding"
 
     orig_op = mod.op
@@ -861,3 +861,15 @@ def test_seed_default_admin_sets_email_verified_true(db_session, monkeypatch):
     admin = seed_default_admin(db_session)
     assert admin is not None
     assert admin.email_verified is True
+
+
+def test_all_alembic_revisions_fit_varchar_32():
+    from alembic.script import ScriptDirectory
+
+    script_dir = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "alembic"))
+    revisions = list(script_dir.walk_revisions())
+    assert revisions, "Không tìm thấy Alembic migration nào"
+    for rev in revisions:
+        assert len(rev.revision) <= 32, (
+            f"Revision {rev.revision!r} dài {len(rev.revision)} ký tự (> VARCHAR(32) của alembic_version.version_num)"
+        )

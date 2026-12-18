@@ -1,6 +1,6 @@
-"""auth_verification_and_google_oauth
+"""auth_otp_google_oauth
 
-Revision ID: 0011_auth_verification_and_google_oauth
+Revision ID: 0011_auth_otp_google_oauth
 Revises: 0010_auth_and_device_binding
 Create Date: 2026-12-18 09:35:00
 
@@ -10,7 +10,7 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
-revision: str = "0011_auth_verification_and_google_oauth"
+revision: str = "0011_auth_otp_google_oauth"
 down_revision: Union[str, Sequence[str], None] = "0010_auth_and_device_binding"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

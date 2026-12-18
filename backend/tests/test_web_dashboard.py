@@ -631,7 +631,7 @@ def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
 
 def test_web_auth_otp_forgot_password_and_google_contracts(client):
     html = client.get("/").text
-    assert "/static/css/dashboard.css?v=20261218c" in html
+    assert "/static/css/dashboard.css?v=20261218d" in html
     for script in (
         "core.js",
         "farmer_labels.js",
@@ -643,7 +643,7 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         "auth.js",
         "admin.js",
     ):
-        assert f"/static/js/{script}?v=20261218c" in html, f"Chưa bump cache-busting cho {script}"
+        assert f"/static/js/{script}?v=20261218d" in html, f"Chưa bump cache-busting cho {script}"
 
     assert 'id="auth-tab-register"' in html
     assert ">Tạo tài khoản<" in html[html.index('id="auth-tab-register"'):html.index('id="auth-tab-register"') + 120]
@@ -707,6 +707,9 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         "renderDeviceOwnershipState",
     ):
         assert symbol in auth_js, f"Thiếu symbol auth mới trong auth.js: {symbol}"
+
+    assert "width: 380," not in auth_js, "auth.js không được hardcode width: 380 trong renderButton"
+    assert "targetWidth" in auth_js and "clientWidth" in auth_js
 
     css = client.get("/static/css/dashboard.css").text
     for selector in (
