@@ -52,8 +52,10 @@ os.environ["ADMIN_SEED_EMAIL"] = ""
 os.environ["ADMIN_SEED_PASSWORD"] = ""
 
 from fastapi.testclient import TestClient  # noqa: E402
+from app.core.config import settings  # noqa: E402
 from app.core.database import Base, engine as app_engine, get_db  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
+from app.modules.auth import notifier  # noqa: E402
 from app.modules.auth.models import User  # noqa: E402
 import app.modules.farms.models  # noqa: E402, F401
 import app.modules.telemetry.models  # noqa: E402, F401
@@ -78,6 +80,8 @@ def test_api():
     Base.metadata.create_all(bind=test_engine)
     app.dependency_overrides[get_db] = override_get_db
 
+    orig_dispatch = notifier.dispatch_otp
+    orig_smtp_user, orig_smtp_pass = settings.SMTP_USERNAME, settings.SMTP_PASSWORD
     try:
         with TestingSessionLocal() as seed_db:
             seed_db.add(
@@ -87,9 +91,17 @@ def test_api():
                     full_name="Local Admin",
                     role="ADMIN",
                     is_active=True,
+                    email_verified=True,
                 )
             )
             seed_db.commit()
+
+        captured_otps: list[dict[str, str]] = []
+        notifier.dispatch_otp = lambda ch, dest, code, purpose: captured_otps.append(
+            {"channel": ch, "destination": dest, "code": code, "purpose": purpose}
+        )
+        settings.SMTP_USERNAME = "local-test@example.com"
+        settings.SMTP_PASSWORD = "local-test-password"
 
         with TestClient(app) as client:
             print("1. Testing health check...")
@@ -128,6 +140,16 @@ def test_api():
                 },
             )
             assert reg.status_code == 201, f"User register failed: {reg.text}"
+
+            verify = client.post(
+                "/api/v1/auth/verify-otp",
+                json={
+                    "identifier": "farmer.local@smartsoil.vn",
+                    "code": captured_otps[-1]["code"],
+                    "channel": "email",
+                },
+            )
+            assert verify.status_code == 200, f"User OTP verify failed: {verify.text}"
 
             user_login = client.post(
                 "/api/v1/auth/login",
@@ -182,6 +204,9 @@ def test_api():
 
             print("\nALL LOCAL POSTGRESQL TESTS PASSED SUCCESSFULLY!")
     finally:
+        notifier.dispatch_otp = orig_dispatch
+        settings.SMTP_USERNAME = orig_smtp_user
+        settings.SMTP_PASSWORD = orig_smtp_pass
         app.dependency_overrides.clear()
         app_engine.dispose()
         Base.metadata.drop_all(bind=test_engine)

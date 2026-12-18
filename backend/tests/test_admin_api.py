@@ -25,6 +25,7 @@ def _create_user_and_login(
         full_name=full_name,
         role=role,
         is_active=True,
+        email_verified=True,
     )
     db_session.add(user)
     db_session.commit()

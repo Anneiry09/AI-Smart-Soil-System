@@ -67,6 +67,7 @@ if not os.environ.get("JWT_SECRET_KEY", "").strip():
 os.environ["ADMIN_SEED_EMAIL"] = ""
 os.environ["ADMIN_SEED_PASSWORD"] = ""
 
+from app.core.config import settings  # noqa: E402
 from app.core.database import Base, engine as app_engine, get_db  # noqa: E402
 import app.modules.auth.models  # noqa: E402, F401
 import app.modules.farms.models  # noqa: E402, F401
@@ -117,7 +118,29 @@ def db_session(test_engine):
 
 
 @pytest.fixture()
-def client(test_engine, db_session):
+def captured_otps(monkeypatch):
+    """Chặn mọi lời gọi gửi OTP thật khi chạy test HTTP/API và bật sẵn cờ email/sms OTP."""
+    sent: list[dict[str, str]] = []
+
+    def _fake_dispatch(channel: str, destination: str, code: str, purpose: str) -> None:
+        sent.append(
+            {
+                "channel": channel,
+                "destination": destination,
+                "code": code,
+                "purpose": purpose,
+            }
+        )
+
+    monkeypatch.setattr("app.modules.auth.notifier.dispatch_otp", _fake_dispatch)
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "test@example.com")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "test-app-password")
+    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "test-speedsms-token")
+    yield sent
+
+
+@pytest.fixture()
+def client(test_engine, db_session, captured_otps):
     """TestClient với get_db trỏ hoàn toàn tới PostgreSQL test DB (mỗi request 1 session riêng)."""
     TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
@@ -130,6 +153,7 @@ def client(test_engine, db_session):
 
     app.dependency_overrides[get_db] = _override_get_db
     with TestClient(app) as c:
+        c.captured_otps = captured_otps
         yield c
     app.dependency_overrides.clear()
 
@@ -160,6 +184,7 @@ def create_auth_user(
     role: str = "USER",
     full_name: str = "Test Farmer",
     is_active: bool = True,
+    email_verified: bool = True,
 ) -> Tuple[User, Dict[str, str]]:
     """Tạo nhanh User kèm header Authorization Bearer JWT hợp lệ cho kiểm thử."""
     user = User(
@@ -168,6 +193,7 @@ def create_auth_user(
         full_name=full_name,
         role=role,
         is_active=is_active,
+        email_verified=email_verified,
         token_version=1,
     )
     db_session.add(user)

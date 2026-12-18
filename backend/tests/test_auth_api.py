@@ -22,7 +22,16 @@ def _register_sample_user(
     }
     if phone is not None:
         payload["phone"] = phone
-    return client.post("/api/v1/auth/register", json=payload)
+    reg_resp = client.post("/api/v1/auth/register", json=payload)
+    if reg_resp.status_code != 201:
+        return reg_resp
+    otp_code = client.captured_otps[-1]["code"]
+    verify_resp = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": email.strip().lower(), "code": otp_code, "channel": "email"},
+    )
+    assert verify_resp.status_code == 200, verify_resp.text
+    return verify_resp
 
 
 class TestSecurityHelpers:
@@ -60,7 +69,7 @@ class TestSecurityHelpers:
 class TestAuthRegisterAndLogin:
     def test_register_success_normalizes_email_and_hides_sensitive_fields(self, client, db_session):
         resp = _register_sample_user(client, email="  Farmer.An@Example.COM  ")
-        assert resp.status_code == 201, resp.text
+        assert resp.status_code == 200, resp.text
         data = resp.json()
 
         assert data["token_type"] == "bearer"
@@ -71,9 +80,13 @@ class TestAuthRegisterAndLogin:
         user_payload = data["user"]
         assert user_payload["email"] == "farmer.an@example.com"
         assert user_payload["full_name"] == "Nguyễn Văn An"
-        assert user_payload["phone"] == "0901234567"
+        assert user_payload["phone"] == "84901234567"
         assert user_payload["role"] == "USER"
         assert user_payload["is_active"] is True
+        assert user_payload["email_verified"] is True
+        assert user_payload["phone_verified"] is False
+        assert user_payload["preferred_otp_channel"] == "email"
+        assert user_payload["has_password"] is True
         assert "password_hash" not in user_payload
         assert "password" not in user_payload
         assert "token_version" not in user_payload
@@ -85,7 +98,7 @@ class TestAuthRegisterAndLogin:
 
     def test_register_duplicate_email_returns_409(self, client):
         first = _register_sample_user(client, email="dup@example.com")
-        assert first.status_code == 201
+        assert first.status_code == 200
 
         second = _register_sample_user(client, email="DUP@Example.COM")
         assert second.status_code == 409

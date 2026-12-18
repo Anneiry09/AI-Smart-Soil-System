@@ -75,6 +75,7 @@ def test_e2e_full_device_lending_lifecycle(client, db_session, monkeypatch):
         full_name="Quản trị viên Hệ thống",
         role="ADMIN",
         is_active=True,
+        email_verified=True,
         token_version=1,
     )
     db_session.add(admin)
@@ -158,7 +159,16 @@ def test_e2e_full_device_lending_lifecycle(client, db_session, monkeypatch):
         },
     )
     assert reg_a.status_code == 201, reg_a.text
-    user_a_id = reg_a.json()["user"]["id"]
+    verify_a = client.post(
+        "/api/v1/auth/verify-otp",
+        json={
+            "identifier": "farmer.a@smartsoil.vn",
+            "code": client.captured_otps[-1]["code"],
+            "channel": "email",
+        },
+    )
+    assert verify_a.status_code == 200, verify_a.text
+    user_a_id = verify_a.json()["user"]["id"]
 
     login_a = client.post(
         "/api/v1/auth/login",
@@ -188,8 +198,17 @@ def test_e2e_full_device_lending_lifecycle(client, db_session, monkeypatch):
         },
     )
     assert reg_b.status_code == 201, reg_b.text
-    user_b_id = reg_b.json()["user"]["id"]
-    headers_b = {"Authorization": f"Bearer {reg_b.json()['access_token']}"}
+    verify_b = client.post(
+        "/api/v1/auth/verify-otp",
+        json={
+            "identifier": "farmer.b@smartsoil.vn",
+            "code": client.captured_otps[-1]["code"],
+            "channel": "email",
+        },
+    )
+    assert verify_b.status_code == 200, verify_b.text
+    user_b_id = verify_b.json()["user"]["id"]
+    headers_b = {"Authorization": f"Bearer {verify_b.json()['access_token']}"}
 
     claim_b_blocked = client.post(
         "/api/v1/devices/claim",

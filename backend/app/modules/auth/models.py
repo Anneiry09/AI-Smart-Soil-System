@@ -45,6 +45,10 @@ class User(Base):
         Index("uq_users_phone_not_null", "phone", unique=True, postgresql_where=text("phone IS NOT NULL")),
     )
 
+    @property
+    def has_password(self) -> bool:
+        return bool(self.password_hash)
+
 
 class AuthOtpCode(Base):
     __tablename__ = "auth_otp_codes"

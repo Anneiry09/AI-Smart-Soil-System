@@ -1,4 +1,6 @@
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+import math
+from typing import Literal, Optional
 
 from fastapi import HTTPException, status
 from sqlalchemy import func
@@ -10,16 +12,238 @@ from app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_jwt_token,
+    generate_otp_code,
+    hash_otp_code,
     hash_password,
+    mask_email,
+    mask_phone,
+    normalize_vn_phone,
+    verify_otp_code,
     verify_password,
 )
-from app.modules.auth.models import User
+from app.modules.auth import notifier
+from app.modules.auth.models import AuthOtpCode, User
 from app.modules.auth.schemas import (
+    AuthConfigResponse,
     AuthTokenResponse,
+    OtpChallengeResponse,
+    ResendOtpRequest,
+    UpdatePreferencesRequest,
     UserLoginRequest,
     UserProfileResponse,
     UserRegisterRequest,
+    VerifyOtpRequest,
 )
+
+
+def get_auth_config() -> AuthConfigResponse:
+    """Trả về khả năng xác thực đang bật (Email/SMS OTP, Google OAuth) mà không lộ bí mật."""
+    return AuthConfigResponse(
+        email_enabled=settings.email_otp_enabled,
+        sms_enabled=settings.sms_otp_enabled,
+        google_enabled=settings.google_oauth_enabled,
+        google_web_client_id=settings.GOOGLE_WEB_CLIENT_ID or None,
+        otp_expire_seconds=settings.OTP_EXPIRE_SECONDS,
+    )
+
+
+def _ensure_channel_enabled(channel: Literal["email", "sms"]) -> None:
+    if channel == "email" and not settings.email_otp_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Dịch vụ xác thực qua Email hiện chưa được kích hoạt.",
+        )
+    if channel == "sms" and not settings.sms_otp_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Dịch vụ xác thực qua SMS hiện chưa được kích hoạt.",
+        )
+
+
+def _mask_destination(channel: Literal["email", "sms"], destination: str) -> str:
+    return mask_email(destination) if channel == "email" else mask_phone(destination)
+
+
+def _build_otp_challenge_response(
+    channel: Literal["email", "sms"],
+    destination: str,
+    message: str,
+) -> OtpChallengeResponse:
+    return OtpChallengeResponse(
+        requires_verification=True,
+        channel=channel,
+        masked_destination=_mask_destination(channel, destination),
+        expires_in_seconds=settings.OTP_EXPIRE_SECONDS,
+        resend_after_seconds=settings.OTP_RESEND_COOLDOWN_SECONDS,
+        message=message,
+    )
+
+
+def _find_user_by_identifier(db: Session, identifier: str) -> Optional[User]:
+    cleaned = (identifier or "").strip()
+    if not cleaned:
+        return None
+    if "@" in cleaned:
+        return db.query(User).filter(func.lower(User.email) == cleaned.lower()).first()
+    try:
+        normalized_phone = normalize_vn_phone(cleaned)
+    except ValueError:
+        return None
+    return db.query(User).filter(User.phone == normalized_phone).first()
+
+
+def _resolve_channel_destination(user: User, channel: Literal["email", "sms"]) -> Optional[str]:
+    if channel == "email":
+        return user.email.strip().lower() if user.email else None
+    return user.phone if user.phone else None
+
+
+def create_and_send_otp(
+    db: Session,
+    user: User,
+    purpose: Literal["REGISTER", "RESET_PASSWORD"],
+    channel: Literal["email", "sms"],
+    destination: str,
+) -> AuthOtpCode:
+    """Sinh mã OTP 6 số, kiểm tra cooldown/giới hạn giờ, lưu hash vào DB và gửi qua notifier."""
+    now = datetime.now(timezone.utc)
+
+    latest = (
+        db.query(AuthOtpCode)
+        .filter(
+            AuthOtpCode.destination == destination,
+            AuthOtpCode.purpose == purpose,
+        )
+        .order_by(AuthOtpCode.created_at.desc(), AuthOtpCode.id.desc())
+        .first()
+    )
+    if latest is not None:
+        elapsed = (now - latest.created_at).total_seconds()
+        if elapsed < settings.OTP_RESEND_COOLDOWN_SECONDS:
+            remaining = max(1, math.ceil(settings.OTP_RESEND_COOLDOWN_SECONDS - elapsed))
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Vui lòng đợi {remaining} giây trước khi yêu cầu gửi lại mã OTP.",
+                headers={"Retry-After": str(remaining)},
+            )
+
+    one_hour_ago = now - timedelta(seconds=3600)
+    hourly_count = (
+        db.query(func.count(AuthOtpCode.id))
+        .filter(
+            AuthOtpCode.destination == destination,
+            AuthOtpCode.created_at >= one_hour_ago,
+        )
+        .scalar()
+        or 0
+    )
+    if hourly_count >= settings.OTP_MAX_SENDS_PER_HOUR:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Bạn đã vượt quá giới hạn số lần gửi mã OTP trong 1 giờ. Vui lòng thử lại sau.",
+        )
+
+    db.query(AuthOtpCode).filter(
+        AuthOtpCode.user_id == user.id,
+        AuthOtpCode.purpose == purpose,
+        AuthOtpCode.consumed_at.is_(None),
+    ).update({"consumed_at": now}, synchronize_session=False)
+
+    code = generate_otp_code()
+    otp_row = AuthOtpCode(
+        user_id=user.id,
+        purpose=purpose,
+        channel=channel,
+        destination=destination,
+        code_hash=hash_otp_code(purpose, destination, code),
+        attempts=0,
+        max_attempts=settings.OTP_MAX_ATTEMPTS,
+        expires_at=now + timedelta(seconds=settings.OTP_EXPIRE_SECONDS),
+        consumed_at=None,
+        created_at=now,
+    )
+    db.add(otp_row)
+    db.flush()
+    db.commit()
+
+    try:
+        notifier.dispatch_otp(channel, destination, code, purpose)
+    except RuntimeError:
+        otp_row.consumed_at = datetime.now(timezone.utc)
+        db.add(otp_row)
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Không thể gửi mã OTP vào lúc này. Vui lòng thử lại sau.",
+        )
+
+    return otp_row
+
+
+def verify_and_consume_otp(
+    db: Session,
+    user: User,
+    purpose: Literal["REGISTER", "RESET_PASSWORD"],
+    channel: Literal["email", "sms"],
+    destination: str,
+    code: str,
+) -> AuthOtpCode:
+    """Xác thực mã OTP với khóa dòng PostgreSQL và đánh dấu consumed_at ngay khi khớp."""
+    now = datetime.now(timezone.utc)
+    otp = (
+        db.query(AuthOtpCode)
+        .filter(
+            AuthOtpCode.user_id == user.id,
+            AuthOtpCode.purpose == purpose,
+            AuthOtpCode.channel == channel,
+            AuthOtpCode.destination == destination,
+            AuthOtpCode.consumed_at.is_(None),
+        )
+        .order_by(AuthOtpCode.created_at.desc(), AuthOtpCode.id.desc())
+        .with_for_update()
+        .first()
+    )
+    if otp is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mã OTP không hợp lệ hoặc đã hết hạn.",
+        )
+
+    if otp.expires_at <= now:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mã OTP đã hết hạn. Vui lòng yêu cầu gửi mã mới.",
+        )
+
+    if otp.attempts >= otp.max_attempts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mã OTP đã bị vô hiệu hóa do nhập sai quá số lần cho phép. Vui lòng yêu cầu gửi mã mới.",
+        )
+
+    if not verify_otp_code(purpose, destination, code, otp.code_hash):
+        otp.attempts += 1
+        if otp.attempts >= otp.max_attempts:
+            otp.consumed_at = now
+            db.add(otp)
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Mã OTP đã bị vô hiệu hóa do nhập sai quá số lần cho phép. Vui lòng yêu cầu gửi mã mới.",
+            )
+        db.add(otp)
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mã OTP không chính xác.",
+        )
+
+    otp.consumed_at = now
+    db.add(otp)
+    db.flush()
+    return otp
 
 
 def _build_auth_token_response(user: User) -> AuthTokenResponse:
@@ -41,44 +265,178 @@ def _build_auth_token_response(user: User) -> AuthTokenResponse:
     )
 
 
-def register_user(db: Session, payload: UserRegisterRequest) -> AuthTokenResponse:
-    """Đăng ký tài khoản USER mới và cấp ngay cặp JWT Access/Refresh Token."""
+def register_user(db: Session, payload: UserRegisterRequest) -> OtpChallengeResponse:
+    """Đăng ký tài khoản USER mới (chưa xác thực) và gửi mã OTP 6 số qua Email hoặc SMS."""
+    channel = payload.verification_channel
+    _ensure_channel_enabled(channel)
+    if channel == "sms" and not payload.phone:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Vui lòng cung cấp số điện thoại Việt Nam khi chọn xác thực qua SMS.",
+        )
+
     normalized_email = payload.email.strip().lower()
     existing = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if existing is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Email này đã được đăng ký sử dụng.",
+        if existing.email_verified or existing.phone_verified:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email này đã được đăng ký sử dụng.",
+            )
+        if payload.phone:
+            phone_owner = (
+                db.query(User)
+                .filter(User.phone == payload.phone, User.id != existing.id)
+                .first()
+            )
+            if phone_owner is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Số điện thoại này đã được đăng ký sử dụng.",
+                )
+        existing.full_name = payload.full_name.strip()
+        existing.password_hash = hash_password(payload.password)
+        existing.phone = payload.phone
+        existing.preferred_otp_channel = channel
+        user = existing
+        db.add(user)
+    else:
+        if payload.phone:
+            phone_owner = db.query(User).filter(User.phone == payload.phone).first()
+            if phone_owner is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Số điện thoại này đã được đăng ký sử dụng.",
+                )
+        user = User(
+            email=normalized_email,
+            password_hash=hash_password(payload.password),
+            full_name=payload.full_name.strip(),
+            phone=payload.phone,
+            role="USER",
+            is_active=True,
+            email_verified=False,
+            phone_verified=False,
+            preferred_otp_channel=channel,
+            token_version=1,
         )
+        db.add(user)
 
-    user = User(
-        email=normalized_email,
-        password_hash=hash_password(payload.password),
-        full_name=payload.full_name.strip(),
-        phone=payload.phone,
-        role="USER",
-        is_active=True,
-        token_version=1,
-    )
-    db.add(user)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Email này đã được đăng ký sử dụng.",
+            detail="Email hoặc số điện thoại này đã được đăng ký sử dụng.",
         )
 
+    destination = normalized_email if channel == "email" else payload.phone
+    assert destination is not None
+    create_and_send_otp(db, user, "REGISTER", channel, destination)
+    return _build_otp_challenge_response(
+        channel=channel,
+        destination=destination,
+        message="Mã xác thực OTP 6 số đã được gửi. Vui lòng kiểm tra để hoàn tất đăng ký.",
+    )
+
+
+def verify_registration_otp(db: Session, payload: VerifyOtpRequest) -> AuthTokenResponse:
+    """Xác thực mã OTP đăng ký, kích hoạt trạng thái email_verified/phone_verified và cấp JWT."""
+    user = _find_user_by_identifier(db, payload.identifier)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mã OTP không hợp lệ hoặc đã hết hạn.",
+        )
+
+    destination = _resolve_channel_destination(user, payload.channel)
+    if not destination:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mã OTP không hợp lệ hoặc đã hết hạn.",
+        )
+
+    verify_and_consume_otp(db, user, "REGISTER", payload.channel, destination, payload.code)
+    if payload.channel == "email":
+        user.email_verified = True
+    else:
+        user.phone_verified = True
+
+    db.add(user)
+    db.commit()
     db.refresh(user)
     return _build_auth_token_response(user)
 
 
+def resend_otp(db: Session, payload: ResendOtpRequest) -> OtpChallengeResponse:
+    """Gửi lại mã OTP cho REGISTER hoặc RESET_PASSWORD (có giới hạn cooldown & 5 lần/giờ)."""
+    _ensure_channel_enabled(payload.channel)
+    user = _find_user_by_identifier(db, payload.identifier)
+
+    if payload.purpose == "REGISTER":
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Không tìm thấy tài khoản tương ứng.",
+            )
+        if user.email_verified or user.phone_verified:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tài khoản này đã được xác thực.",
+            )
+        destination = _resolve_channel_destination(user, payload.channel)
+        if not destination:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Tài khoản chưa có số điện thoại để gửi mã OTP qua SMS.",
+            )
+        create_and_send_otp(db, user, "REGISTER", payload.channel, destination)
+        return _build_otp_challenge_response(
+            channel=payload.channel,
+            destination=destination,
+            message="Mã xác thực OTP mới đã được gửi.",
+        )
+
+    generic_msg = "Nếu thông tin khớp với tài khoản đang hoạt động, mã OTP 6 số có hiệu lực 5 phút đã được gửi."
+    if user is not None and user.is_active:
+        destination = _resolve_channel_destination(user, payload.channel)
+        if destination:
+            create_and_send_otp(db, user, "RESET_PASSWORD", payload.channel, destination)
+            return _build_otp_challenge_response(
+                channel=payload.channel,
+                destination=destination,
+                message="Mã OTP khôi phục mật khẩu mới đã được gửi.",
+            )
+    return _build_otp_challenge_response(
+        channel=payload.channel,
+        destination=payload.identifier.strip(),
+        message=generic_msg,
+    )
+
+
+def update_user_preferences(
+    db: Session,
+    user: User,
+    payload: UpdatePreferencesRequest,
+) -> UserProfileResponse:
+    """Cập nhật kênh nhận OTP/thông báo ưa thích của người dùng đang đăng nhập."""
+    user.preferred_otp_channel = payload.preferred_otp_channel
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return UserProfileResponse.model_validate(user)
+
+
 def authenticate_user(db: Session, payload: UserLoginRequest) -> AuthTokenResponse:
-    """Xác thực email & mật khẩu, kiểm tra trạng thái hoạt động và cấp cặp JWT."""
+    """Xác thực email & mật khẩu, kiểm tra trạng thái hoạt động/xác thực và cấp cặp JWT."""
     normalized_email = (payload.email or "").strip().lower()
     user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
-    if user is None or not verify_password(payload.password or "", user.password_hash):
+    if (
+        user is None
+        or not user.password_hash
+        or not verify_password(payload.password or "", user.password_hash)
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Email hoặc mật khẩu không chính xác.",
@@ -88,6 +446,12 @@ def authenticate_user(db: Session, payload: UserLoginRequest) -> AuthTokenRespon
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tài khoản đã bị khóa hoặc vô hiệu hóa.",
+        )
+
+    if not (user.email_verified or user.phone_verified):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tài khoản chưa được xác thực. Vui lòng nhập mã OTP gửi qua Email hoặc SMS.",
         )
 
     return _build_auth_token_response(user)

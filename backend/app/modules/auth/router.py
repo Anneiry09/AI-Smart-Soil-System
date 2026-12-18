@@ -7,27 +7,54 @@ from app.core.database import get_db
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
 from app.modules.auth.schemas import (
+    AuthConfigResponse,
     AuthTokenResponse,
     LogoutRequest,
+    OtpChallengeResponse,
     RefreshTokenRequest,
+    ResendOtpRequest,
+    UpdatePreferencesRequest,
     UserLoginRequest,
     UserProfileResponse,
     UserRegisterRequest,
+    VerifyOtpRequest,
 )
 from app.modules.auth.service import (
     authenticate_user,
+    get_auth_config,
     logout_user,
     refresh_user_tokens,
     register_user,
+    resend_otp,
+    update_user_preferences,
+    verify_registration_otp,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
-@router.post("/register", status_code=status.HTTP_201_CREATED, response_model=AuthTokenResponse)
+@router.get("/config", status_code=status.HTTP_200_OK, response_model=AuthConfigResponse)
+def get_auth_config_endpoint():
+    """Lấy cấu hình khả năng xác thực công khai (Email/SMS OTP, Google OAuth)."""
+    return get_auth_config()
+
+
+@router.post("/register", status_code=status.HTTP_201_CREATED, response_model=OtpChallengeResponse)
 def register_endpoint(payload: UserRegisterRequest, db: Session = Depends(get_db)):
-    """Đăng ký tài khoản nông hộ mới."""
+    """Đăng ký tài khoản nông hộ mới và gửi mã OTP xác thực qua Email hoặc SMS."""
     return register_user(db, payload)
+
+
+@router.post("/verify-otp", status_code=status.HTTP_200_OK, response_model=AuthTokenResponse)
+def verify_otp_endpoint(payload: VerifyOtpRequest, db: Session = Depends(get_db)):
+    """Xác thực mã OTP 6 số sau đăng ký để kích hoạt tài khoản và nhận JWT."""
+    return verify_registration_otp(db, payload)
+
+
+@router.post("/resend-otp", status_code=status.HTTP_200_OK, response_model=OtpChallengeResponse)
+def resend_otp_endpoint(payload: ResendOtpRequest, db: Session = Depends(get_db)):
+    """Gửi lại mã OTP xác thực đăng ký hoặc khôi phục mật khẩu (có giới hạn tần suất)."""
+    return resend_otp(db, payload)
 
 
 @router.post("/login", status_code=status.HTTP_200_OK, response_model=AuthTokenResponse)
@@ -57,3 +84,13 @@ def logout_endpoint(
 def get_me_endpoint(current_user: User = Depends(get_current_user)):
     """Lấy hồ sơ tài khoản đang đăng nhập."""
     return UserProfileResponse.model_validate(current_user)
+
+
+@router.patch("/preferences", status_code=status.HTTP_200_OK, response_model=UserProfileResponse)
+def update_preferences_endpoint(
+    payload: UpdatePreferencesRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Cập nhật kênh nhận OTP ưa thích (email hoặc sms)."""
+    return update_user_preferences(db, current_user, payload)

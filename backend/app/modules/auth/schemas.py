@@ -1,8 +1,10 @@
 from datetime import datetime
 import re
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.core.security import normalize_vn_phone
 
 _EMAIL_REGEX = re.compile(
     r"^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
@@ -14,6 +16,7 @@ class UserRegisterRequest(BaseModel):
     password: str = Field(..., min_length=8, max_length=128)
     full_name: str = Field(..., min_length=1, max_length=120)
     phone: Optional[str] = Field(None, max_length=30)
+    verification_channel: Literal["email", "sms"] = "email"
 
     @field_validator("email", mode="before")
     @classmethod
@@ -53,7 +56,9 @@ class UserRegisterRequest(BaseModel):
         if v is None:
             return None
         cleaned = v.strip()
-        return cleaned or None
+        if not cleaned:
+            return None
+        return normalize_vn_phone(cleaned)
 
 
 class UserLoginRequest(BaseModel):
@@ -78,6 +83,10 @@ class UserProfileResponse(BaseModel):
     phone: Optional[str] = None
     role: str
     is_active: bool
+    email_verified: bool
+    phone_verified: bool
+    preferred_otp_channel: str
+    has_password: bool
     created_at: datetime
 
 
@@ -87,3 +96,50 @@ class AuthTokenResponse(BaseModel):
     token_type: str = "bearer"
     expires_in: int
     user: UserProfileResponse
+
+
+class AuthConfigResponse(BaseModel):
+    email_enabled: bool
+    sms_enabled: bool
+    google_enabled: bool
+    google_web_client_id: Optional[str] = None
+    otp_expire_seconds: int
+
+
+class OtpChallengeResponse(BaseModel):
+    requires_verification: bool = True
+    channel: Literal["email", "sms"]
+    masked_destination: str
+    expires_in_seconds: int
+    resend_after_seconds: int
+    message: str
+
+
+class VerifyOtpRequest(BaseModel):
+    identifier: str = Field(..., min_length=1, max_length=255)
+    code: str = Field(..., min_length=6, max_length=6)
+    channel: Literal["email", "sms"]
+
+    @field_validator("identifier", "code", mode="before")
+    @classmethod
+    def _strip_text(cls, v: object) -> object:
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
+
+class ResendOtpRequest(BaseModel):
+    identifier: str = Field(..., min_length=1, max_length=255)
+    purpose: Literal["REGISTER", "RESET_PASSWORD"]
+    channel: Literal["email", "sms"]
+
+    @field_validator("identifier", mode="before")
+    @classmethod
+    def _strip_identifier(cls, v: object) -> object:
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
+
+class UpdatePreferencesRequest(BaseModel):
+    preferred_otp_channel: Literal["email", "sms"]

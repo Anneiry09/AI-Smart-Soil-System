@@ -1,5 +1,6 @@
 """Unit tests for OTP/phone security helpers, auth config flags, and SMTP/SpeedSMS notifiers."""
 
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import hashlib
 import hmac
@@ -18,6 +19,7 @@ from app.core.security import (
     normalize_vn_phone,
     verify_otp_code,
 )
+from app.modules.auth.models import AuthOtpCode, User
 from app.modules.auth.notifier import (
     dispatch_otp,
     send_email_otp,
@@ -363,3 +365,483 @@ def test_dispatch_otp_routing(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(ValueError):
         dispatch_otp("zalo", "84901234567", "111222", "REGISTER")
+
+
+# ---------------------------------------------------------------------------
+# Part 2: Registration OTP Gate, Verify/Resend, Login Guard, Config & Prefs
+# ---------------------------------------------------------------------------
+
+
+def test_auth_config_endpoint_reflects_settings(client, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "sender@example.com")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "app-pass")
+    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "")
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", ["web-id.apps.googleusercontent.com"])
+    monkeypatch.setattr(settings, "GOOGLE_WEB_CLIENT_ID", "web-id.apps.googleusercontent.com")
+    monkeypatch.setattr(settings, "OTP_EXPIRE_SECONDS", 300)
+
+    resp = client.get("/api/v1/auth/config")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "email_enabled": True,
+        "sms_enabled": False,
+        "google_enabled": True,
+        "google_web_client_id": "web-id.apps.googleusercontent.com",
+        "otp_expire_seconds": 300,
+    }
+
+
+def test_register_email_and_verify_otp_flow(client, db_session, captured_otps) -> None:
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "  Anneiry@Example.COM ",
+            "password": "StrongPassword#1",
+            "full_name": "Nguyễn An",
+            "verification_channel": "email",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    body = reg.json()
+    assert body["requires_verification"] is True
+    assert body["channel"] == "email"
+    assert body["masked_destination"] == "an***@example.com"
+    assert body["expires_in_seconds"] == 300
+    assert body["resend_after_seconds"] == 60
+    assert "access_token" not in body
+
+    assert len(captured_otps) == 1
+    sent = captured_otps[0]
+    assert sent["channel"] == "email"
+    assert sent["destination"] == "anneiry@example.com"
+    assert sent["purpose"] == "REGISTER"
+    assert len(sent["code"]) == 6 and sent["code"].isdigit()
+
+    # Plaintext OTP must NEVER be stored in PostgreSQL
+    otp_row = db_session.query(AuthOtpCode).filter(AuthOtpCode.destination == "anneiry@example.com").one()
+    assert otp_row.code_hash != sent["code"]
+    assert len(otp_row.code_hash) == 64
+
+    verify = client.post(
+        "/api/v1/auth/verify-otp",
+        json={
+            "identifier": "ANNEIRY@example.com",
+            "code": sent["code"],
+            "channel": "email",
+        },
+    )
+    assert verify.status_code == 200, verify.text
+    tokens = verify.json()
+    assert tokens["token_type"] == "bearer"
+    assert len(tokens["access_token"]) > 20
+    assert tokens["user"]["email"] == "anneiry@example.com"
+    assert tokens["user"]["email_verified"] is True
+    assert tokens["user"]["phone_verified"] is False
+    assert tokens["user"]["preferred_otp_channel"] == "email"
+    assert tokens["user"]["has_password"] is True
+
+
+def test_register_sms_and_verify_otp_flow(client, captured_otps) -> None:
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "sms.farmer@example.com",
+            "password": "StrongPassword#1",
+            "full_name": "Nông Dân SMS",
+            "phone": "0901 234 567",
+            "verification_channel": "sms",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    body = reg.json()
+    assert body["requires_verification"] is True
+    assert body["channel"] == "sms"
+    assert body["masked_destination"] == "8490***567"
+
+    assert len(captured_otps) == 1
+    sent = captured_otps[0]
+    assert sent["channel"] == "sms"
+    assert sent["destination"] == "84901234567"
+    assert sent["purpose"] == "REGISTER"
+
+    # Verify using phone identifier (raw VN format accepted & normalized)
+    verify = client.post(
+        "/api/v1/auth/verify-otp",
+        json={
+            "identifier": "+84 901-234-567",
+            "code": sent["code"],
+            "channel": "sms",
+        },
+    )
+    assert verify.status_code == 200, verify.text
+    user = verify.json()["user"]
+    assert user["phone"] == "84901234567"
+    assert user["phone_verified"] is True
+    assert user["email_verified"] is False
+    assert user["preferred_otp_channel"] == "sms"
+    assert user["has_password"] is True
+
+
+def test_register_sms_without_phone_and_invalid_phone_returns_422(client) -> None:
+    no_phone = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "nophone@example.com",
+            "password": "StrongPassword#1",
+            "full_name": "No Phone",
+            "verification_channel": "sms",
+        },
+    )
+    assert no_phone.status_code == 422
+
+    bad_phone = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "badphone@example.com",
+            "password": "StrongPassword#1",
+            "full_name": "Bad Phone",
+            "phone": "0123456789",
+            "verification_channel": "email",
+        },
+    )
+    assert bad_phone.status_code == 422
+
+
+def test_register_disabled_channel_returns_503(client, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "")
+    resp_email = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "disabled.email@example.com",
+            "password": "StrongPassword#1",
+            "full_name": "Test",
+            "verification_channel": "email",
+        },
+    )
+    assert resp_email.status_code == 503
+
+    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "")
+    resp_sms = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "disabled.sms@example.com",
+            "password": "StrongPassword#1",
+            "full_name": "Test",
+            "phone": "0901234567",
+            "verification_channel": "sms",
+        },
+    )
+    assert resp_sms.status_code == 503
+
+
+def test_abandoned_unverified_reregistration_reuses_pending_user(client, db_session, captured_otps) -> None:
+    first = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "pending@example.com",
+            "password": "OldPassword#1",
+            "full_name": "Old Name",
+            "verification_channel": "email",
+        },
+    )
+    assert first.status_code == 201
+    first_code = captured_otps[-1]["code"]
+    pending_user = db_session.query(User).filter(User.email == "pending@example.com").one()
+    original_id = pending_user.id
+
+    # Within 60s cooldown -> 429 with Retry-After, no new OTP
+    too_soon = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "pending@example.com",
+            "password": "NewPassword#2",
+            "full_name": "New Name",
+            "verification_channel": "email",
+        },
+    )
+    assert too_soon.status_code == 429
+    assert int(too_soon.headers["Retry-After"]) >= 1
+    assert len(captured_otps) == 1
+
+    # Advance past 60s cooldown
+    otp_row = db_session.query(AuthOtpCode).filter(AuthOtpCode.user_id == original_id).one()
+    otp_row.created_at = datetime.now(timezone.utc) - timedelta(seconds=65)
+    db_session.commit()
+
+    second = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "pending@example.com",
+            "password": "NewPassword#2",
+            "full_name": "Updated Name",
+            "phone": "0912345678",
+            "verification_channel": "email",
+        },
+    )
+    assert second.status_code == 201, second.text
+    assert len(captured_otps) == 2
+    second_code = captured_otps[-1]["code"]
+
+    db_session.expire_all()
+    assert db_session.query(User).filter(User.email == "pending@example.com").count() == 1
+    reused_user = db_session.query(User).filter(User.email == "pending@example.com").one()
+    assert reused_user.id == original_id
+    assert reused_user.full_name == "Updated Name"
+    assert reused_user.phone == "84912345678"
+
+    # Old OTP invalidated
+    old_verify = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": "pending@example.com", "code": first_code, "channel": "email"},
+    )
+    assert old_verify.status_code == 400
+
+    # New OTP works
+    new_verify = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": "pending@example.com", "code": second_code, "channel": "email"},
+    )
+    assert new_verify.status_code == 200
+
+
+def test_verified_duplicate_email_and_duplicate_phone_return_409(client, captured_otps) -> None:
+    r1 = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "owner1@example.com",
+            "password": "Password#123",
+            "full_name": "Owner 1",
+            "phone": "0905551111",
+        },
+    )
+    assert r1.status_code == 201
+    v1 = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": "owner1@example.com", "code": captured_otps[-1]["code"], "channel": "email"},
+    )
+    assert v1.status_code == 200
+
+    # Duplicate verified email -> 409
+    dup_email = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "OWNER1@example.com",
+            "password": "Password#123",
+            "full_name": "Clone",
+        },
+    )
+    assert dup_email.status_code == 409
+
+    # Duplicate verified phone -> 409
+    dup_phone = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "owner2@example.com",
+            "password": "Password#123",
+            "full_name": "Owner 2",
+            "phone": "+84 905-551-111",
+        },
+    )
+    assert dup_phone.status_code == 409
+
+
+def test_resend_cooldown_and_hourly_cap(client, db_session, captured_otps) -> None:
+    r = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "ratelimit@example.com",
+            "password": "Password#123",
+            "full_name": "Rate Limit",
+        },
+    )
+    assert r.status_code == 201
+    assert len(captured_otps) == 1
+
+    # Immediate resend -> 429 with Retry-After
+    early = client.post(
+        "/api/v1/auth/resend-otp",
+        json={"identifier": "ratelimit@example.com", "purpose": "REGISTER", "channel": "email"},
+    )
+    assert early.status_code == 429
+    assert "Retry-After" in early.headers
+    assert int(early.headers["Retry-After"]) >= 1
+    assert len(captured_otps) == 1
+
+    # Send 4 more times (total 5/hour), backdating each previous OTP by 65s
+    for i in range(4):
+        rows = db_session.query(AuthOtpCode).filter(AuthOtpCode.destination == "ratelimit@example.com").all()
+        for row in rows:
+            row.created_at = row.created_at - timedelta(seconds=65)
+        db_session.commit()
+
+        res = client.post(
+            "/api/v1/auth/resend-otp",
+            json={"identifier": "ratelimit@example.com", "purpose": "REGISTER", "channel": "email"},
+        )
+        assert res.status_code == 200, f"Send #{i + 2} failed: {res.text}"
+
+    assert len(captured_otps) == 5
+
+    # Backdate latest past 60s cooldown, but all 5 remain within 3600s -> 6th blocked 429
+    rows = db_session.query(AuthOtpCode).filter(AuthOtpCode.destination == "ratelimit@example.com").all()
+    for row in rows:
+        row.created_at = row.created_at - timedelta(seconds=65)
+    db_session.commit()
+
+    sixth = client.post(
+        "/api/v1/auth/resend-otp",
+        json={"identifier": "ratelimit@example.com", "purpose": "REGISTER", "channel": "email"},
+    )
+    assert sixth.status_code == 429
+    assert len(captured_otps) == 5
+
+
+def test_five_wrong_otp_attempts_invalidates_code(client, db_session, captured_otps) -> None:
+    r = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "brute@example.com",
+            "password": "Password#123",
+            "full_name": "Brute Test",
+        },
+    )
+    assert r.status_code == 201
+    real_code = captured_otps[-1]["code"]
+    wrong_code = "000000" if real_code != "000000" else "999999"
+
+    for _ in range(5):
+        bad = client.post(
+            "/api/v1/auth/verify-otp",
+            json={"identifier": "brute@example.com", "code": wrong_code, "channel": "email"},
+        )
+        assert bad.status_code == 400
+
+    # Code must now be consumed and even the real code fails
+    db_session.expire_all()
+    otp_row = db_session.query(AuthOtpCode).filter(AuthOtpCode.destination == "brute@example.com").one()
+    assert otp_row.attempts == 5
+    assert otp_row.consumed_at is not None
+
+    late_real = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": "brute@example.com", "code": real_code, "channel": "email"},
+    )
+    assert late_real.status_code == 400
+
+
+def test_expired_and_replayed_otp_rejected(client, db_session, captured_otps) -> None:
+    # 1. Expired OTP
+    r1 = client.post(
+        "/api/v1/auth/register",
+        json={"email": "expired@example.com", "password": "Password#123", "full_name": "Exp"},
+    )
+    assert r1.status_code == 201
+    exp_code = captured_otps[-1]["code"]
+    otp_row = db_session.query(AuthOtpCode).filter(AuthOtpCode.destination == "expired@example.com").one()
+    otp_row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db_session.commit()
+
+    exp_resp = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": "expired@example.com", "code": exp_code, "channel": "email"},
+    )
+    assert exp_resp.status_code == 400
+
+    # 2. Replay consumed OTP
+    r2 = client.post(
+        "/api/v1/auth/register",
+        json={"email": "replay@example.com", "password": "Password#123", "full_name": "Replay"},
+    )
+    assert r2.status_code == 201
+    rep_code = captured_otps[-1]["code"]
+    first_ok = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": "replay@example.com", "code": rep_code, "channel": "email"},
+    )
+    assert first_ok.status_code == 200
+
+    second_replay = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": "replay@example.com", "code": rep_code, "channel": "email"},
+    )
+    assert second_replay.status_code == 400
+
+
+def test_unverified_login_403_and_google_only_login_401(client, db_session, captured_otps) -> None:
+    r = client.post(
+        "/api/v1/auth/register",
+        json={"email": "unverified@example.com", "password": "Password#123", "full_name": "Unverified"},
+    )
+    assert r.status_code == 201
+
+    blocked = client.post(
+        "/api/v1/auth/login",
+        json={"email": "unverified@example.com", "password": "Password#123"},
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["detail"] == "Tài khoản chưa được xác thực. Vui lòng nhập mã OTP gửi qua Email hoặc SMS."
+
+    # Google-only user (password_hash is None) -> uniform 401 without crashing bcrypt
+    google_user = User(
+        email="googleonly@example.com",
+        password_hash=None,
+        full_name="Google User",
+        email_verified=True,
+        google_sub="google-sub-999",
+        is_active=True,
+    )
+    db_session.add(google_user)
+    db_session.commit()
+
+    google_pw = client.post(
+        "/api/v1/auth/login",
+        json={"email": "googleonly@example.com", "password": "AnyPassword#123"},
+    )
+    assert google_pw.status_code == 401
+    assert google_pw.json()["detail"] == "Email hoặc mật khẩu không chính xác."
+
+
+def test_update_preferences_requires_auth_and_updates_channel(client, captured_otps) -> None:
+    unauth = client.patch("/api/v1/auth/preferences", json={"preferred_otp_channel": "sms"})
+    assert unauth.status_code == 401
+
+    r = client.post(
+        "/api/v1/auth/register",
+        json={"email": "prefs@example.com", "password": "Password#123", "full_name": "Prefs User"},
+    )
+    assert r.status_code == 201
+    tokens = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": "prefs@example.com", "code": captured_otps[-1]["code"], "channel": "email"},
+    ).json()
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    upd = client.patch("/api/v1/auth/preferences", json={"preferred_otp_channel": "sms"}, headers=headers)
+    assert upd.status_code == 200, upd.text
+    profile = upd.json()
+    assert profile["preferred_otp_channel"] == "sms"
+    assert profile["email_verified"] is True
+    assert profile["phone_verified"] is False
+    assert profile["has_password"] is True
+
+    me = client.get("/api/v1/auth/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["preferred_otp_channel"] == "sms"
+
+
+def test_notifier_failure_returns_502_and_marks_otp_consumed(client, db_session, monkeypatch) -> None:
+    def _boom(channel: str, destination: str, code: str, purpose: str) -> None:
+        raise RuntimeError("SMTP failed with SUPER_SECRET_TOKEN")
+
+    monkeypatch.setattr("app.modules.auth.notifier.dispatch_otp", _boom)
+
+    resp = client.post(
+        "/api/v1/auth/register",
+        json={"email": "boom@example.com", "password": "Password#123", "full_name": "Boom"},
+    )
+    assert resp.status_code == 502
+    assert "SUPER_SECRET_TOKEN" not in resp.text
+
+    otp_row = db_session.query(AuthOtpCode).filter(AuthOtpCode.destination == "boom@example.com").one()
+    assert otp_row.consumed_at is not None

@@ -30,7 +30,13 @@ def _register_user(
         },
     )
     assert resp.status_code == 201, resp.text
-    return resp.json()
+    otp_code = client.captured_otps[-1]["code"]
+    verify_resp = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": email.strip().lower(), "code": otp_code, "channel": "email"},
+    )
+    assert verify_resp.status_code == 200, verify_resp.text
+    return verify_resp.json()
 
 
 def _auth_headers(access_token: str) -> dict[str, str]:
