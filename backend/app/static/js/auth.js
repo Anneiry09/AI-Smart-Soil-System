@@ -2,9 +2,41 @@
   'use strict';
 
   const SD = window.SoilDashboard;
+  const GOOGLE_GSI_SRC = 'https://accounts.google.com/gsi/client';
+  const DEFAULT_AUTH_CONFIG = {
+    email_enabled: true,
+    sms_enabled: false,
+    google_enabled: false,
+    google_web_client_id: null,
+    otp_expire_seconds: 300,
+  };
+  const AUTH_FORM_IDS = {
+    login: 'login-form',
+    register: 'register-form',
+    otp: 'otp-verify-form',
+    forgot: 'forgot-password-form',
+    reset: 'reset-password-form',
+  };
+  const AUTH_ERROR_IDS = [
+    'login-error',
+    'register-error',
+    'otp-error',
+    'forgot-error',
+    'reset-error',
+    'google-error',
+  ];
+  const AUTH_NOTICE_IDS = ['login-notice', 'otp-notice', 'reset-notice'];
+
   let initialized = false;
   let isAuthSubmitting = false;
   let isClaimSubmitting = false;
+  let authConfig = { ...DEFAULT_AUTH_CONFIG };
+  let authConfigLoaded = false;
+  let currentAuthMode = 'login';
+  let pendingOtp = null;
+  let resendTimerId = null;
+  let googleScriptPromise = null;
+  let googleInitialized = false;
 
   function parseErrorMessage(data, fallback) {
     if (!data) return fallback;
@@ -30,13 +62,233 @@
     el.style.display = message ? 'block' : 'none';
   }
 
+  function clearAllAuthMessages() {
+    AUTH_ERROR_IDS.forEach((id) => setErrorText(id, ''));
+    AUTH_NOTICE_IDS.forEach((id) => setErrorText(id, ''));
+    const verifyBtn = document.getElementById('btn-login-verify-otp');
+    if (verifyBtn) verifyBtn.hidden = true;
+  }
+
+  function clearResendCountdown() {
+    if (resendTimerId !== null) {
+      window.clearInterval(resendTimerId);
+      resendTimerId = null;
+    }
+    ['btn-otp-resend', 'btn-reset-resend'].forEach((id) => {
+      const btn = document.getElementById(id);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Gửi lại mã';
+      }
+    });
+  }
+
+  function startResendCountdown(btnId, seconds) {
+    clearResendCountdown();
+    const btn = document.getElementById(btnId);
+    let remaining = Math.ceil(Number(seconds) || 0);
+    if (!btn || remaining <= 0) return;
+
+    btn.disabled = true;
+    btn.textContent = `Gửi lại mã (${remaining}s)`;
+    resendTimerId = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearResendCountdown();
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = `Gửi lại mã (${remaining}s)`;
+    }, 1000);
+  }
+
+  function getSelectedChannel(groupName) {
+    const checked = document.querySelector(`input[name="${groupName}"]:checked`);
+    const value = checked ? checked.value : 'email';
+    if (value === 'sms' && !authConfig.sms_enabled) return 'email';
+    return value === 'sms' ? 'sms' : 'email';
+  }
+
+  function syncChannelPickerStyles(pickerId) {
+    const picker = document.getElementById(pickerId);
+    if (!picker) return;
+    picker.querySelectorAll('.auth-channel-option').forEach((label) => {
+      const input = label.querySelector('input[type="radio"]');
+      label.classList.toggle('is-selected', Boolean(input && input.checked));
+    });
+  }
+
+  function syncRegisterPhoneRequirement() {
+    const isSms = getSelectedChannel('register-channel') === 'sms';
+    const phoneInput = document.getElementById('register-phone');
+    const phoneLabel = document.getElementById('register-phone-label');
+    const phoneHint = document.getElementById('register-phone-hint');
+    if (phoneInput) phoneInput.required = isSms;
+    if (phoneLabel) {
+      phoneLabel.textContent = isSms
+        ? 'Số điện thoại (bắt buộc cho SMS)'
+        : 'Số điện thoại (không bắt buộc)';
+    }
+    if (phoneHint) phoneHint.hidden = !isSms;
+  }
+
+  function isGoogleSignInAvailable() {
+    return Boolean(authConfig.google_enabled && authConfig.google_web_client_id);
+  }
+
+  function updateGoogleSectionVisibility() {
+    const wrap = document.getElementById('google-signin-wrap');
+    if (!wrap) return;
+    const isTabMode = currentAuthMode === 'login' || currentAuthMode === 'register';
+    wrap.hidden = !(isTabMode && isGoogleSignInAvailable());
+  }
+
+  function applyAuthConfigToUi() {
+    [
+      { pickerId: 'register-channel-picker', groupName: 'register-channel' },
+      { pickerId: 'forgot-channel-picker', groupName: 'forgot-channel' },
+    ].forEach(({ pickerId, groupName }) => {
+      const picker = document.getElementById(pickerId);
+      if (!picker) return;
+      const smsOption = picker.querySelector('.auth-channel-option[data-channel="sms"]');
+      const smsInput = smsOption ? smsOption.querySelector('input[type="radio"]') : null;
+      const emailInput = picker.querySelector(`input[name="${groupName}"][value="email"]`);
+      if (smsOption && smsInput) {
+        smsInput.disabled = !authConfig.sms_enabled;
+        smsOption.hidden = !authConfig.sms_enabled;
+        if (!authConfig.sms_enabled && smsInput.checked && emailInput) {
+          emailInput.checked = true;
+        }
+      }
+      syncChannelPickerStyles(pickerId);
+    });
+    syncRegisterPhoneRequirement();
+    updateGoogleSectionVisibility();
+    if (isGoogleSignInAvailable()) {
+      ensureGoogleSignInRendered();
+    }
+  }
+
+  async function loadAuthConfig() {
+    if (authConfigLoaded) return authConfig;
+    authConfigLoaded = true;
+    try {
+      const res = await fetch('/api/v1/auth/config');
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && typeof data === 'object') {
+          authConfig = {
+            ...DEFAULT_AUTH_CONFIG,
+            email_enabled: Boolean(data.email_enabled),
+            sms_enabled: Boolean(data.sms_enabled),
+            google_enabled: Boolean(data.google_enabled),
+            google_web_client_id: data.google_web_client_id || null,
+            otp_expire_seconds: Number(data.otp_expire_seconds) || 300,
+          };
+        }
+      }
+    } catch (_) {
+      authConfig = { ...DEFAULT_AUTH_CONFIG };
+    }
+    applyAuthConfigToUi();
+    return authConfig;
+  }
+
+  function loadGoogleGsiScript() {
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+      return Promise.resolve();
+    }
+    if (googleScriptPromise) return googleScriptPromise;
+    googleScriptPromise = new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[src="${GOOGLE_GSI_SRC}"]`);
+      if (existing) {
+        existing.addEventListener('load', () => resolve(), { once: true });
+        existing.addEventListener('error', () => reject(new Error('GSI load failed')), { once: true });
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = GOOGLE_GSI_SRC;
+      script.async = true;
+      script.defer = true;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error('GSI load failed'));
+      document.head.appendChild(script);
+    });
+    return googleScriptPromise;
+  }
+
+  async function ensureGoogleSignInRendered() {
+    if (!isGoogleSignInAvailable()) return;
+    const container = document.getElementById('google-signin-btn');
+    if (!container) return;
+    try {
+      await loadGoogleGsiScript();
+      if (!(window.google && window.google.accounts && window.google.accounts.id)) return;
+      if (!googleInitialized) {
+        window.google.accounts.id.initialize({
+          client_id: authConfig.google_web_client_id,
+          callback: handleGoogleCredential,
+        });
+        googleInitialized = true;
+      }
+      container.innerHTML = '';
+      window.google.accounts.id.renderButton(container, {
+        theme: 'outline',
+        size: 'large',
+        width: 380,
+        text: 'continue_with',
+        locale: 'vi',
+      });
+    } catch (_) {
+      googleScriptPromise = null;
+      setErrorText('google-error', 'Không thể tải nút đăng nhập Google. Vui lòng thử lại sau.');
+    }
+  }
+
+  async function handleGoogleCredential(response) {
+    if (isAuthSubmitting || !response || !response.credential) return;
+    isAuthSubmitting = true;
+    setErrorText('google-error', '');
+    try {
+      const res = await fetch('/api/v1/auth/google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id_token: response.credential }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setErrorText('google-error', parseErrorMessage(data, 'Đăng nhập bằng Google không thành công.'));
+        return;
+      }
+      SD.saveTokens(data);
+      pendingOtp = null;
+      clearResendCountdown();
+      await enterAuthenticatedApp(data.user);
+    } catch (_) {
+      setErrorText('google-error', 'Không thể kết nối máy chủ để đăng nhập bằng Google.');
+    } finally {
+      isAuthSubmitting = false;
+    }
+  }
+
+  function sanitizeOtpInput(event) {
+    const input = event.target;
+    if (!input) return;
+    input.value = input.value.replace(/\D/g, '').slice(0, 6);
+  }
+
   function switchAuthMode(mode) {
-    const isRegister = mode === 'register';
+    const normalized = Object.prototype.hasOwnProperty.call(AUTH_FORM_IDS, mode) ? mode : 'login';
+    const isTabMode = normalized === 'login' || normalized === 'register';
+    const isRegister = normalized === 'register';
+    currentAuthMode = normalized;
+    clearResendCountdown();
+
+    const authSwitch = document.querySelector('#auth-screen .auth-switch');
     const loginTab = document.getElementById('auth-tab-login');
     const regTab = document.getElementById('auth-tab-register');
-    const loginForm = document.getElementById('login-form');
-    const regForm = document.getElementById('register-form');
 
+    if (authSwitch) authSwitch.hidden = !isTabMode;
     if (loginTab) {
       loginTab.classList.toggle('is-active', !isRegister);
       loginTab.setAttribute('aria-selected', String(!isRegister));
@@ -45,13 +297,19 @@
       regTab.classList.toggle('is-active', isRegister);
       regTab.setAttribute('aria-selected', String(isRegister));
     }
-    if (loginForm) loginForm.hidden = isRegister;
-    if (regForm) regForm.hidden = !isRegister;
-    setErrorText('login-error', '');
-    setErrorText('register-error', '');
+
+    Object.entries(AUTH_FORM_IDS).forEach(([key, formId]) => {
+      const form = document.getElementById(formId);
+      if (form) form.hidden = key !== normalized;
+    });
+
+    clearAllAuthMessages();
+    updateGoogleSectionVisibility();
   }
 
   function resetClientUiState() {
+    clearResendCountdown();
+    pendingOtp = null;
     closeClaimModal();
     if (SD.telemetry && typeof SD.telemetry.resetState === 'function') {
       SD.telemetry.resetState();
@@ -305,6 +563,9 @@
 
     isAuthSubmitting = true;
     setErrorText('login-error', '');
+    setErrorText('login-notice', '');
+    const verifyBtn = document.getElementById('btn-login-verify-otp');
+    if (verifyBtn) verifyBtn.hidden = true;
     const btn = document.getElementById('btn-login-submit');
     if (btn) btn.disabled = true;
 
@@ -316,10 +577,16 @@
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        setErrorText('login-error', parseErrorMessage(data, 'Email hoặc mật khẩu không chính xác.'));
+        const msg = parseErrorMessage(data, 'Email hoặc mật khẩu không chính xác.');
+        setErrorText('login-error', msg);
+        if (res.status === 403 && msg.toLowerCase().includes('chưa được xác thực')) {
+          pendingOtp = { identifier: email, channel: 'email', purpose: 'REGISTER' };
+          if (verifyBtn) verifyBtn.hidden = false;
+        }
         return;
       }
       SD.saveTokens(data);
+      pendingOtp = null;
       const pwEl = document.getElementById('login-password');
       if (pwEl) pwEl.value = '';
       await enterAuthenticatedApp(data.user);
@@ -331,6 +598,25 @@
     }
   }
 
+  function openPendingOtpFromLogin() {
+    if (!pendingOtp) {
+      const email = (document.getElementById('login-email')?.value || '').trim();
+      pendingOtp = { identifier: email, channel: 'email', purpose: 'REGISTER', returnMode: 'login' };
+    } else {
+      pendingOtp.returnMode = 'login';
+    }
+    switchAuthMode('otp');
+    const hint = document.getElementById('otp-verify-hint');
+    if (hint) {
+      hint.textContent = `Tài khoản ${pendingOtp.identifier} chưa được xác thực. Nhập mã OTP 6 số đã nhận hoặc bấm «Gửi lại mã» để nhận mã mới.`;
+    }
+    const codeInput = document.getElementById('otp-code-input');
+    if (codeInput) {
+      codeInput.value = '';
+      window.setTimeout(() => codeInput.focus(), 40);
+    }
+  }
+
   async function handleRegisterSubmit(event) {
     event.preventDefault();
     if (isAuthSubmitting) return;
@@ -338,9 +624,14 @@
     const email = (document.getElementById('register-email')?.value || '').trim();
     const phone = (document.getElementById('register-phone')?.value || '').trim();
     const password = document.getElementById('register-password')?.value || '';
+    const channel = getSelectedChannel('register-channel');
 
     if (!fullName || !email || password.length < 8) {
       setErrorText('register-error', 'Vui lòng nhập họ tên, email hợp lệ và mật khẩu tối thiểu 8 ký tự.');
+      return;
+    }
+    if (channel === 'sms' && !phone) {
+      setErrorText('register-error', 'Vui lòng nhập số điện thoại Việt Nam khi chọn xác thực qua SMS.');
       return;
     }
 
@@ -350,7 +641,12 @@
     if (btn) btn.disabled = true;
 
     try {
-      const payload = { full_name: fullName, email, password };
+      const payload = {
+        full_name: fullName,
+        email,
+        password,
+        verification_channel: channel,
+      };
       if (phone) payload.phone = phone;
       const res = await fetch('/api/v1/auth/register', {
         method: 'POST',
@@ -362,12 +658,253 @@
         setErrorText('register-error', parseErrorMessage(data, 'Không thể tạo tài khoản.'));
         return;
       }
-      SD.saveTokens(data);
       const pwEl = document.getElementById('register-password');
       if (pwEl) pwEl.value = '';
-      await enterAuthenticatedApp(data.user);
+
+      if (data && data.requires_verification) {
+        const resolvedChannel = data.channel || channel;
+        const identifier = resolvedChannel === 'sms' ? phone : email;
+        pendingOtp = { identifier, channel: resolvedChannel, purpose: 'REGISTER', returnMode: 'register' };
+        switchAuthMode('otp');
+        const expireMinutes = Math.max(
+          1,
+          Math.round((Number(data.expires_in_seconds) || authConfig.otp_expire_seconds || 300) / 60)
+        );
+        const dest = data.masked_destination || identifier;
+        const hint = document.getElementById('otp-verify-hint');
+        if (hint) {
+          hint.textContent = `Mã OTP 6 số đã được gửi tới ${dest}. Mã có hiệu lực trong ${expireMinutes} phút.`;
+        }
+        const codeInput = document.getElementById('otp-code-input');
+        if (codeInput) {
+          codeInput.value = '';
+          window.setTimeout(() => codeInput.focus(), 40);
+        }
+        startResendCountdown('btn-otp-resend', data.resend_after_seconds || 60);
+        return;
+      }
+
+      if (data && data.access_token) {
+        SD.saveTokens(data);
+        await enterAuthenticatedApp(data.user);
+      }
     } catch (_) {
       setErrorText('register-error', 'Không thể kết nối máy chủ. Vui lòng thử lại.');
+    } finally {
+      isAuthSubmitting = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleOtpVerifySubmit(event) {
+    event.preventDefault();
+    if (isAuthSubmitting) return;
+    const code = (document.getElementById('otp-code-input')?.value || '').trim();
+    if (!/^\d{6}$/.test(code)) {
+      setErrorText('otp-error', 'Vui lòng nhập đúng mã OTP gồm 6 chữ số.');
+      return;
+    }
+    if (!pendingOtp || !pendingOtp.identifier) {
+      setErrorText('otp-error', 'Phiên xác thực OTP không hợp lệ. Vui lòng quay lại đăng nhập.');
+      return;
+    }
+
+    isAuthSubmitting = true;
+    setErrorText('otp-error', '');
+    setErrorText('otp-notice', '');
+    const btn = document.getElementById('btn-otp-submit');
+    if (btn) btn.disabled = true;
+
+    try {
+      const res = await fetch('/api/v1/auth/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: pendingOtp.identifier,
+          code,
+          channel: pendingOtp.channel,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setErrorText('otp-error', parseErrorMessage(data, 'Mã OTP không chính xác hoặc đã hết hạn.'));
+        return;
+      }
+      SD.saveTokens(data);
+      pendingOtp = null;
+      clearResendCountdown();
+      const codeInput = document.getElementById('otp-code-input');
+      if (codeInput) codeInput.value = '';
+      await enterAuthenticatedApp(data.user);
+    } catch (_) {
+      setErrorText('otp-error', 'Không thể kết nối máy chủ. Vui lòng thử lại.');
+    } finally {
+      isAuthSubmitting = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleResendOtp(btnId, errorId, noticeId) {
+    if (isAuthSubmitting) return;
+    if (!pendingOtp || !pendingOtp.identifier) {
+      setErrorText(errorId, 'Không tìm thấy thông tin tài khoản để gửi lại mã OTP.');
+      return;
+    }
+
+    isAuthSubmitting = true;
+    setErrorText(errorId, '');
+    setErrorText(noticeId, '');
+    const btn = document.getElementById(btnId);
+    if (btn) btn.disabled = true;
+    let countdownStarted = false;
+
+    try {
+      const res = await fetch('/api/v1/auth/resend-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: pendingOtp.identifier,
+          purpose: pendingOtp.purpose,
+          channel: pendingOtp.channel,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 429) {
+        const retryAfter = Number.parseInt(res.headers.get('Retry-After') || '0', 10);
+        if (retryAfter > 0) {
+          startResendCountdown(btnId, retryAfter);
+          countdownStarted = true;
+        }
+        setErrorText(errorId, parseErrorMessage(data, 'Vui lòng đợi trước khi yêu cầu gửi lại mã OTP.'));
+        return;
+      }
+      if (!res.ok) {
+        setErrorText(errorId, parseErrorMessage(data, 'Không thể gửi lại mã OTP.'));
+        return;
+      }
+      setErrorText(noticeId, parseErrorMessage(data, 'Mã xác thực OTP mới đã được gửi.'));
+      startResendCountdown(btnId, (data && data.resend_after_seconds) || 60);
+      countdownStarted = true;
+    } catch (_) {
+      setErrorText(errorId, 'Không thể kết nối máy chủ. Vui lòng thử lại.');
+    } finally {
+      isAuthSubmitting = false;
+      if (btn && !countdownStarted) btn.disabled = false;
+    }
+  }
+
+  async function handleForgotSubmit(event) {
+    event.preventDefault();
+    if (isAuthSubmitting) return;
+    const identifier = (document.getElementById('forgot-identifier')?.value || '').trim();
+    const channel = getSelectedChannel('forgot-channel');
+    if (!identifier) {
+      setErrorText('forgot-error', 'Vui lòng nhập email hoặc số điện thoại đã đăng ký.');
+      return;
+    }
+
+    isAuthSubmitting = true;
+    setErrorText('forgot-error', '');
+    const btn = document.getElementById('btn-forgot-submit');
+    if (btn) btn.disabled = true;
+
+    try {
+      const res = await fetch('/api/v1/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier, channel }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setErrorText('forgot-error', parseErrorMessage(data, 'Không thể gửi yêu cầu khôi phục mật khẩu.'));
+        return;
+      }
+      pendingOtp = { identifier, channel, purpose: 'RESET_PASSWORD' };
+      switchAuthMode('reset');
+      const hint = document.getElementById('reset-hint');
+      if (hint) {
+        hint.textContent =
+          (data && data.message) ||
+          'Nếu thông tin khớp với tài khoản đang hoạt động, mã OTP 6 số có hiệu lực 5 phút đã được gửi.';
+      }
+      const codeInput = document.getElementById('reset-code-input');
+      const newPwInput = document.getElementById('reset-new-password');
+      if (newPwInput) newPwInput.value = '';
+      if (codeInput) {
+        codeInput.value = '';
+        window.setTimeout(() => codeInput.focus(), 40);
+      }
+      startResendCountdown('btn-reset-resend', (data && data.resend_after_seconds) || 60);
+    } catch (_) {
+      setErrorText('forgot-error', 'Không thể kết nối máy chủ. Vui lòng thử lại.');
+    } finally {
+      isAuthSubmitting = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleResetSubmit(event) {
+    event.preventDefault();
+    if (isAuthSubmitting) return;
+    const code = (document.getElementById('reset-code-input')?.value || '').trim();
+    const newPassword = document.getElementById('reset-new-password')?.value || '';
+    if (!/^\d{6}$/.test(code)) {
+      setErrorText('reset-error', 'Vui lòng nhập đúng mã OTP gồm 6 chữ số.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setErrorText('reset-error', 'Mật khẩu mới phải có tối thiểu 8 ký tự.');
+      return;
+    }
+    if (!pendingOtp || !pendingOtp.identifier) {
+      setErrorText('reset-error', 'Phiên khôi phục mật khẩu không hợp lệ. Vui lòng thử lại.');
+      return;
+    }
+
+    isAuthSubmitting = true;
+    setErrorText('reset-error', '');
+    setErrorText('reset-notice', '');
+    const btn = document.getElementById('btn-reset-submit');
+    if (btn) btn.disabled = true;
+
+    try {
+      const res = await fetch('/api/v1/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: pendingOtp.identifier,
+          channel: pendingOtp.channel,
+          code,
+          new_password: newPassword,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setErrorText('reset-error', parseErrorMessage(data, 'Không thể đặt lại mật khẩu.'));
+        return;
+      }
+      const savedIdentifier = pendingOtp.identifier;
+      pendingOtp = null;
+      const codeInput = document.getElementById('reset-code-input');
+      const newPwInput = document.getElementById('reset-new-password');
+      if (codeInput) codeInput.value = '';
+      if (newPwInput) newPwInput.value = '';
+
+      switchAuthMode('login');
+      setErrorText(
+        'login-notice',
+        (data && data.message) || 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.'
+      );
+      const loginEmail = document.getElementById('login-email');
+      if (loginEmail && savedIdentifier.includes('@')) {
+        loginEmail.value = savedIdentifier;
+      }
+      const focusTarget = savedIdentifier.includes('@')
+        ? document.getElementById('login-password')
+        : loginEmail;
+      window.setTimeout(() => focusTarget?.focus(), 40);
+    } catch (_) {
+      setErrorText('reset-error', 'Không thể kết nối máy chủ. Vui lòng thử lại.');
     } finally {
       isAuthSubmitting = false;
       if (btn) btn.disabled = false;
@@ -528,6 +1065,54 @@
     document.getElementById('auth-tab-register')?.addEventListener('click', () => switchAuthMode('register'));
     document.getElementById('login-form')?.addEventListener('submit', handleLoginSubmit);
     document.getElementById('register-form')?.addEventListener('submit', handleRegisterSubmit);
+    document.getElementById('otp-verify-form')?.addEventListener('submit', handleOtpVerifySubmit);
+    document.getElementById('forgot-password-form')?.addEventListener('submit', handleForgotSubmit);
+    document.getElementById('reset-password-form')?.addEventListener('submit', handleResetSubmit);
+
+    document.getElementById('btn-login-verify-otp')?.addEventListener('click', openPendingOtpFromLogin);
+    document.getElementById('btn-forgot-password')?.addEventListener('click', () => {
+      const loginEmail = (document.getElementById('login-email')?.value || '').trim();
+      switchAuthMode('forgot');
+      const forgotInput = document.getElementById('forgot-identifier');
+      if (forgotInput && loginEmail && !forgotInput.value) {
+        forgotInput.value = loginEmail;
+      }
+      window.setTimeout(() => forgotInput?.focus(), 40);
+    });
+    document.getElementById('btn-otp-resend')?.addEventListener('click', () =>
+      handleResendOtp('btn-otp-resend', 'otp-error', 'otp-notice')
+    );
+    document.getElementById('btn-otp-back')?.addEventListener('click', () => {
+      const targetMode = (pendingOtp && pendingOtp.returnMode === 'login') ? 'login' : 'register';
+      switchAuthMode(targetMode);
+    });
+    document.getElementById('btn-forgot-back')?.addEventListener('click', () => switchAuthMode('login'));
+    document.getElementById('btn-reset-resend')?.addEventListener('click', () =>
+      handleResendOtp('btn-reset-resend', 'reset-error', 'reset-notice')
+    );
+    document.getElementById('btn-reset-back')?.addEventListener('click', () => switchAuthMode('login'));
+
+    document.getElementById('otp-code-input')?.addEventListener('input', sanitizeOtpInput);
+    document.getElementById('reset-code-input')?.addEventListener('input', sanitizeOtpInput);
+    document.querySelectorAll('input[name="register-channel"]').forEach((input) => {
+      input.addEventListener('change', () => {
+        syncChannelPickerStyles('register-channel-picker');
+        syncRegisterPhoneRequirement();
+      });
+    });
+    document.querySelectorAll('input[name="forgot-channel"]').forEach((input) => {
+      input.addEventListener('change', () => syncChannelPickerStyles('forgot-channel-picker'));
+    });
+
+    const authScreenEl = document.getElementById('auth-screen');
+    if (authScreenEl && typeof window.MutationObserver === 'function') {
+      const authModalObserver = new window.MutationObserver(() => {
+        if (authScreenEl.hidden) {
+          clearResendCountdown();
+        }
+      });
+      authModalObserver.observe(authScreenEl, { attributes: true, attributeFilter: ['hidden'] });
+    }
     document.getElementById('btn-logout')?.addEventListener('click', handleLogout);
     document.getElementById('btn-landing-logout')?.addEventListener('click', handleLogout);
     document.getElementById('btn-brand-landing')?.addEventListener('click', openLandingPreview);
@@ -568,6 +1153,8 @@
 
   async function bootstrapAuth() {
     bindEvents();
+    applyAuthConfigToUi();
+    await loadAuthConfig();
     if (!SD.getAccessToken() && !SD.getRefreshToken()) {
       showAuthScreen('');
       return;

@@ -627,3 +627,97 @@ def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
     assert "SD.telemetry.resetState()" in auth_js
     assert "SD.map.resetState()" in auth_js
     assert "SD.admin.resetState()" in auth_js
+
+
+def test_web_auth_otp_forgot_password_and_google_contracts(client):
+    html = client.get("/").text
+    assert "/static/css/dashboard.css?v=20261218c" in html
+    for script in (
+        "core.js",
+        "farmer_labels.js",
+        "telemetry.js",
+        "ai.js",
+        "map.js",
+        "wifi.js",
+        "landing.js",
+        "auth.js",
+        "admin.js",
+    ):
+        assert f"/static/js/{script}?v=20261218c" in html, f"Chưa bump cache-busting cho {script}"
+
+    assert 'id="auth-tab-register"' in html
+    assert ">Tạo tài khoản<" in html[html.index('id="auth-tab-register"'):html.index('id="auth-tab-register"') + 120]
+
+    for token in (
+        'id="auth-screen"',
+        'id="auth-tab-login"',
+        'id="login-form"',
+        'id="register-form"',
+        'id="btn-forgot-password"',
+        'id="register-channel-picker"',
+        'id="forgot-channel-picker"',
+        "auth-channel-picker",
+        'id="otp-verify-form"',
+        'id="otp-verify-hint"',
+        'id="otp-code-input"',
+        'id="otp-error"',
+        'id="btn-otp-submit"',
+        'id="btn-otp-resend"',
+        'id="btn-otp-back"',
+        'id="forgot-password-form"',
+        'id="forgot-identifier"',
+        'id="forgot-error"',
+        'id="btn-forgot-submit"',
+        'id="btn-forgot-back"',
+        'id="reset-password-form"',
+        'id="reset-hint"',
+        'id="reset-code-input"',
+        'id="reset-new-password"',
+        'id="reset-error"',
+        'id="btn-reset-submit"',
+        'id="btn-reset-resend"',
+        'id="btn-reset-back"',
+        'id="google-signin-wrap"',
+        'id="google-signin-btn"',
+        'id="google-error"',
+        'id="login-notice"',
+        'id="btn-auth-close"',
+    ):
+        assert token in html, f"Thiếu phần tử auth mới trong index.html: {token}"
+
+    for hidden_id in ("otp-verify-form", "forgot-password-form", "reset-password-form", "google-signin-wrap"):
+        assert re.search(rf'id="{hidden_id}"[^>]*\bhidden\b', html), f"#{hidden_id} phải ẩn mặc định"
+
+    auth_js = client.get("/static/js/auth.js").text
+    for symbol in (
+        "/api/v1/auth/config",
+        "/api/v1/auth/verify-otp",
+        "/api/v1/auth/resend-otp",
+        "/api/v1/auth/forgot-password",
+        "/api/v1/auth/reset-password",
+        "/api/v1/auth/google",
+        "https://accounts.google.com/gsi/client",
+        "verification_channel",
+        "requires_verification",
+        "Retry-After",
+        "loadMyDevices",
+        "openClaimModal",
+        "closeClaimModal",
+        "switchAuthMode",
+        "renderDeviceOwnershipState",
+    ):
+        assert symbol in auth_js, f"Thiếu symbol auth mới trong auth.js: {symbol}"
+
+    css = client.get("/static/css/dashboard.css").text
+    for selector in (
+        ".auth-channel-picker",
+        ".auth-channel-option",
+        ".auth-otp-input",
+        ".auth-link-btn",
+        ".auth-row-between",
+        ".auth-hint",
+        ".auth-notice",
+        ".auth-divider",
+        ".google-signin-wrap",
+    ):
+        assert selector in css, f"Thiếu CSS auth mới: {selector}"
