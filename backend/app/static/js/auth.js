@@ -53,10 +53,11 @@
 
   function resetClientUiState() {
     closeClaimModal();
-    const pinModal = document.getElementById('confirm-pin-modal');
-    if (pinModal) pinModal.hidden = true;
     if (SD.telemetry && typeof SD.telemetry.resetState === 'function') {
       SD.telemetry.resetState();
+    }
+    if (SD.map && typeof SD.map.resetState === 'function') {
+      SD.map.resetState();
     }
     if (SD.admin && typeof SD.admin.resetState === 'function') {
       SD.admin.resetState();
@@ -155,6 +156,9 @@
       if (claimBtn) claimBtn.hidden = false;
       if (unbindBtn) unbindBtn.hidden = true;
       setDeviceControlsLocked(true);
+      if (SD.telemetry && typeof SD.telemetry.syncLiveStatus === 'function') {
+        SD.telemetry.syncLiveStatus(null);
+      }
       return;
     }
 
@@ -174,6 +178,9 @@
       if (claimBtn) claimBtn.hidden = false;
       if (unbindBtn) unbindBtn.hidden = true;
       setDeviceControlsLocked(true);
+      if (SD.telemetry && typeof SD.telemetry.syncLiveStatus === 'function') {
+        SD.telemetry.syncLiveStatus(null);
+      }
       return;
     }
 
@@ -205,6 +212,9 @@
     if (claimBtn) claimBtn.hidden = false;
     if (unbindBtn) unbindBtn.hidden = false;
     setDeviceControlsLocked(false);
+    if (SD.telemetry && typeof SD.telemetry.syncLiveStatus === 'function') {
+      SD.telemetry.syncLiveStatus(null);
+    }
   }
 
   async function loadMyDevices() {

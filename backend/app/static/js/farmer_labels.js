@@ -305,7 +305,7 @@
   function emptyOrFewPointsHint(sampleCount) {
     const count = Math.max(0, Math.floor(Number(sampleCount) || 0));
     if (count === 0) {
-      return 'Chưa có điểm đo nào. Cắm máy xuống đất rồi bấm «Đo điểm này» để bắt đầu.';
+      return 'Chưa có điểm đo nào. Hãy dùng ứng dụng Mobile để đo đất và định vị GPS ngoài vườn.';
     }
     if (count === 1 || count === 2) {
       return `Đã có ${count} điểm. Đo thêm ${3 - count} điểm ở góc khác để hiện bản đồ màu rộng hơn.`;

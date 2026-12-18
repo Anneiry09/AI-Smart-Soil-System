@@ -7,26 +7,6 @@
     return SD.farmerLabels || {};
   }
 
-  function isLikelyDesktopBrowser() {
-    try {
-      if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
-        return false;
-      }
-      if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')) {
-        return false;
-      }
-    } catch (_) {}
-    return true;
-  }
-
-  function getNoGpsHint(reason) {
-    const labels = fl();
-    if (reason === 'permission_denied' || !isLikelyDesktopBrowser()) {
-      return labels.MOBILE_NO_GPS_HINT || 'Chưa bật quyền định vị.';
-    }
-    return labels.DESKTOP_NO_GPS_HINT || 'Máy tính không tự định vị được. Đo xong bạn bấm chọn vị trí trên ảnh vườn.';
-  }
-
   const METRIC_META = {
     moisture: {
       label: 'Độ ẩm',
@@ -109,17 +89,12 @@
 
   let soilMap = null;
   let mapLayerGroup = null;
-  let draggablePinMarker = null;
-  let userLocationMarker = null;
   let mapInitializedBounds = false;
   let pendingBounds = null;
   let lastAllBounds = [];
   let cachedZones = [];
-  let cachedUnpinnedMedians = [];
-  let cachedUnlocatedBatches = [];
   let cachedSurveyPointsByBatchId = {};
   let lastSurveyAreaData = null;
-  let gpsCapabilityDenied = false;
 
   let currentMetric = 'moisture';
   let currentBufferM = 2.0;
@@ -127,48 +102,11 @@
   let currentExcludeOutliers = false;
   let bufferDebounceTimer = null;
 
-  let isPinSubmitting = false;
   let isDrawingBoundary = false;
   let manualBoundaryLatLngs = [];
   let manualDrawLayer = null;
   let currentZoneBoundaryLocked = false;
   let currentZoneBoundarySource = 'auto';
-
-  // State cho modal xác nhận / chỉnh sửa / lấy vị trí
-  let modalMap = null;
-  let modalMarker = null;
-  let modalAccuracyCircle = null;
-  let modalState = null;
-
-  function canUseBrowserGps() {
-    if (gpsCapabilityDenied) return false;
-    if (typeof navigator === 'undefined' || !navigator.geolocation) return false;
-    if (SD.gpsCollector && typeof SD.gpsCollector.isSecureGpsContext === 'function') {
-      return SD.gpsCollector.isSecureGpsContext();
-    }
-    return (
-      window.location.protocol === 'https:' ||
-      window.location.hostname === 'localhost' ||
-      window.location.hostname === '127.0.0.1'
-    );
-  }
-
-  async function refreshBrowserGpsCapability() {
-    if (!SD.gpsCollector || typeof SD.gpsCollector.checkGpsCapability !== 'function') {
-      return canUseBrowserGps();
-    }
-    try {
-      const cap = await SD.gpsCollector.checkGpsCapability();
-      const nextDenied = !cap.canUseGps;
-      if (nextDenied !== gpsCapabilityDenied) {
-        gpsCapabilityDenied = nextDenied;
-        renderUnlocatedBatchesList(cachedUnlocatedBatches);
-      }
-      return Boolean(cap.canUseGps);
-    } catch (_) {
-      return canUseBrowserGps();
-    }
-  }
 
   function setStatusMessage(htmlContent, level) {
     const statusEl = document.getElementById('geo-checkin-status');
@@ -219,13 +157,6 @@
     return 'Chưa chọn vị trí';
   }
 
-  function setPinInputs(lat, lon) {
-    const latEl = document.getElementById('geo-lat-input');
-    const lonEl = document.getElementById('geo-lon-input');
-    if (latEl) latEl.value = Number(lat).toFixed(6);
-    if (lonEl) lonEl.value = Number(lon).toFixed(6);
-  }
-
   function isMapContainerVisible() {
     const el = document.getElementById('soil-leaflet-map');
     return Boolean(el && el.offsetWidth > 0 && el.offsetHeight > 0);
@@ -237,58 +168,6 @@
     soilMap.fitBounds(pendingBounds, { padding: [36, 36], maxZoom: 20 });
     mapInitializedBounds = true;
     pendingBounds = null;
-  }
-
-  function placeOrMoveDraggablePin(lat, lon, panMap = false, syncInputs = true) {
-    initSoilMap();
-    if (!soilMap) return;
-    if (!draggablePinMarker) {
-      const pinIcon = L.divIcon({
-        className: 'custom-drag-pin',
-        html: '<div class="pin-red-dot" style="cursor:grab;"></div>',
-        iconSize: [26, 26],
-        iconAnchor: [13, 13],
-      });
-      draggablePinMarker = L.marker([lat, lon], {
-        draggable: true,
-        icon: pinIcon,
-        zIndexOffset: 1000,
-      })
-        .addTo(soilMap)
-        .bindTooltip('Kéo chấm đỏ về đúng gốc cây hoặc luống', {
-          direction: 'top',
-          offset: [0, -12],
-        });
-
-      draggablePinMarker.on('dragend', () => {
-        const pos = draggablePinMarker.getLatLng();
-        setPinInputs(pos.lat, pos.lng);
-        setStatusMessage('Đã di chuyển chấm đỏ. Mở mục Tùy chỉnh để lưu nếu muốn.', 'warn');
-      });
-    } else {
-      draggablePinMarker.setLatLng([lat, lon]);
-    }
-    if (syncInputs) {
-      setPinInputs(lat, lon);
-    }
-    if (panMap && isMapContainerVisible()) {
-      soilMap.setView([lat, lon], Math.max(soilMap.getZoom(), 18));
-    }
-  }
-
-  function syncDraggablePinFromInputs() {
-    const lat = parseFloat(document.getElementById('geo-lat-input')?.value);
-    const lon = parseFloat(document.getElementById('geo-lon-input')?.value);
-    if (
-      !Number.isNaN(lat) &&
-      !Number.isNaN(lon) &&
-      lat >= -90 &&
-      lat <= 90 &&
-      lon >= -180 &&
-      lon <= 180
-    ) {
-      placeOrMoveDraggablePin(lat, lon, false, false);
-    }
   }
 
   function initSoilMap() {
@@ -323,55 +202,8 @@
     soilMap.on('click', (e) => {
       if (isDrawingBoundary) {
         addManualBoundaryVertex(e.latlng.lat, e.latlng.lng);
-        return;
       }
-      placeOrMoveDraggablePin(e.latlng.lat, e.latlng.lng, false);
-      setStatusMessage(
-        'Đã đặt chấm đỏ trên ảnh vườn. Chọn lần đo trong mục «Chưa có vị trí» để lưu lại.',
-        'warn'
-      );
     });
-  }
-
-  function centerMapToMyLocation() {
-    initSoilMap();
-    if (!soilMap) return;
-    if (!canUseBrowserGps()) {
-      setStatusMessage(getNoGpsHint(gpsCapabilityDenied ? 'permission_denied' : 'insecure'), 'warn');
-      return;
-    }
-    setStatusMessage('Đang tìm chỗ bạn đang đứng…', '');
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = pos.coords.latitude;
-        const lon = pos.coords.longitude;
-        soilMap.setView([lat, lon], Math.max(soilMap.getZoom(), 18));
-        if (!userLocationMarker) {
-          userLocationMarker = L.circleMarker([lat, lon], {
-            radius: 7,
-            color: '#FFFFFF',
-            weight: 2.5,
-            fillColor: '#0284C7',
-            fillOpacity: 0.95,
-          })
-            .bindTooltip('Chỗ bạn đang đứng', { direction: 'top', offset: [0, -8] })
-            .addTo(soilMap);
-        } else {
-          userLocationMarker.setLatLng([lat, lon]);
-        }
-        setStatusMessage('Đã đưa bản đồ về chỗ bạn đang đứng.', 'ok');
-      },
-      (err) => {
-        if (err && err.code === 1) {
-          gpsCapabilityDenied = true;
-          renderUnlocatedBatchesList(cachedUnlocatedBatches);
-          setStatusMessage(getNoGpsHint('permission_denied'), 'warn');
-        } else {
-          setStatusMessage(getNoGpsHint('unavailable'), 'warn');
-        }
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-    );
   }
 
   function fitMapToAllPoints() {
@@ -530,11 +362,8 @@
         </div>
         ${aiHtml}
         <div class="map-popup-actions">
-          <button type="button" class="map-popup-edit" onclick="openEditBatchLocationModal(${batchId})">
-            <i class="fa-solid fa-location-dot" aria-hidden="true"></i> Sửa vị trí
-          </button>
           <button type="button" class="map-popup-remove" onclick="unlocateBatchAction(${batchId})">
-            Gỡ vị trí
+            Gỡ điểm khỏi bản đồ
           </button>
         </div>
       </div>
@@ -737,534 +566,8 @@
     }
   }
 
-  function renderUnlocatedStatusBadge(status) {
-    const labels = fl();
-    const st =
-      typeof labels.locationStatus === 'function'
-        ? labels.locationStatus(status)
-        : { label: 'Chưa chọn vị trí', badgeClass: 'badge-neutral' };
-    return `<span class="metric-badge ${SD.escapeHtml(st.badgeClass)}">${SD.escapeHtml(
-      st.label
-    )}</span>`;
-  }
-
-  function renderUnlocatedBatchesList(list) {
-    const labels = fl();
-    const container = document.getElementById('unlocated-batches-list');
-    const countEl = document.getElementById('unlocated-batches-count');
-    const safeList = Array.isArray(list) ? list : [];
-
-    if (countEl) {
-      countEl.textContent = String(safeList.length);
-      countEl.hidden = safeList.length === 0;
-      countEl.style.display = safeList.length > 0 ? 'inline-flex' : 'none';
-    }
-    if (!container) return;
-
-    if (safeList.length === 0) {
-      container.innerHTML =
-        '<div class="unlocated-empty">Tất cả các lần đo đã có vị trí trên bản đồ.</div>';
-      return;
-    }
-
-    const showCurrentLocationBtn = canUseBrowserGps();
-
-    container.innerHTML = safeList
-      .map((b) => {
-        const timeStr =
-          typeof labels.formatFriendlyTime === 'function'
-            ? labels.formatFriendlyTime(b.completed_at || b.created_at)
-            : '--';
-        const metricLine = b.metrics
-          ? `Độ ẩm ${Number(b.metrics.moisture).toFixed(1)}% · Độ chua (pH) ${Number(
-              b.metrics.ph
-            ).toFixed(1)}`
-          : 'Đang đồng bộ số đo';
-        const confirmDraftBtn =
-          b.location_status === 'DRAFT' && b.lat != null && b.lon != null
-            ? `<button type="button" class="btn btn-primary btn-touch-48" onclick="openUnlocatedBatchModal(${b.id}, 'confirm_draft')">
-                <i class="fa-solid fa-check" aria-hidden="true"></i> Đúng chỗ, lưu lại
-              </button>`
-            : '';
-        const myLocBtn = showCurrentLocationBtn
-          ? `<button type="button" class="btn btn-secondary btn-touch-48" onclick="openUnlocatedBatchModal(${b.id}, 'collect_gps')">
-              <i class="fa-solid fa-location-crosshairs" aria-hidden="true"></i> Lấy chỗ đang đứng
-            </button>`
-          : '';
-
-        return `
-          <div class="unlocated-item">
-            <div class="unlocated-item-head">
-              <strong>${SD.escapeHtml(timeStr)}</strong>
-              ${renderUnlocatedStatusBadge(b.location_status)}
-            </div>
-            <div class="unlocated-metrics">${SD.escapeHtml(metricLine)}</div>
-            <div class="unlocated-item-actions">
-              ${confirmDraftBtn}
-              <button type="button" class="btn btn-secondary btn-touch-48" onclick="openUnlocatedBatchModal(${b.id}, 'manual_pin')">
-                <i class="fa-solid fa-map-pin" aria-hidden="true"></i> Chấm trên bản đồ
-              </button>
-              ${myLocBtn}
-            </div>
-          </div>
-        `;
-      })
-      .join('');
-  }
-
-  async function loadUnlocatedBatches() {
-    try {
-      const res = await SD.authFetch(`/api/v1/batches/unlocated?limit=50${SD.deviceQuery('&')}`);
-      if (!res.ok) return;
-      const list = await res.json();
-      cachedUnlocatedBatches = Array.isArray(list) ? list : [];
-      renderUnlocatedBatchesList(cachedUnlocatedBatches);
-    } catch (err) {
-      console.warn('Cảnh báo tải danh sách Chờ gắn vị trí:', err);
-    }
-  }
-
-  // =========================================================================
-  // MODAL XÁC NHẬN / CHỈNH VỊ TRÍ / GẮN GPS CHO MẪU
-  // =========================================================================
-
-  function stopModalGpsCollector() {
-    if (modalState && modalState.collectingGps && SD.gpsCollector && SD.gpsCollector.isRunning()) {
-      SD.gpsCollector.stop();
-    }
-    if (modalState) {
-      modalState.collectingGps = false;
-    }
-  }
-
-  function updateModalUiFromState() {
-    if (!modalState) return;
-    const labels = fl();
-    const coordsEl = document.getElementById('confirm-pin-coords-text');
-    const warnEl = document.getElementById('confirm-pin-accuracy-warn');
-    const warnTextEl = document.getElementById('confirm-pin-accuracy-warn-text');
-    const gpsBarEl = document.getElementById('confirm-pin-gps-bar');
-    const gpsBarText = document.getElementById('confirm-pin-gps-text');
-    const saveBtn = document.getElementById('btn-modal-confirm-pin');
-    const errEl = document.getElementById('confirm-pin-error');
-
-    if (errEl) errEl.textContent = modalState.errorMessage || '';
-
-    const hasCoord = Number.isFinite(modalState.lat) && Number.isFinite(modalState.lon);
-    const isManual = modalState.isManuallyAdjusted || modalState.mode === 'manual_pin';
-    const acc = modalState.accuracy_m;
-
-    if (coordsEl) {
-      if (isManual && hasCoord) {
-        coordsEl.textContent = 'Chấm tay trên bản đồ — bạn có thể kéo chấm đỏ để chỉnh thêm.';
-      } else if (hasCoord) {
-        const sig =
-          typeof labels.gpsSignal === 'function'
-            ? labels.gpsSignal(acc)
-            : { label: 'Đã có vị trí' };
-        coordsEl.textContent = sig.label;
-      } else {
-        coordsEl.textContent = 'Chạm lên ảnh vườn để đặt chấm đỏ.';
-      }
-    }
-
-    // Hộp nhắc màu cam khi 15 < accuracy_m <= 25 m
-    if (warnEl) {
-      if (!isManual && acc != null && acc > 15.0 && acc <= 25.0) {
-        warnEl.hidden = false;
-        const msg =
-          labels.MID_ACCURACY_WARNING ||
-          'Dưới tán cây sóng hơi lệch. Hãy kéo chấm đỏ về đúng luống để hiện lên bản đồ màu.';
-        if (warnTextEl) {
-          warnTextEl.textContent = msg;
-        } else {
-          warnEl.textContent = msg;
-        }
-      } else if (!isManual && acc != null && acc > 25.0) {
-        warnEl.hidden = false;
-        const msg =
-          'Sóng định vị lúc này khá yếu. Hãy chạm lên ảnh vườn hoặc kéo chấm đỏ về đúng luống để lưu.';
-        if (warnTextEl) {
-          warnTextEl.textContent = msg;
-        } else {
-          warnEl.textContent = msg;
-        }
-      } else {
-        warnEl.hidden = true;
-      }
-    }
-
-    if (gpsBarEl) {
-      gpsBarEl.style.display = modalState.collectingGps ? 'flex' : 'none';
-      if (gpsBarText && modalState.collectingGps) {
-        gpsBarText.textContent = modalState.gpsLiveText || 'Đang lấy chỗ bạn đang đứng…';
-      }
-    }
-
-    if (saveBtn) {
-      const gpsInvalid = !isManual && (acc == null || acc > 25.0);
-      saveBtn.disabled = modalState.saving || !hasCoord || gpsInvalid;
-      saveBtn.innerHTML =
-        '<i class="fa-solid fa-check" aria-hidden="true"></i> Đúng chỗ, lưu lại';
-    }
-  }
-
-  function updateModalMapVisuals(pan = false) {
-    if (!modalMap || !modalState) return;
-    if (!Number.isFinite(modalState.lat) || !Number.isFinite(modalState.lon)) return;
-    const ll = [modalState.lat, modalState.lon];
-
-    if (!modalMarker) {
-      const pinIcon = L.divIcon({
-        className: 'custom-drag-pin',
-        html: '<div class="pin-red-dot" style="cursor:grab;"></div>',
-        iconSize: [26, 26],
-        iconAnchor: [13, 13],
-      });
-      modalMarker = L.marker(ll, { draggable: true, icon: pinIcon }).addTo(modalMap);
-      modalMarker.on('dragend', () => {
-        const pos = modalMarker.getLatLng();
-        stopModalGpsCollector();
-        modalState.lat = pos.lat;
-        modalState.lon = pos.lng;
-        modalState.isManuallyAdjusted = true;
-        modalState.accuracy_m = null;
-        modalState.errorMessage = '';
-        updateModalMapVisuals(false);
-        updateModalUiFromState();
-      });
-    } else {
-      modalMarker.setLatLng(ll);
-    }
-
-    const showCircle =
-      !modalState.isManuallyAdjusted &&
-      modalState.mode !== 'manual_pin' &&
-      modalState.accuracy_m != null &&
-      modalState.accuracy_m > 0;
-
-    if (showCircle) {
-      const circleColor = modalState.accuracy_m > 15.0 ? '#D97706' : '#0284C7';
-      if (!modalAccuracyCircle) {
-        modalAccuracyCircle = L.circle(ll, {
-          radius: modalState.accuracy_m,
-          color: circleColor,
-          weight: 1.5,
-          fillColor: circleColor,
-          fillOpacity: 0.16,
-          interactive: false,
-        }).addTo(modalMap);
-      } else {
-        modalAccuracyCircle.setLatLng(ll);
-        modalAccuracyCircle.setRadius(modalState.accuracy_m);
-        modalAccuracyCircle.setStyle({ color: circleColor, fillColor: circleColor });
-      }
-    } else if (modalAccuracyCircle) {
-      modalMap.removeLayer(modalAccuracyCircle);
-      modalAccuracyCircle = null;
-    }
-
-    if (pan) {
-      modalMap.setView(ll, Math.max(modalMap.getZoom(), 19));
-    }
-  }
-
-  function initModalMap(initialLat, initialLon, initialZoom) {
-    if (typeof L === 'undefined') return;
-    const container = document.getElementById('confirm-pin-leaflet-map');
-    if (!container) return;
-
-    if (!modalMap) {
-      const sat = L.tileLayer(
-        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-        {
-          maxNativeZoom: 17,
-          maxZoom: 22,
-          attribution: '&copy; Esri World Imagery',
-        }
-      );
-      modalMap = L.map('confirm-pin-leaflet-map', {
-        center: [initialLat, initialLon],
-        zoom: initialZoom,
-        maxZoom: 22,
-        layers: [sat],
-      });
-      modalMap.on('click', (e) => {
-        if (!modalState) return;
-        stopModalGpsCollector();
-        modalState.lat = e.latlng.lat;
-        modalState.lon = e.latlng.lng;
-        modalState.isManuallyAdjusted = true;
-        modalState.accuracy_m = null;
-        modalState.errorMessage = '';
-        updateModalMapVisuals(false);
-        updateModalUiFromState();
-      });
-    } else {
-      modalMap.setView([initialLat, initialLon], initialZoom);
-    }
-  }
-
-  async function startModalGpsTagging() {
-    if (!modalState || !SD.gpsCollector) return;
-    const labels = fl();
-    const cap = await SD.gpsCollector.checkGpsCapability();
-    if (!cap.canUseGps) {
-      gpsCapabilityDenied = true;
-      renderUnlocatedBatchesList(cachedUnlocatedBatches);
-      modalState.errorMessage = getNoGpsHint(cap.reason);
-      modalState.mode = 'manual_pin';
-      modalState.isManuallyAdjusted = true;
-      updateModalUiFromState();
-      return;
-    }
-
-    modalState.collectingGps = true;
-    modalState.isManuallyAdjusted = false;
-    modalState.gpsLiveText = 'Đang lấy chỗ bạn đang đứng (giữ đứng yên tại gốc cây)…';
-    modalState.errorMessage = '';
-    updateModalUiFromState();
-
-    SD.gpsCollector.start({
-      mode: 'MANUAL_TAG',
-      onUpdate: (snap) => {
-        if (!modalState || !modalState.collectingGps) return;
-        const est = snap.estimate;
-        if (!est) {
-          modalState.gpsLiveText = 'Đang dò vị trí hiện tại…';
-          updateModalUiFromState();
-          return;
-        }
-        modalState.lat = est.lat;
-        modalState.lon = est.lon;
-        modalState.accuracy_m = est.accuracy_m;
-        const sig =
-          typeof labels.gpsSignal === 'function'
-            ? labels.gpsSignal(est.accuracy_m)
-            : { label: 'Đã có vị trí' };
-        modalState.gpsLiveText = sig.label;
-        updateModalMapVisuals(true);
-        updateModalUiFromState();
-      },
-      onError: (errCode) => {
-        if (!modalState) return;
-        if (errCode === 'permission_denied') {
-          gpsCapabilityDenied = true;
-          renderUnlocatedBatchesList(cachedUnlocatedBatches);
-          modalState.collectingGps = false;
-          modalState.errorMessage = getNoGpsHint('permission_denied');
-          updateModalUiFromState();
-        }
-      },
-    });
-  }
-
-  function stopModalGpsAndKeep() {
-    stopModalGpsCollector();
-    updateModalUiFromState();
-  }
-
-  function openConfirmPinModal(batch, options = {}) {
-    if (!batch) return;
-    const modalEl = document.getElementById('confirm-pin-modal');
-    if (!modalEl) return;
-
-    stopModalGpsCollector();
-
-    const batchId = batch.id ?? batch.batch_id;
-    const mode = options.mode || (batch.lat != null && batch.lon != null ? 'confirm_draft' : 'manual_pin');
-
-    let defaultLat = batch.lat != null ? Number(batch.lat) : null;
-    let defaultLon = batch.lon != null ? Number(batch.lon) : null;
-    let fallbackCenterLat = 10.8231;
-    let fallbackCenterLon = 106.6297;
-    if (soilMap) {
-      const c = soilMap.getCenter();
-      if (c) {
-        fallbackCenterLat = c.lat;
-        fallbackCenterLon = c.lng;
-      }
-    }
-
-    const startLat = defaultLat != null ? defaultLat : fallbackCenterLat;
-    const startLon = defaultLon != null ? defaultLon : fallbackCenterLon;
-    const startZoom = defaultLat != null ? 19 : 17;
-
-    modalState = {
-      batchId,
-      mode,
-      originalCoordSource: batch.coord_source || 'gps_web',
-      lat: defaultLat != null ? defaultLat : mode === 'manual_pin' ? startLat : null,
-      lon: defaultLon != null ? defaultLon : mode === 'manual_pin' ? startLon : null,
-      accuracy_m:
-        mode === 'manual_pin'
-          ? null
-          : batch.accuracy_m != null
-            ? Number(batch.accuracy_m)
-            : null,
-      zone_id:
-        batch.zone_id != null
-          ? batch.zone_id
-          : document.getElementById('geo-zone-select')?.value
-            ? parseInt(document.getElementById('geo-zone-select').value, 10)
-            : null,
-      isManuallyAdjusted: mode === 'manual_pin',
-      collectingGps: false,
-      gpsLiveText: '',
-      errorMessage: '',
-      saving: false,
-    };
-
-    const titleEl = document.getElementById('confirm-pin-modal-title');
-    if (titleEl) {
-      titleEl.textContent = 'Bạn đang cắm máy ở đây đúng không?';
-    }
-
-    const subEl = document.getElementById('confirm-pin-modal-sub');
-    if (subEl) {
-      subEl.textContent = 'Nếu bị lệch, kéo chấm đỏ về đúng gốc cây hoặc luống.';
-    }
-
-    const labelInput = document.getElementById('confirm-pin-label');
-    if (labelInput) {
-      labelInput.value = batch.point_label || batch.metrics?.point_label || '';
-    }
-
-    modalEl.removeAttribute('hidden');
-    document.body.classList.add('modal-open');
-
-    initModalMap(startLat, startLon, startZoom);
-    if (modalMarker && (modalState.lat == null || modalState.lon == null)) {
-      modalMap.removeLayer(modalMarker);
-      modalMarker = null;
-    }
-    if (modalAccuracyCircle && modalState.accuracy_m == null) {
-      modalMap.removeLayer(modalAccuracyCircle);
-      modalAccuracyCircle = null;
-    }
-
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        if (modalMap) {
-          modalMap.invalidateSize();
-          if (modalState && modalState.lat != null && modalState.lon != null) {
-            updateModalMapVisuals(true);
-          } else {
-            modalMap.setView([startLat, startLon], startZoom);
-          }
-        }
-      }, 60);
-    });
-
-    updateModalUiFromState();
-
-    if (mode === 'collect_gps') {
-      startModalGpsTagging();
-    }
-  }
-
-  function closeConfirmPinModal() {
-    stopModalGpsCollector();
-    const modalEl = document.getElementById('confirm-pin-modal');
-    if (modalEl) {
-      modalEl.setAttribute('hidden', '');
-    }
-    document.body.classList.remove('modal-open');
-    modalState = null;
-  }
-
-  async function submitConfirmPinModal() {
-    if (!modalState || modalState.saving) return;
-    if (!Number.isFinite(modalState.lat) || !Number.isFinite(modalState.lon)) {
-      modalState.errorMessage = 'Chưa có vị trí trên ảnh vườn. Hãy chạm lên ảnh để đặt chấm đỏ.';
-      updateModalUiFromState();
-      return;
-    }
-
-    stopModalGpsCollector();
-    const isManual = modalState.isManuallyAdjusted || modalState.mode === 'manual_pin';
-    if (!isManual && (modalState.accuracy_m == null || modalState.accuracy_m > 25.0)) {
-      modalState.errorMessage =
-        'Sóng định vị yếu — hãy kéo chấm đỏ về đúng gốc cây hoặc luống để lưu.';
-      updateModalUiFromState();
-      return;
-    }
-
-    modalState.saving = true;
-    modalState.errorMessage = '';
-    updateModalUiFromState();
-
-    try {
-      const labelVal = (document.getElementById('confirm-pin-label')?.value || '').trim();
-      const payload = {
-        location_status: 'CONFIRMED',
-        lat: Number(modalState.lat.toFixed(7)),
-        lon: Number(modalState.lon.toFixed(7)),
-        coord_source: isManual ? 'manual_pin' : (modalState.originalCoordSource || 'gps_web'),
-        accuracy_m: isManual ? null : Number(modalState.accuracy_m),
-      };
-      if (modalState.zone_id != null) {
-        payload.zone_id = modalState.zone_id;
-      }
-      if (labelVal) {
-        payload.point_label = labelVal.slice(0, 60);
-      }
-
-      const res = await SD.authFetch(
-        `/api/v1/batches/${encodeURIComponent(modalState.batchId)}/location`,
-        {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.detail || `HTTP ${res.status}`);
-      }
-
-      closeConfirmPinModal();
-      setStatusMessage('Đã lưu vị trí điểm đo lên bản đồ.', 'ok');
-      mapInitializedBounds = false;
-      pendingBounds = null;
-      const tasks = [refreshSoilMap(), loadUnlocatedBatches(), loadUnpinnedMedians()];
-      if (SD.telemetry) {
-        tasks.push(SD.telemetry.fetchLatest(), SD.telemetry.fetchHistoryAndRender());
-      }
-      await Promise.all(tasks);
-    } catch (err) {
-      if (modalState) {
-        modalState.saving = false;
-        modalState.errorMessage = `Lỗi lưu vị trí: ${err.message}`;
-        updateModalUiFromState();
-      }
-    }
-  }
-
-  function openUnlocatedBatchModal(batchId, mode) {
-    const batch = cachedUnlocatedBatches.find((b) => Number(b.id) === Number(batchId));
-    if (!batch) return;
-    openConfirmPinModal(batch, { mode: mode || 'manual_pin' });
-  }
-
-  function openEditBatchLocationModal(batchId) {
-    const pt = cachedSurveyPointsByBatchId[batchId];
-    if (!pt) return;
-    openConfirmPinModal(
-      {
-        id: pt.batch_id,
-        lat: pt.lat,
-        lon: pt.lon,
-        accuracy_m: pt.accuracy_m,
-        point_label: pt.point_label,
-        metrics: pt.metrics,
-      },
-      { mode: 'manual_pin' }
-    );
-  }
-
   async function unlocateBatchAction(batchId) {
-    if (!window.confirm('Gỡ vị trí điểm đo này và chuyển về mục «Chưa có vị trí»?')) {
+    if (!window.confirm('Gỡ điểm đo lỗi này khỏi bản đồ? (Số đo đất gốc vẫn được giữ nguyên trong lịch sử)')) {
       return;
     }
     try {
@@ -1274,116 +577,13 @@
         body: JSON.stringify({ location_status: 'UNLOCATED' }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setStatusMessage('Đã chuyển điểm đo về mục «Chưa có vị trí».', 'ok');
+      setStatusMessage('Đã gỡ điểm đo khỏi bản đồ.', 'ok');
       mapInitializedBounds = false;
       pendingBounds = null;
-      await Promise.all([refreshSoilMap(), loadUnlocatedBatches(), loadUnpinnedMedians()]);
+      await refreshSoilMap();
     } catch (err) {
-      setStatusMessage(`Không gỡ được vị trí: ${SD.escapeHtml(err.message)}`, 'err');
+      setStatusMessage(`Không gỡ được điểm: ${SD.escapeHtml(err.message)}`, 'err');
     }
-  }
-
-  // =========================================================================
-  // TƯƠNG THÍCH CHỨC NĂNG CŨ: CHỐT ĐIỂM FIXED/PORTABLE & RANH GIỚI LÔ
-  // =========================================================================
-
-  function updatePinButtonAndHint() {
-    const mode = document.getElementById('geo-deploy-mode')?.value || 'PORTABLE';
-    const pickerWrap = document.getElementById('geo-record-picker-wrap');
-    const sel = document.getElementById('geo-record-select');
-    const hint = document.getElementById('geo-record-age-hint');
-    const btn = document.getElementById('btn-confirm-pin');
-
-    if (pickerWrap) {
-      pickerWrap.style.display = mode === 'FIXED' ? 'none' : '';
-    }
-
-    if (mode === 'FIXED') {
-      if (btn) btn.disabled = isPinSubmitting;
-      return;
-    }
-
-    const selectedId = sel && sel.value ? parseInt(sel.value, 10) : null;
-    const rec = cachedUnpinnedMedians.find((r) => r.id === selectedId) || null;
-
-    if (!rec) {
-      if (hint) {
-        hint.className = 'geo-age-hint geo-age-empty';
-        hint.textContent =
-          'Chưa có lần đo nào chưa lưu vị trí — hãy bấm «Đo điểm này» ở phía trên để đo điểm mới.';
-      }
-      if (btn) btn.disabled = true;
-      return;
-    }
-
-    if (btn) btn.disabled = isPinSubmitting;
-
-    const recDate = SD.parseDateUTC(rec.created_at);
-    const ageSec = recDate ? Math.max(0, (Date.now() - recDate.getTime()) / 1000) : 0;
-    const relTxt = SD.getRelativeTimeString(ageSec);
-    if (hint) {
-      if (ageSec > 900) {
-        hint.className = 'geo-age-hint geo-age-warn';
-        hint.textContent = `Lưu ý: Lần đo #${rec.id} thực hiện ${relTxt} (hơn 15 phút trước) — kiểm tra lại để tránh chấm nhầm chỗ.`;
-      } else {
-        hint.className = 'geo-age-hint';
-        hint.textContent = `Sẵn sàng lưu vị trí cho lần đo #${rec.id} (đo ${relTxt}).`;
-      }
-    }
-  }
-
-  function onUnpinnedRecordChange() {
-    updatePinButtonAndHint();
-  }
-
-  async function loadUnpinnedMedians() {
-    const sel = document.getElementById('geo-record-select');
-    if (!sel) return;
-    const prevVal = sel.value;
-    try {
-      const res = await SD.authFetch(`/api/v1/telemetry/unpinned-medians?limit=20${SD.deviceQuery('&')}`);
-      if (!res.ok) return;
-      const list = await res.json();
-      cachedUnpinnedMedians = Array.isArray(list) ? list : [];
-
-      if (cachedUnpinnedMedians.length === 0) {
-        sel.innerHTML = '<option value="">(Không có lần đo nào chưa lưu vị trí)</option>';
-      } else {
-        const labels = fl();
-        sel.innerHTML = cachedUnpinnedMedians
-          .map((r) => {
-            const timeLabel =
-              typeof labels.formatFriendlyTime === 'function'
-                ? labels.formatFriendlyTime(r.created_at)
-                : '';
-            const env = r.environment_label ? `${r.environment_label} · ` : '';
-            const text = `${timeLabel} · ${env}Độ ẩm ${Number(r.moisture).toFixed(0)}% · pH ${Number(
-              r.ph
-            ).toFixed(1)}`;
-            return `<option value="${r.id}">${SD.escapeHtml(text)}</option>`;
-          })
-          .join('');
-        if (prevVal && cachedUnpinnedMedians.some((r) => String(r.id) === String(prevVal))) {
-          sel.value = prevVal;
-        }
-      }
-      updatePinButtonAndHint();
-    } catch (err) {
-      console.warn('Cảnh báo tải danh sách lần đo chưa có vị trí:', err);
-    }
-  }
-
-  function onDeployModeChange() {
-    const mode = document.getElementById('geo-deploy-mode')?.value || 'PORTABLE';
-    const btn = document.getElementById('btn-confirm-pin');
-    if (!btn) return;
-    if (mode === 'FIXED') {
-      btn.innerHTML =
-        '<i class="fa-solid fa-tower-broadcast" aria-hidden="true"></i> Lưu vị trí cắm cố định';
-    } else {
-      btn.innerHTML = '<i class="fa-solid fa-map-pin" aria-hidden="true"></i> Lưu chấm vị trí';
-    }
-    updatePinButtonAndHint();
   }
 
   function onZoneSelectionChange() {
@@ -1462,119 +662,6 @@
       refreshSoilMap();
     } catch (err) {
       setStatusMessage(`Lỗi tạo vùng: ${SD.escapeHtml(err.message)}`, 'err');
-    }
-  }
-
-  function panToBrowserHint() {
-    if (!canUseBrowserGps()) {
-      setStatusMessage(getNoGpsHint(gpsCapabilityDenied ? 'permission_denied' : 'insecure'), 'warn');
-      return;
-    }
-    setStatusMessage('Đang tìm chỗ bạn đang đứng…', '');
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        placeOrMoveDraggablePin(pos.coords.latitude, pos.coords.longitude, true);
-        setStatusMessage(
-          'Đã đưa chấm đỏ về gần chỗ bạn đang đứng. Hãy kéo chấm đỏ về đúng gốc cây rồi bấm lưu.',
-          'warn'
-        );
-      },
-      (err) => {
-        if (err && err.code === 1) {
-          gpsCapabilityDenied = true;
-          renderUnlocatedBatchesList(cachedUnlocatedBatches);
-          setStatusMessage(getNoGpsHint('permission_denied'), 'warn');
-        } else {
-          setStatusMessage(getNoGpsHint('unavailable'), 'warn');
-        }
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-    );
-  }
-
-  async function confirmPinAction() {
-    if (isPinSubmitting) return;
-    const mode = document.getElementById('geo-deploy-mode')?.value || 'PORTABLE';
-    const zoneIdRaw = document.getElementById('geo-zone-select')?.value;
-    const zoneId = zoneIdRaw ? parseInt(zoneIdRaw, 10) : null;
-    const lat = parseFloat(document.getElementById('geo-lat-input')?.value);
-    const lon = parseFloat(document.getElementById('geo-lon-input')?.value);
-    const labelInput = document.getElementById('geo-label-input');
-    const label = labelInput && labelInput.value.trim() ? labelInput.value.trim() : null;
-    const envLabelInput = document.getElementById('geo-env-label-input');
-    const envLabel = envLabelInput && envLabelInput.value.trim() ? envLabelInput.value.trim() : null;
-    const recSel = document.getElementById('geo-record-select');
-    const selectedRecordId = recSel && recSel.value ? parseInt(recSel.value, 10) : null;
-    const btn = document.getElementById('btn-confirm-pin');
-
-    if (Number.isNaN(lat) || Number.isNaN(lon)) {
-      setStatusMessage('Hãy chạm lên ảnh vườn để đặt chấm đỏ trước khi lưu.', 'err');
-      return;
-    }
-
-    if (mode === 'PORTABLE' && !selectedRecordId) {
-      setStatusMessage('Chưa có lần đo nào chưa lưu vị trí. Hãy bấm «Đo điểm này» trước.', 'warn');
-      return;
-    }
-
-    const activeDeviceId = SD.getActiveDeviceId();
-    if (!activeDeviceId) {
-      setStatusMessage('Chưa có máy đo được kết nối để lưu vị trí. Hãy ghép nối máy đo trước.', 'warn');
-      return;
-    }
-
-    isPinSubmitting = true;
-    if (btn) btn.disabled = true;
-    setStatusMessage('Đang lưu vị trí điểm đo…', '');
-    try {
-      if (mode === 'FIXED') {
-        const res = await SD.authFetch(`/api/v1/farms/devices/${encodeURIComponent(activeDeviceId)}/location`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            deployment_mode: 'FIXED',
-            latitude: lat,
-            longitude: lon,
-            zone_id: zoneId,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-        setStatusMessage('Đã lưu vị trí cắm cố định cho máy đo.', 'ok');
-      } else {
-        const pinPayload = {
-          device_id: activeDeviceId,
-          telemetry_record_id: selectedRecordId,
-          zone_id: zoneId,
-          latitude: lat,
-          longitude: lon,
-          gps_accuracy_m: null,
-          point_label: label,
-        };
-        if (envLabel) {
-          pinPayload.environment_label = envLabel;
-        }
-        const res = await SD.authFetch('/api/v1/telemetry/pin-point', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(pinPayload),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-        setStatusMessage('Đã lưu chấm vị trí cho lần đo lên bản đồ.', 'ok');
-        if (labelInput) labelInput.value = '';
-        if (envLabelInput) envLabelInput.value = '';
-      }
-      const tasks = [refreshSoilMap(), loadUnlocatedBatches(), loadUnpinnedMedians()];
-      if (SD.telemetry) {
-        tasks.push(SD.telemetry.fetchLatest(), SD.telemetry.fetchHistoryAndRender());
-      }
-      await Promise.all(tasks);
-    } catch (err) {
-      setStatusMessage(SD.escapeHtml(err.message), 'err');
-    } finally {
-      isPinSubmitting = false;
-      updatePinButtonAndHint();
     }
   }
 
@@ -1858,7 +945,7 @@
       );
       mapInitializedBounds = false;
       pendingBounds = null;
-      const tasks = [refreshSoilMap(), loadUnlocatedBatches(), loadUnpinnedMedians()];
+      const tasks = [refreshSoilMap()];
       if (SD.telemetry) {
         tasks.push(SD.telemetry.fetchLatest(), SD.telemetry.fetchHistoryAndRender());
       }
@@ -1888,7 +975,7 @@
       );
       mapInitializedBounds = false;
       pendingBounds = null;
-      const tasks = [refreshSoilMap(), loadUnlocatedBatches(), loadUnpinnedMedians()];
+      const tasks = [refreshSoilMap()];
       if (SD.telemetry) {
         tasks.push(SD.telemetry.fetchLatest(), SD.telemetry.fetchHistoryAndRender());
       }
@@ -1947,19 +1034,32 @@
         const surveyData = await surveyRes.json();
         renderSurveyAreaOnMap(surveyData);
       }
-      await Promise.all([loadUnlocatedBatches(), loadUnpinnedMedians()]);
     } catch (err) {
       console.warn('Cảnh báo tải bản đồ vùng khảo sát:', err);
     }
+  }
+
+  function resetState() {
+    if (isDrawingBoundary) {
+      cancelManualBoundaryMode(true);
+    }
+    cachedZones = [];
+    cachedSurveyPointsByBatchId = {};
+    lastSurveyAreaData = null;
+    lastAllBounds = [];
+    pendingBounds = null;
+    mapInitializedBounds = false;
+    if (mapLayerGroup) mapLayerGroup.clearLayers();
+    if (manualDrawLayer) manualDrawLayer.clearLayers();
+    const sel = document.getElementById('geo-zone-select');
+    if (sel) sel.innerHTML = '<option value="">Tất cả điểm đã đo</option>';
+    renderBoundaryControlsState(false);
   }
 
   SD.onTabChange((tab) => {
     if (tab !== 'map') return;
     initSoilMap();
     renderMetricLegend(currentMetric);
-    refreshBrowserGpsCapability();
-    loadUnlocatedBatches();
-    loadUnpinnedMedians();
     requestAnimationFrame(() => {
       setTimeout(() => {
         if (soilMap) {
@@ -1972,45 +1072,18 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     renderMetricLegend(currentMetric);
-    refreshBrowserGpsCapability();
-    const modalEl = document.getElementById('confirm-pin-modal');
-    if (modalEl) {
-      modalEl.addEventListener('click', (e) => {
-        if (e.target === modalEl) {
-          closeConfirmPinModal();
-        }
-      });
-    }
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && modalState) {
-        closeConfirmPinModal();
-      }
-    });
   });
 
   const api = {
     initSoilMap,
     refreshSoilMap,
-    centerMapToMyLocation,
     fitMapToAllPoints,
-    canUseBrowserGps,
     loadZonesDropdown,
-    loadUnlocatedBatches,
-    loadUnpinnedMedians,
     selectSurveyMetric,
     onSurveyBufferChange,
     onSurveyConcaveToggle,
     toggleExcludeOutliers,
-    openConfirmPinModal,
-    closeConfirmPinModal,
-    submitConfirmPinModal,
-    stopModalGpsAndKeep,
-    openUnlocatedBatchModal,
-    openEditBatchLocationModal,
     unlocateBatchAction,
-    onUnpinnedRecordChange,
-    confirmPinAction,
-    panToBrowserHint,
     rebuildZoneBoundaryAction,
     toggleBoundaryLockAction,
     toggleManualBoundaryMode,
@@ -2020,9 +1093,8 @@
     quickCreateZonePrompt,
     clearManualPins,
     removeSingleMapPoint,
-    onDeployModeChange,
     onZoneSelectionChange,
-    syncDraggablePinFromInputs,
+    resetState,
     getCachedZones: () => cachedZones,
     getLastSurveyArea: () => lastSurveyAreaData,
   };
@@ -2031,25 +1103,13 @@
   SD.registerModule('map', api);
 
   window.refreshSoilMap = refreshSoilMap;
-  window.centerMapToMyLocation = centerMapToMyLocation;
   window.fitMapToAllPoints = fitMapToAllPoints;
   window.selectSurveyMetric = selectSurveyMetric;
   window.onSurveyBufferChange = onSurveyBufferChange;
   window.onSurveyConcaveToggle = onSurveyConcaveToggle;
   window.toggleExcludeOutliers = toggleExcludeOutliers;
-  window.openConfirmPinModal = openConfirmPinModal;
-  window.closeConfirmPinModal = closeConfirmPinModal;
-  window.submitConfirmPinModal = submitConfirmPinModal;
-  window.stopModalGpsAndKeep = stopModalGpsAndKeep;
-  window.openUnlocatedBatchModal = openUnlocatedBatchModal;
-  window.openEditBatchLocationModal = openEditBatchLocationModal;
   window.unlocateBatchAction = unlocateBatchAction;
   window.onZoneSelectionChange = onZoneSelectionChange;
-  window.onDeployModeChange = onDeployModeChange;
-  window.onUnpinnedRecordChange = onUnpinnedRecordChange;
-  window.syncDraggablePinFromInputs = syncDraggablePinFromInputs;
-  window.confirmPinAction = confirmPinAction;
-  window.panToBrowserHint = panToBrowserHint;
   window.rebuildZoneBoundaryAction = rebuildZoneBoundaryAction;
   window.toggleBoundaryLockAction = toggleBoundaryLockAction;
   window.toggleManualBoundaryMode = toggleManualBoundaryMode;

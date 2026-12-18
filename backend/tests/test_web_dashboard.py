@@ -57,7 +57,6 @@ def test_index_html_has_four_tabs_and_clean_structure(client):
     for script in (
         "core.js",
         "farmer_labels.js",
-        "gps_collector.js",
         "telemetry.js",
         "ai.js",
         "map.js",
@@ -66,14 +65,15 @@ def test_index_html_has_four_tabs_and_clean_structure(client):
         "admin.js",
     ):
         assert f"/static/js/{script}" in html
+    assert "/static/js/gps_collector.js" not in html
+    assert not (STATIC_DIR / "js" / "gps_collector.js").exists()
 
-    # Đảm bảo farmer_labels.js nạp sau core.js và trước gps_collector.js / telemetry.js / map.js
+    # Đảm bảo farmer_labels.js nạp sau core.js và trước telemetry.js / map.js
     pos_core = html.index("/static/js/core.js")
     pos_labels = html.index("/static/js/farmer_labels.js")
-    pos_gps = html.index("/static/js/gps_collector.js")
     pos_tel = html.index("/static/js/telemetry.js")
     pos_map = html.index("/static/js/map.js")
-    assert pos_core < pos_labels < pos_gps < pos_tel < pos_map
+    assert pos_core < pos_labels < pos_tel < pos_map
 
     assert "Be+Vietnam+Pro" in html
     assert "IBM+Plex+Mono" in html
@@ -120,12 +120,12 @@ def test_telemetry_js_uses_light_chart_palette_and_handles_empty_states(client):
     for symbol in (
         "fetchLatest",
         "fetchHistoryAndRender",
+        "fetchDeviceControl",
+        "syncLiveStatus",
+        "/control?heartbeat=false",
         "updateMetricStatus",
-        "captureBrowserLocation",
-        "startContinuousLocationSync",
-        "stopContinuousLocationSync",
-        "farmerLabels",
-        "formatRemainingCountdown",
+        "calibrated_data",
+        "resetState",
         "NO_DATA",
         "badge-optimal",
         "badge-warning",
@@ -133,6 +133,16 @@ def test_telemetry_js_uses_light_chart_palette_and_handles_empty_states(client):
         "SD.authFetch",
     ):
         assert symbol in js
+    for removed in (
+        "sendEsp32Control",
+        "navigator.geolocation",
+        "gpsCollector",
+        "location-draft",
+        "captureBrowserLocation",
+        "startContinuousLocationSync",
+        "stopContinuousLocationSync",
+    ):
+        assert removed not in js, f"Còn sót thao tác đo/GPS cũ trong telemetry.js: {removed}"
     assert "rgba(15, 25, 43" not in js
     assert "rgba(255, 255, 255, 0.04)" not in js
     assert "Be Vietnam Pro" in js
@@ -145,9 +155,9 @@ def test_index_html_reflects_5s_sampling_copy(client):
     assert "mỗi 5 giây" in html
     assert "mỗi 1 giây" not in html
     assert "5s/mẫu" not in html
-    assert "Đo điểm này" in html
-    assert "Cắm sâu que đo, đứng sát máy rồi bấm" in html
-    assert "Giữ yên máy cạnh que đo, đừng rút que" in html
+    assert 'id="live-status-bar"' in html
+    assert "Sử dụng ứng dụng Mobile để đo đất và định vị GPS ngoài vườn." in html
+    assert "Đo điểm này" not in html
 
 
 def test_ai_js_handles_hardware_fault_and_preserves_checklist_state(client):
@@ -179,26 +189,34 @@ def test_map_js_handles_tab_activation_and_light_popups(client):
         "onTabChange",
         "maxNativeZoom: 17",
         "maxZoom: 22",
-        "confirmPinAction",
         "rebuildZoneBoundaryAction",
         "toggleBoundaryLockAction",
         "toggleManualBoundaryMode",
         "saveManualBoundaryAction",
         "undoManualBoundaryVertex",
         "cancelManualBoundaryMode",
+        "unlocateBatchAction",
         "removeSingleMapPoint",
         "clearManualPins",
+        "resetState",
         "vertex_count",
         "soil_profile_code",
-        "syncInputs",
         "SD.authFetch",
-        "centerMapToMyLocation",
         "fitMapToAllPoints",
         "marker-low-accuracy-dashed",
-        "pin-red-dot",
         "farmerLabels",
     ):
         assert symbol in js
+    for removed in (
+        "navigator.geolocation",
+        "pin-point",
+        "openConfirmPinModal",
+        "openEditBatchLocationModal",
+        "confirmPinAction",
+        "centerMapToMyLocation",
+        "gpsCollector",
+    ):
+        assert removed not in js, f"Còn sót thao tác GPS/ghim điểm cũ trong map.js: {removed}"
     assert "p.record_id" not in js or "p.id ?? p.record_id" in js
     assert "source=pin_point" in js
     assert "source=manual_pin" not in js
@@ -282,15 +300,9 @@ def test_farmer_friendly_ui_has_no_leaked_technical_jargon(client):
     html = client.get("/").text
     # Kiểm tra các thành phần nông dân chủ chốt trong HTML
     for expected in (
-        "Đo điểm này",
-        "Đo tự động tại chỗ",
-        "Tùy chỉnh",
+        "Sử dụng ứng dụng Mobile để đo đất và định vị GPS ngoài vườn.",
         "Bản đồ đất đã đo",
-        "Chưa có vị trí",
-        "Về chỗ tôi đứng",
         "Xem toàn bộ vườn",
-        "Bạn đang cắm máy ở đây đúng không?",
-        "Đúng chỗ, lưu lại",
         "Để sau",
         "Độ phủ quanh mỗi điểm đo",
         "Ôm sát hình dáng vườn",
@@ -300,21 +312,17 @@ def test_farmer_friendly_ui_has_no_leaked_technical_jargon(client):
     ):
         assert expected in html, f"Thiếu nhãn nông dân: {expected}"
 
-    # Tách các vùng hiển thị cho nông dân (Thanh đo, Tab Tổng quan, Tab Bản đồ, Modal ghim)
+    # Tách các vùng hiển thị cho nông dân (Thanh trạng thái trực tiếp, Tab Tổng quan, Tab Bản đồ)
     # Không kiểm tra Tab 4 (#panel-system) vì đó là trang Hệ thống & Developer API
-    ctrl_start = html.index('id="esp32-control-card"')
+    ctrl_start = html.index('id="live-status-bar"')
     analytics_start = html.index('id="panel-analytics"')
     map_start = html.index('id="panel-map"')
     system_start = html.index('id="panel-system"')
-    modal_start = html.index('id="confirm-pin-modal"')
-    footer_start = html.index('<footer class="app-footer">')
 
     farmer_html = (
         html[ctrl_start:analytics_start]
         + "\n"
         + html[map_start:system_start]
-        + "\n"
-        + html[modal_start:footer_start]
     )
     visible_text = _extract_visible_text(farmer_html)
     visible_lower = visible_text.lower()
@@ -357,7 +365,6 @@ def test_all_dashboard_js_files_have_valid_syntax():
     for name in (
         "core.js",
         "farmer_labels.js",
-        "gps_collector.js",
         "telemetry.js",
         "ai.js",
         "map.js",
@@ -386,7 +393,7 @@ def test_no_legacy_admin_key_or_hardcoded_device_in_html_and_js(client):
             assert token not in content, f"Còn sót '{token}' trong {name}"
     assert "window.prompt" not in assets["core.js"]
     assert 'id="esp32-env-type"' not in html
-    assert "esp32-env-type" not in assets["telemetry.js"] or "onEsp32EnvTypeChange" in assets["telemetry.js"]
+    assert "esp32-env-type" not in assets["telemetry.js"]
 
 
 def test_index_html_has_auth_screen_claim_modal_and_hidden_admin_panel(client):
@@ -457,9 +464,32 @@ def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
     css = client.get("/static/css/dashboard.css").text
     assert re.search(r"\[hidden\]\s*\{[^}]*display:\s*none\s*!important", css)
 
+    html = client.get("/").text
+    assert 'id="live-status-bar"' in html
+    assert 'id="wifi-management-card"' in html
+    for removed_html in (
+        "esp32-control-card",
+        "confirm-pin-modal",
+        "sendEsp32Control",
+        "confirmPinAction",
+        "centerMapToMyLocation",
+    ):
+        assert removed_html not in html, f"Còn sót nút đo/GPS cũ trong index.html: {removed_html}"
+
+    # Tab ADMIN vẫn giữ nguyên đủ 4 trụ cột quản trị (bao gồm test-mode hiệu chuẩn)
+    for admin_id in (
+        'id="admin-provision-form"',
+        'id="admin-calibration-form"',
+        'id="admin-testmode-box"',
+        'id="btn-admin-test-start"',
+        'id="btn-admin-test-stop"',
+        'id="admin-devices-tbody"',
+        'id="admin-users-tbody"',
+    ):
+        assert admin_id in html, f"Thiếu thành phần quản trị trong #panel-admin: {admin_id}"
+
     tel_js = client.get("/static/js/telemetry.js").text
     assert "function resetState()" in tel_js
-    assert "stopActiveGpsSession();" in tel_js
     assert "calibrated_data" in tel_js
     assert "clearCharts" in tel_js
 
@@ -468,4 +498,5 @@ def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
 
     auth_js = client.get("/static/js/auth.js").text
     assert "SD.telemetry.resetState()" in auth_js
+    assert "SD.map.resetState()" in auth_js
     assert "SD.admin.resetState()" in auth_js
