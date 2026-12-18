@@ -51,6 +51,18 @@
     setErrorText('register-error', '');
   }
 
+  function resetClientUiState() {
+    closeClaimModal();
+    const pinModal = document.getElementById('confirm-pin-modal');
+    if (pinModal) pinModal.hidden = true;
+    if (SD.telemetry && typeof SD.telemetry.resetState === 'function') {
+      SD.telemetry.resetState();
+    }
+    if (SD.admin && typeof SD.admin.resetState === 'function') {
+      SD.admin.resetState();
+    }
+  }
+
   function showAuthScreen(noticeMessage) {
     const authScreen = document.getElementById('auth-screen');
     const appHeader = document.getElementById('app-header');
@@ -59,7 +71,10 @@
     const adminPanel = document.getElementById('panel-admin');
     const userChip = document.getElementById('user-chip');
 
-    closeClaimModal();
+    resetClientUiState();
+    if (window.location.hash && window.history && typeof window.history.replaceState === 'function') {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
     if (authScreen) authScreen.hidden = false;
     if (appHeader) appHeader.hidden = true;
     if (appMain) appMain.hidden = true;
@@ -207,6 +222,7 @@
   }
 
   async function enterAuthenticatedApp(user) {
+    resetClientUiState();
     SD.setCurrentUser(user);
     applyUserChrome(user);
     await loadMyDevices();

@@ -248,6 +248,7 @@
   }
 
   async function submitLocationDraft(session, estimate) {
+    if (!SD.getAccessToken()) return false;
     if (
       !session ||
       !estimate ||
@@ -306,7 +307,7 @@
   }
 
   async function markSessionUnlocated(session, noticeText) {
-    if (!session || session.markedUnlocated) return;
+    if (!session || session.markedUnlocated || !SD.getAccessToken()) return;
     session.markedUnlocated = true;
     const labels = fl();
     const noteEl = document.getElementById('esp32-ctrl-note');
@@ -569,6 +570,68 @@
     setMetricBadge('badge-k', 'Khả dụng', 'badge-optimal');
   }
 
+  function getEffectiveMetric(row, key) {
+    if (!row) return null;
+    const cal = row.calibrated_data && typeof row.calibrated_data === 'object' ? row.calibrated_data : null;
+    if (cal && cal[key] != null) return Number(cal[key]);
+    return row[key] != null ? Number(row[key]) : null;
+  }
+
+  function formatPhDisplay(val) {
+    if (val == null || Number.isNaN(Number(val))) return '--';
+    return Number(val).toFixed(2).replace(/0$/, '');
+  }
+
+  function clearCharts() {
+    if (envChart) {
+      envChart.data.labels = [];
+      envChart.data.datasets.forEach((ds) => {
+        ds.data = [];
+      });
+      envChart.update('none');
+    }
+    if (chemChart) {
+      chemChart.data.labels = [];
+      chemChart.data.datasets.forEach((ds) => {
+        ds.data = [];
+      });
+      chemChart.update('none');
+    }
+  }
+
+  function resetControlCardUI() {
+    const labels = fl();
+    const badge = document.getElementById('esp32-ctrl-badge');
+    const preBlock = document.getElementById('esp32-pre-block');
+    const progressBlock = document.getElementById('esp32-progress-block');
+    const stopBtn = document.getElementById('btn-esp32-stop');
+    const batchFill = document.getElementById('esp32-batch-fill');
+    const stepSub = document.getElementById('esp32-step-sub');
+    const batchText = document.getElementById('esp32-batch-text');
+    const noteEl = document.getElementById('esp32-ctrl-note');
+    const envInp = document.getElementById('esp32-env-label');
+
+    if (preBlock) preBlock.hidden = false;
+    if (progressBlock) progressBlock.hidden = true;
+    if (stopBtn) stopBtn.hidden = true;
+    if (batchFill) batchFill.style.width = '0%';
+    if (stepSub) stepSub.textContent = '(0/10)';
+    if (batchText) batchText.textContent = 'Đang chờ đo';
+    if (badge) {
+      badge.className = 'metric-badge badge-neutral';
+      badge.textContent = 'Đang chờ đo';
+    }
+    if (noteEl) {
+      noteEl.textContent = labels.MEASURE_PRE_HINT || 'Cắm sâu que đo, đứng sát máy rồi bấm';
+    }
+    if (envInp) {
+      envInp.value = '';
+      delete envInp.dataset.userEdited;
+    }
+    setGpsStatusDisplay('', 'neutral');
+    setContinuousWarning('', false);
+  }
+
   function renderNoDataState() {
     lastSeenMedianId = 0;
     const pill = document.getElementById('device-pill');
@@ -581,10 +644,11 @@
     const deepAnalysis = document.getElementById('ai-deep-analysis');
     const riskTag = document.getElementById('ai-risk-tag');
     const weatherBadge = document.getElementById('ai-weather-badge');
+    const hasOwnedDevice = Boolean(SD.getActiveDeviceId && SD.getActiveDeviceId());
 
     if (pill) pill.className = 'status-pill pill-offline';
     if (dot) dot.className = 'status-dot dot-red';
-    if (text) text.textContent = 'Chờ số đo đầu tiên';
+    if (text) text.textContent = hasOwnedDevice ? 'Chờ số đo đầu tiên' : 'Chưa gắn máy';
     if (banner) banner.classList.remove('show');
     if (errorBox) errorBox.style.display = 'none';
     if (diagBody) diagBody.style.display = '';
@@ -596,7 +660,16 @@
       riskTag.textContent = 'Chờ số đo';
     }
 
+    setText('meta-record-id', '#---');
+    setText('meta-time-text', '--:--:--');
     setText('meta-relative-time', 'Chờ máy đo gửi số liệu');
+    setText('ai-score-num', '--');
+    setText('ai-score-label', 'Sức khỏe');
+    const scoreArc = document.getElementById('ai-score-arc');
+    if (scoreArc) {
+      scoreArc.style.strokeDashoffset = '';
+      scoreArc.style.stroke = '';
+    }
     setText('ai-overall-title', 'Chưa có số đo đất');
     setText(
       'ai-overall-summary',
@@ -604,12 +677,48 @@
     );
     setText('ai-meta-text', 'Hệ thống sẵn sàng tiếp nhận số đo');
 
+    ['val-moisture', 'val-temperature', 'val-ph', 'val-ec', 'val-n', 'val-p', 'val-k'].forEach(
+      (id) => setText(id, '--')
+    );
+    ['badge-moisture', 'badge-temp', 'badge-ph', 'badge-ec', 'badge-n', 'badge-p', 'badge-k'].forEach(
+      (id) => setMetricBadge(id, 'Chờ đo', 'badge-neutral')
+    );
+
     const anomalyPill = document.getElementById('ai-anomaly-pill');
     if (anomalyPill) anomalyPill.style.display = 'none';
+
+    const planSteps = document.getElementById('ai-plan-steps');
+    if (planSteps) planSteps.innerHTML = '';
+    const planProgress = document.getElementById('ai-plan-progress');
+    if (planProgress) planProgress.style.display = 'none';
+    const cropList = document.getElementById('ai-crop-list');
+    if (cropList) cropList.innerHTML = '';
+    const prereqAlert = document.getElementById('ai-prereq-alert');
+    if (prereqAlert) prereqAlert.style.display = 'none';
+    const pillarsGrid = document.getElementById('ai-pillars-grid');
+    if (pillarsGrid) pillarsGrid.innerHTML = '';
+    const shapList = document.getElementById('ai-shap-list');
+    if (shapList) shapList.innerHTML = '';
 
     if (SD.ai && typeof SD.ai.renderSoilProfile === 'function') {
       SD.ai.renderSoilProfile(null);
     }
+  }
+
+  function resetState() {
+    stopActiveGpsSession();
+    lastSeenMedianId = null;
+    lastControlMode = 'OFF';
+    wasMeasuring = false;
+    lastRenderedCtrl = null;
+    if (typeof SD.setDeviceMeasuring === 'function') {
+      SD.setDeviceMeasuring(false);
+    }
+    resetControlCardUI();
+    renderNoDataState();
+    renderHistoryTable([]);
+    renderRawHistoryTable([]);
+    clearCharts();
   }
 
   async function fetchLatest() {
@@ -623,10 +732,16 @@
       }
 
       const data = json.data || json;
+      const displayMoisture = getEffectiveMetric(data, 'moisture');
+      const displayTemp = getEffectiveMetric(data, 'temperature');
+      const displayPh = getEffectiveMetric(data, 'ph');
+      const displayEc = getEffectiveMetric(data, 'ec');
+      const hasOwnedDevice = Boolean(SD.getActiveDeviceId && SD.getActiveDeviceId());
+
       const recordDate = SD.parseDateUTC(data.created_at);
       const now = new Date();
       const diffSeconds = recordDate ? Math.abs((now.getTime() - recordDate.getTime()) / 1000) : 999;
-      const isOnline = diffSeconds < 60;
+      const isOnline = hasOwnedDevice && diffSeconds < 60;
 
       const pill = document.getElementById('device-pill');
       const dot = document.getElementById('pill-dot');
@@ -634,7 +749,12 @@
       const banner = document.getElementById('offline-banner');
       const detail = document.getElementById('offline-detail');
 
-      if (isOnline) {
+      if (!hasOwnedDevice) {
+        if (pill) pill.className = 'status-pill pill-offline';
+        if (dot) dot.className = 'status-dot dot-red';
+        if (text) text.textContent = 'Chưa gắn máy';
+        if (banner) banner.classList.remove('show');
+      } else if (isOnline) {
         if (pill) pill.className = 'status-pill pill-online';
         if (dot) dot.className = 'status-dot dot-green';
         if (text) text.textContent = 'Máy đo trực tuyến';
@@ -660,10 +780,10 @@
         isOnline ? 'Đang cập nhật trực tuyến' : `Lần cuối: ${SD.getRelativeTimeString(diffSeconds)}`
       );
 
-      setText('val-moisture', data.moisture != null ? Number(data.moisture).toFixed(1) : '--');
-      setText('val-temperature', data.temperature != null ? Number(data.temperature).toFixed(1) : '--');
-      setText('val-ph', data.ph != null ? Number(data.ph).toFixed(1) : '--');
-      setText('val-ec', data.ec != null ? String(Math.round(data.ec)) : '--');
+      setText('val-moisture', displayMoisture != null ? displayMoisture.toFixed(1) : '--');
+      setText('val-temperature', displayTemp != null ? displayTemp.toFixed(1) : '--');
+      setText('val-ph', formatPhDisplay(displayPh));
+      setText('val-ec', displayEc != null ? String(Math.round(displayEc)) : '--');
       setText('val-n', data.nitrogen != null ? String(Math.round(data.nitrogen)) : '--');
       setText('val-p', data.phosphorus != null ? String(Math.round(data.phosphorus)) : '--');
       setText('val-k', data.potassium != null ? String(Math.round(data.potassium)) : '--');
@@ -692,7 +812,7 @@
         sampleEl.textContent = `${data.sample_count || 1} mẫu`;
       }
 
-      updateMetricStatus(data.moisture, data.temperature, data.ph, data.ec);
+      updateMetricStatus(displayMoisture, displayTemp, displayPh, displayEc);
       notifyIfNewMedian(data.id);
 
       if (SD.ai && typeof SD.ai.fetchAIDiagnostic === 'function') {
@@ -1169,8 +1289,8 @@
             <td class="log-id mono-code">#${SD.escapeHtml(row.id)}</td>
             <td>${envHtml}<div>${rangePill} ${formatQualityBadge(row.data_quality, row.is_field_soil)}</div></td>
             <td><div>${SD.escapeHtml(SD.formatTime(rowDate))}</div>${locHtml}</td>
-            <td class="num-col"><span class="log-moisture">${Number(row.moisture).toFixed(1)}%</span> / ${Number(row.temperature).toFixed(1)}°C</td>
-            <td class="num-col"><span class="log-ph">${Number(row.ph).toFixed(1)}</span> / ${Math.round(row.ec)}</td>
+            <td class="num-col"><span class="log-moisture">${getEffectiveMetric(row, 'moisture').toFixed(1)}%</span> / ${getEffectiveMetric(row, 'temperature').toFixed(1)}°C</td>
+            <td class="num-col"><span class="log-ph">${formatPhDisplay(getEffectiveMetric(row, 'ph'))}</span> / ${Math.round(getEffectiveMetric(row, 'ec'))}</td>
             <td class="num-col">${Math.round(row.nitrogen || 0)}-${Math.round(row.phosphorus || 0)}-${Math.round(row.potassium || 0)}</td>
           </tr>
         `;
@@ -1185,6 +1305,7 @@
       const list = await res.json();
       if (!Array.isArray(list) || list.length === 0) {
         renderHistoryTable([]);
+        clearCharts();
         return;
       }
 
@@ -1206,10 +1327,10 @@
           : '--:--';
       });
 
-      const moistures = chron.map((c) => c.moisture);
-      const temps = chron.map((c) => c.temperature);
-      const phs = chron.map((c) => c.ph);
-      const ecs = chron.map((c) => c.ec);
+      const moistures = chron.map((c) => getEffectiveMetric(c, 'moisture'));
+      const temps = chron.map((c) => getEffectiveMetric(c, 'temperature'));
+      const phs = chron.map((c) => getEffectiveMetric(c, 'ph'));
+      const ecs = chron.map((c) => getEffectiveMetric(c, 'ec'));
 
       const envCanvas = document.getElementById('chart-env');
       if (envCanvas) {
@@ -1341,6 +1462,7 @@
     onEsp32EnvTypeChange,
     highlightRawRange,
     updateMetricStatus,
+    resetState,
   };
 
   SD.telemetry = api;

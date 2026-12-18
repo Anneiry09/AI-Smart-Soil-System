@@ -451,3 +451,21 @@ def test_core_js_authfetch_single_flight_refresh_contract(client):
     assert "refreshPromise" in js
     assert "Authorization" in js
     assert "Bearer" in js
+
+
+def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
+    css = client.get("/static/css/dashboard.css").text
+    assert re.search(r"\[hidden\]\s*\{[^}]*display:\s*none\s*!important", css)
+
+    tel_js = client.get("/static/js/telemetry.js").text
+    assert "function resetState()" in tel_js
+    assert "stopActiveGpsSession();" in tel_js
+    assert "calibrated_data" in tel_js
+    assert "clearCharts" in tel_js
+
+    admin_js = client.get("/static/js/admin.js").text
+    assert "function resetState()" in admin_js
+
+    auth_js = client.get("/static/js/auth.js").text
+    assert "SD.telemetry.resetState()" in auth_js
+    assert "SD.admin.resetState()" in auth_js

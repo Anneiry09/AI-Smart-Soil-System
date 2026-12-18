@@ -547,8 +547,33 @@
     });
   }
 
+  function resetState() {
+    cachedDevices = [];
+    cachedUsers = [];
+    isLoading = false;
+    const provBox = document.getElementById('admin-provision-result');
+    if (provBox) {
+      provBox.hidden = true;
+      provBox.innerHTML = '';
+    }
+    const logsBox = document.getElementById('admin-logs-box');
+    if (logsBox) {
+      logsBox.hidden = true;
+      logsBox.innerHTML = '';
+    }
+    setFeedback('admin-provision-feedback', '', '');
+    setFeedback('admin-calibration-feedback', '', '');
+    const ov = document.getElementById('admin-overview-cards');
+    if (ov) ov.innerHTML = '';
+    const devTbody = document.getElementById('admin-devices-tbody');
+    if (devTbody) devTbody.innerHTML = '<tr><td colspan="5" class="admin-empty">Đang tải…</td></tr>';
+    const usrTbody = document.getElementById('admin-users-tbody');
+    if (usrTbody) usrTbody.innerHTML = '<tr><td colspan="5" class="admin-empty">Đang tải…</td></tr>';
+  }
+
   const api = {
     loadAdminDashboard,
+    resetState,
   };
 
   SD.admin = api;

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Any, Dict, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -53,6 +53,7 @@ class TelemetryResponse(BaseModel):
     environment_label: Optional[str] = None
     data_quality: Optional[str] = None
     is_field_soil: bool = True
+    calibrated_data: Optional[Dict[str, Any]] = None
     created_at: datetime
 
 
