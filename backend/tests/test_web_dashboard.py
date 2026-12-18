@@ -61,6 +61,7 @@ def test_index_html_has_four_tabs_and_clean_structure(client):
         "ai.js",
         "map.js",
         "wifi.js",
+        "landing.js",
         "auth.js",
         "admin.js",
     ):
@@ -369,6 +370,7 @@ def test_all_dashboard_js_files_have_valid_syntax():
         "ai.js",
         "map.js",
         "wifi.js",
+        "landing.js",
         "auth.js",
         "admin.js",
     ):
@@ -458,6 +460,88 @@ def test_core_js_authfetch_single_flight_refresh_contract(client):
     assert "refreshPromise" in js
     assert "Authorization" in js
     assert "Bearer" in js
+
+
+def test_landing_page_three_regions_and_auth_modal_contract(client):
+    html = client.get("/").text
+    for token in (
+        'id="landing-view"',
+        'id="landing-hero"',
+        'id="landing-regions"',
+        'id="landing-workflow"',
+        'id="btn-landing-login"',
+        'id="btn-landing-register"',
+        'id="btn-landing-nav-login"',
+        'id="btn-landing-nav-register"',
+        'id="btn-landing-return-app"',
+        'id="btn-landing-open-dashboard"',
+        'id="btn-brand-landing"',
+        'id="btn-auth-close"',
+        'rel="preload" as="image" href="/static/images/regions/quang-ninh.webp"',
+        "Thấu hiểu đất Việt bằng IoT &amp; AI",
+        "nongthinh.vn",
+        "Quảng Ninh",
+        "Khánh Hòa",
+        "Đồng Nai",
+        "Miền Bắc • Quảng Ninh",
+        "Miền Trung • Khánh Hòa",
+        "Miền Nam • Đồng Nai",
+        "Quét QR ghép nối thiết bị",
+    ):
+        assert token in html, f"Thiếu thành phần Landing Page: {token}"
+
+    # Ẩn mặc định để tránh nhấp nháy khi người dùng đã có phiên JWT hợp lệ
+    for hidden_id in ("landing-view", "auth-screen", "app-header", "app-main", "app-footer"):
+        assert re.search(rf'id="{hidden_id}"[^>]*\bhidden\b', html), f"#{hidden_id} phải có thuộc tính hidden mặc định"
+
+    assert re.search(r'id="auth-screen"[^>]*role="dialog"', html)
+    assert re.search(r'id="auth-screen"[^>]*aria-modal="true"', html)
+
+    # 3 ảnh .webp nhẹ theo 3 miền tồn tại và phục vụ được qua /static
+    for img_name in ("quang-ninh.webp", "khanh-hoa.webp", "dong-nai.webp"):
+        img_path = STATIC_DIR / "images" / "regions" / img_name
+        assert img_path.is_file(), f"Thiếu ảnh vùng miền: {img_path}"
+        assert img_path.stat().st_size > 1000
+        res = client.get(f"/static/images/regions/{img_name}")
+        assert res.status_code == 200
+
+    assert 'quang-ninh.webp" alt="" loading="eager"' in html
+    assert 'khanh-hoa.webp" alt="" loading="lazy"' in html
+    assert 'dong-nai.webp" alt="" loading="lazy"' in html
+
+    # Kiểm tra đúng 3 nút pill chọn miền thủ công
+    pills = re.findall(r'class="landing-region-pill\b[^"]*"', html)
+    assert len(pills) == 3
+
+    landing_js = client.get("/static/js/landing.js").text
+    for symbol in (
+        "SLIDE_INTERVAL_MS = 7000",
+        "quang-ninh",
+        "khanh-hoa",
+        "dong-nai",
+        "startSlideshow",
+        "stopSlideshow",
+        "openAuthModal",
+        "closeAuthModal",
+        "setAuthenticatedMode",
+        "Escape",
+        "SD.landing",
+    ):
+        assert symbol in landing_js, f"Thiếu symbol trong landing.js: {symbol}"
+
+    auth_js = client.get("/static/js/auth.js").text
+    for symbol in (
+        "SD.landing.showLanding",
+        "SD.landing.hideLanding",
+        "SD.landing.openAuthModal",
+        "SD.landing.closeAuthModal",
+        "openLandingPreview",
+        "returnToDashboardFromLanding",
+    ):
+        assert symbol in auth_js, f"Thiếu kết nối landing trong auth.js: {symbol}"
+
+    pos_wifi = html.index("/static/js/wifi.js")
+    assert pos_wifi < html.index("/static/js/landing.js") < html.index("/static/js/auth.js")
 
 
 def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):

@@ -68,6 +68,7 @@
     const authScreen = document.getElementById('auth-screen');
     const appHeader = document.getElementById('app-header');
     const appMain = document.getElementById('app-main');
+    const appFooter = document.getElementById('app-footer');
     const adminTab = document.getElementById('tab-btn-admin');
     const adminPanel = document.getElementById('panel-admin');
     const userChip = document.getElementById('user-chip');
@@ -76,13 +77,25 @@
     if (window.location.hash && window.history && typeof window.history.replaceState === 'function') {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
-    if (authScreen) authScreen.hidden = false;
     if (appHeader) appHeader.hidden = true;
     if (appMain) appMain.hidden = true;
+    if (appFooter) appFooter.hidden = true;
     if (adminTab) adminTab.hidden = true;
     if (adminPanel) adminPanel.hidden = true;
     if (userChip) userChip.hidden = true;
 
+    if (SD.landing && typeof SD.landing.showLanding === 'function') {
+      SD.landing.showLanding({ isAuthed: false });
+      if (noticeMessage) {
+        SD.landing.openAuthModal('login');
+        setErrorText('login-error', noticeMessage);
+      } else {
+        SD.landing.closeAuthModal();
+      }
+      return;
+    }
+
+    if (authScreen) authScreen.hidden = false;
     switchAuthMode('login');
     if (noticeMessage) {
       setErrorText('login-error', noticeMessage);
@@ -93,13 +106,22 @@
     const authScreen = document.getElementById('auth-screen');
     const appHeader = document.getElementById('app-header');
     const appMain = document.getElementById('app-main');
+    const appFooter = document.getElementById('app-footer');
     const adminTab = document.getElementById('tab-btn-admin');
     const userChip = document.getElementById('user-chip');
     const userNameEl = document.getElementById('user-chip-name');
 
-    if (authScreen) authScreen.hidden = true;
+    if (SD.landing && typeof SD.landing.hideLanding === 'function') {
+      SD.landing.setAuthenticatedMode(true);
+      SD.landing.hideLanding();
+      SD.landing.closeAuthModal();
+    } else {
+      if (authScreen) authScreen.hidden = true;
+      document.body.classList.remove('modal-open');
+    }
     if (appHeader) appHeader.hidden = false;
     if (appMain) appMain.hidden = false;
+    if (appFooter) appFooter.hidden = false;
 
     const isAdmin = Boolean(user && user.role === 'ADMIN');
     if (adminTab) adminTab.hidden = !isAdmin;
@@ -107,6 +129,35 @@
     if (userNameEl) {
       const displayName = (user && (user.full_name || user.email)) || 'Tài khoản';
       userNameEl.textContent = isAdmin ? `${displayName} (Quản trị)` : displayName;
+    }
+  }
+
+  function openLandingPreview(event) {
+    if (event) event.preventDefault();
+    if (!SD.getCurrentUser()) return;
+    const appHeader = document.getElementById('app-header');
+    const appMain = document.getElementById('app-main');
+    const appFooter = document.getElementById('app-footer');
+    if (appHeader) appHeader.hidden = true;
+    if (appMain) appMain.hidden = true;
+    if (appFooter) appFooter.hidden = true;
+    if (SD.landing && typeof SD.landing.showLanding === 'function') {
+      SD.landing.closeAuthModal();
+      SD.landing.showLanding({ isAuthed: true });
+    }
+  }
+
+  function returnToDashboardFromLanding() {
+    const user = SD.getCurrentUser();
+    if (!user) {
+      if (SD.landing && typeof SD.landing.openAuthModal === 'function') {
+        SD.landing.openAuthModal('login');
+      }
+      return;
+    }
+    applyUserChrome(user);
+    if (SD.getActiveTab() === 'map' && SD.map && typeof SD.map.refreshSoilMap === 'function') {
+      SD.map.refreshSoilMap();
     }
   }
 
@@ -478,6 +529,10 @@
     document.getElementById('login-form')?.addEventListener('submit', handleLoginSubmit);
     document.getElementById('register-form')?.addEventListener('submit', handleRegisterSubmit);
     document.getElementById('btn-logout')?.addEventListener('click', handleLogout);
+    document.getElementById('btn-landing-logout')?.addEventListener('click', handleLogout);
+    document.getElementById('btn-brand-landing')?.addEventListener('click', openLandingPreview);
+    document.getElementById('btn-landing-return-app')?.addEventListener('click', returnToDashboardFromLanding);
+    document.getElementById('btn-landing-open-dashboard')?.addEventListener('click', returnToDashboardFromLanding);
 
     document.getElementById('btn-open-claim')?.addEventListener('click', openClaimModal);
     document.getElementById('btn-claim-close')?.addEventListener('click', closeClaimModal);
@@ -536,6 +591,7 @@
     loadMyDevices,
     openClaimModal,
     closeClaimModal,
+    switchAuthMode,
     renderDeviceOwnershipState,
   };
 

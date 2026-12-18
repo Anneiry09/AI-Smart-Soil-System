@@ -21,20 +21,206 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
+  <!-- Preload ảnh miền đầu tiên cho Landing Page -->
+  <link rel="preload" as="image" href="/static/images/regions/quang-ninh.webp" fetchpriority="high">
+
   <!-- Daylight Botanical Theme -->
   <link rel="stylesheet" href="/static/css/dashboard.css">
 </head>
 <body>
 
-  <!-- MÀN HÌNH ĐĂNG NHẬP / ĐĂNG KÝ (dùng chung 1 tài khoản với ứng dụng di động) -->
-  <section class="auth-screen" id="auth-screen">
+  <!-- TRANG CHỦ LANDING PAGE (3 TỈNH ĐẠI DIỆN 3 MIỀN VIỆT NAM — nongthinh.vn) -->
+  <div class="landing-view" id="landing-view" hidden>
+    <!-- Phần 1: Hero toàn màn hình chuyển cảnh 3 miền -->
+    <section class="landing-hero" id="landing-hero" aria-label="Giới thiệu Smart Soil ba miền Việt Nam">
+      <div class="landing-slides" aria-hidden="true">
+        <div class="landing-slide is-north is-active" data-region="quang-ninh">
+          <img src="/static/images/regions/quang-ninh.webp" alt="" loading="eager" fetchpriority="high" decoding="async" />
+        </div>
+        <div class="landing-slide is-central" data-region="khanh-hoa">
+          <img src="/static/images/regions/khanh-hoa.webp" alt="" loading="lazy" decoding="async" />
+        </div>
+        <div class="landing-slide is-south" data-region="dong-nai">
+          <img src="/static/images/regions/dong-nai.webp" alt="" loading="lazy" decoding="async" />
+        </div>
+      </div>
+      <div class="landing-scrim" aria-hidden="true"></div>
+
+      <header class="landing-nav">
+        <a href="#landing-hero" class="landing-brand">
+          <span class="landing-brand-mark" aria-hidden="true"><i class="fa-solid fa-seedling"></i></span>
+          <span class="landing-brand-text">
+            <span class="landing-brand-name">Smart Soil</span>
+            <span class="landing-brand-domain">nongthinh.vn</span>
+          </span>
+        </a>
+
+        <div class="landing-nav-actions" id="landing-nav-guest">
+          <button type="button" class="btn landing-btn-ghost" id="btn-landing-nav-login">Đăng nhập</button>
+          <button type="button" class="btn landing-btn-glass" id="btn-landing-nav-register">Đăng ký</button>
+        </div>
+
+        <div class="landing-nav-actions" id="landing-nav-authed" hidden>
+          <button type="button" class="btn landing-btn-primary" id="btn-landing-return-app">Vào bảng điều khiển</button>
+          <button type="button" class="btn landing-btn-glass" id="btn-landing-logout">Đăng xuất</button>
+        </div>
+      </header>
+
+      <div class="landing-hero-center">
+        <h1 class="landing-hero-title">Thấu hiểu đất Việt bằng IoT &amp; AI</h1>
+        <p class="landing-hero-lead">
+          Quan trắc 7 chỉ số thổ nhưỡng kết hợp định vị GNSS ngoài vườn và chẩn đoán AI từ xa trên một tài khoản duy nhất tại nongthinh.vn.
+        </p>
+        <div class="landing-hero-cta">
+          <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-login">
+            <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
+            <span>Đăng nhập</span>
+          </button>
+          <button type="button" class="btn landing-btn-glass landing-btn-lg" id="btn-landing-register">
+            <i class="fa-solid fa-user-plus" aria-hidden="true"></i>
+            <span>Tạo tài khoản</span>
+          </button>
+          <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-open-dashboard" hidden>
+            <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+            <span>Vào bảng điều khiển</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="landing-hero-dock">
+        <div class="landing-region-caption" aria-live="polite">
+          <strong id="landing-region-title">Quảng Ninh (Miền Bắc)</strong>
+          <span id="landing-region-desc">Trung du &amp; ven biển • Giám sát biến động nhiệt độ đất và độ mặn EC</span>
+        </div>
+        <div class="landing-region-pills" role="group" aria-label="Chọn vùng đại diện ba miền">
+          <button type="button" class="landing-region-pill is-active" data-region-index="0" aria-pressed="true">Miền Bắc • Quảng Ninh</button>
+          <button type="button" class="landing-region-pill" data-region-index="1" aria-pressed="false">Miền Trung • Khánh Hòa</button>
+          <button type="button" class="landing-region-pill" data-region-index="2" aria-pressed="false">Miền Nam • Đồng Nai</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Phần 2: 3 thẻ thích ứng thổ nhưỡng Bắc – Trung – Nam -->
+    <section class="landing-section landing-regions-section" id="landing-regions" aria-labelledby="landing-regions-heading">
+      <div class="landing-container">
+        <div class="landing-section-head">
+          <h2 id="landing-regions-heading">Thích ứng thổ nhưỡng ba miền</h2>
+          <p>Mỗi vùng đất có bài toán canh tác riêng. Cảm biến 7 trong 1 theo dõi đúng nhóm chỉ số quyết định sức khỏe bộ rễ và năng suất.</p>
+        </div>
+
+        <div class="landing-regions-grid">
+          <article class="landing-region-card">
+            <div class="landing-card-media is-north">
+              <img src="/static/images/regions/quang-ninh.webp" alt="Cảnh quan trung du và ven biển Quảng Ninh" loading="lazy" decoding="async" />
+              <span class="landing-card-region-tag">Miền Bắc</span>
+            </div>
+            <div class="landing-card-body">
+              <h3>Quảng Ninh</h3>
+              <p>Trung du và ven biển có biên độ nhiệt đất thay đổi rõ theo mùa và nguy cơ tích tụ muối ở khu vực trũng thấp gần cửa biển.</p>
+              <ul class="landing-metric-tags" aria-label="Chỉ số trọng tâm Quảng Ninh">
+                <li>Nhiệt độ đất</li>
+                <li>Độ mặn EC</li>
+                <li>Độ ẩm</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="landing-region-card">
+            <div class="landing-card-media is-central">
+              <img src="/static/images/regions/khanh-hoa.webp" alt="Cảnh quan duyên hải và đất cát pha Khánh Hòa" loading="lazy" decoding="async" />
+              <span class="landing-card-region-tag">Miền Trung</span>
+            </div>
+            <div class="landing-card-body">
+              <h3>Khánh Hòa</h3>
+              <p>Duyên hải và miền núi nhiều đất cát pha thoát nước nhanh, cần kiểm soát độ ẩm ổn định và hạn chế rửa trôi khoáng chất sau mưa nắng.</p>
+              <ul class="landing-metric-tags" aria-label="Chỉ số trọng tâm Khánh Hòa">
+                <li>Độ ẩm đất cát pha</li>
+                <li>Khoáng chất NPK</li>
+                <li>Độ mặn EC</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="landing-region-card">
+            <div class="landing-card-media is-south">
+              <img src="/static/images/regions/dong-nai.webp" alt="Cảnh quan đồi đất đỏ bazan và vườn cây ăn trái Đồng Nai" loading="lazy" decoding="async" />
+              <span class="landing-card-region-tag">Miền Nam</span>
+            </div>
+            <div class="landing-card-body">
+              <h3>Đồng Nai</h3>
+              <p>Thủ phủ đất đỏ bazan trồng cây ăn trái lâu năm, dễ chua hóa khi thâm canh kéo dài và cần cân đối pH cùng dinh dưỡng theo từng giai đoạn.</p>
+              <ul class="landing-metric-tags" aria-label="Chỉ số trọng tâm Đồng Nai">
+                <li>Độ chua pH</li>
+                <li>Dinh dưỡng NPK</li>
+                <li>Độ ẩm</li>
+              </ul>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Phần 3: Quy trình 3 bước (Phân vai rõ App & Web) -->
+    <section class="landing-section landing-workflow-section" id="landing-workflow" aria-labelledby="landing-workflow-heading">
+      <div class="landing-container">
+        <div class="landing-section-head">
+          <h2 id="landing-workflow-heading">Quy trình ba bước từ vườn đến bảng giám sát</h2>
+          <p>Phân tách rõ vai trò giữa ứng dụng di động ngoài thực địa và giao diện web phân tích, quản lý từ xa.</p>
+        </div>
+
+        <ol class="landing-steps-grid">
+          <li class="landing-step-card">
+            <div class="landing-step-top">
+              <span class="landing-step-num" aria-hidden="true">1</span>
+              <span class="landing-step-role">Thiết bị độc quyền</span>
+            </div>
+            <h3>Quét QR ghép nối thiết bị</h3>
+            <p>Quét mã QR hoặc nhập mã in trên hộp máy đo để gắn quyền sở hữu đơn chủ. Mọi lịch sử đất được bảo vệ riêng theo tài khoản của bạn.</p>
+          </li>
+
+          <li class="landing-step-card">
+            <div class="landing-step-top">
+              <span class="landing-step-num" aria-hidden="true">2</span>
+              <span class="landing-step-role is-mobile">Ứng dụng Mobile</span>
+            </div>
+            <h3>Đo đất &amp; định vị GNSS ngoài vườn</h3>
+            <p>Mở ứng dụng di động ngay tại gốc cây để kích đo trực tiếp, thu cụm tọa độ GNSS tự động và chốt chính xác vị trí từng điểm khảo sát.</p>
+          </li>
+
+          <li class="landing-step-card">
+            <div class="landing-step-top">
+              <span class="landing-step-num" aria-hidden="true">3</span>
+              <span class="landing-step-role is-web">Web Dashboard</span>
+            </div>
+            <h3>Theo dõi, AI &amp; cấu hình Wi-Fi</h3>
+            <p>Giám sát thông số trực tiếp, xem bản đồ Voronoi theo vườn/lô, đọc chẩn đoán AI, xuất Excel/CSV và cấu hình mạng Wi-Fi cho ESP32 ngay trên web.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <footer class="landing-footer">
+      <div class="landing-container landing-footer-inner">
+        <span><strong>Smart Soil</strong> · nongthinh.vn</span>
+        <span>Quan trắc thổ nhưỡng IoT &amp; AI cho nông nghiệp Việt Nam</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- MODAL ĐĂNG NHẬP / ĐĂNG KÝ KÍNH MỜ (nổi trên nền 3 miền, dùng chung tài khoản với ứng dụng di động) -->
+  <section class="auth-screen" id="auth-screen" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" hidden>
     <div class="auth-card surface-card">
-      <div class="auth-brand">
-        <span class="brand-mark" aria-hidden="true"><i class="fa-solid fa-seedling"></i></span>
-        <span>
-          <span class="brand-title">Smart Soil</span>
-          <span class="brand-subtitle">Quan trắc và chẩn đoán đất IoT</span>
-        </span>
+      <div class="auth-card-head">
+        <div class="auth-brand">
+          <span class="brand-mark" aria-hidden="true"><i class="fa-solid fa-seedling"></i></span>
+          <span>
+            <span class="brand-title" id="auth-modal-title">Smart Soil</span>
+            <span class="brand-subtitle">Quan trắc và chẩn đoán đất IoT</span>
+          </span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-icon auth-close-btn" id="btn-auth-close" aria-label="Đóng cửa sổ đăng nhập">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
       </div>
 
       <div class="auth-switch" role="tablist" aria-label="Đăng nhập hoặc đăng ký">
@@ -87,7 +273,7 @@
   <!-- HEADER 1 TẦNG GỌN -->
   <header class="app-header" id="app-header" hidden>
     <div class="header-inner">
-      <a href="/" class="brand-link">
+      <a href="#landing" class="brand-link" id="btn-brand-landing" title="Xem trang giới thiệu Smart Soil">
         <span class="brand-mark" aria-hidden="true">
           <i class="fa-solid fa-seedling"></i>
         </span>
@@ -1105,7 +1291,7 @@
     </div>
   </div>
 
-  <footer class="app-footer">
+  <footer class="app-footer" id="app-footer" hidden>
     <span>Hệ thống IOT phân tích tình hình của đất và gợi ý hướng chăm sóc cho cây trồng</span>
     <span>FastAPI, PostgreSQL 16 và cảm biến Modbus RTU</span>
   </footer>
@@ -1116,6 +1302,7 @@
   <script src="/static/js/ai.js"></script>
   <script src="/static/js/map.js"></script>
   <script src="/static/js/wifi.js"></script>
+  <script src="/static/js/landing.js"></script>
   <script src="/static/js/auth.js"></script>
   <script src="/static/js/admin.js"></script>
 </body>
