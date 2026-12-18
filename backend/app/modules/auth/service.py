@@ -21,12 +21,13 @@ from app.core.security import (
     verify_otp_code,
     verify_password,
 )
-from app.modules.auth import notifier
+from app.modules.auth import google_oauth, notifier
 from app.modules.auth.models import AuthOtpCode, User
 from app.modules.auth.schemas import (
     AuthConfigResponse,
     AuthTokenResponse,
     ForgotPasswordRequest,
+    GoogleLoginRequest,
     OtpChallengeResponse,
     ResendOtpRequest,
     ResetPasswordRequest,
@@ -505,6 +506,89 @@ def authenticate_user(db: Session, payload: UserLoginRequest) -> AuthTokenRespon
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tài khoản chưa được xác thực. Vui lòng nhập mã OTP gửi qua Email hoặc SMS.",
         )
+
+    return _build_auth_token_response(user)
+
+
+def authenticate_with_google(db: Session, payload: GoogleLoginRequest) -> AuthTokenResponse:
+    """Xác thực Google ID Token, tự động liên kết an toàn theo google_sub/email và cấp cặp JWT."""
+    if not settings.google_oauth_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Đăng nhập bằng Google chưa được cấu hình.",
+        )
+
+    try:
+        id_info = google_oauth.verify_google_id_token(payload.id_token)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token Google không hợp lệ hoặc đã hết hạn.",
+        )
+
+    if id_info.get("email_verified") is not True:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email Google chưa được xác thực.",
+        )
+
+    google_sub = str(id_info["sub"]).strip()
+    email = str(id_info["email"]).strip().lower()
+    full_name = (str(id_info.get("name") or "").strip() or email.split("@", 1)[0])[:120]
+
+    user = db.query(User).filter(User.google_sub == google_sub).first()
+    if user is None:
+        user = db.query(User).filter(func.lower(User.email) == email).first()
+
+    if user is not None:
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tài khoản đã bị khóa hoặc vô hiệu hóa.",
+            )
+        if not user.google_sub:
+            user.google_sub = google_sub
+        elif user.google_sub != google_sub:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email này đã được liên kết với một tài khoản Google khác.",
+            )
+        if not user.email_verified:
+            user.email_verified = True
+        db.add(user)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email này đã được liên kết với một tài khoản Google khác.",
+            )
+        db.refresh(user)
+    else:
+        user = User(
+            email=email,
+            password_hash=None,
+            full_name=full_name,
+            phone=None,
+            role="USER",
+            is_active=True,
+            email_verified=True,
+            phone_verified=False,
+            google_sub=google_sub,
+            preferred_otp_channel="email",
+            token_version=1,
+        )
+        db.add(user)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Tài khoản Google hoặc email này đã tồn tại.",
+            )
+        db.refresh(user)
 
     return _build_auth_token_response(user)
 

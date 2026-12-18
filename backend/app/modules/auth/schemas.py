@@ -66,6 +66,10 @@ class UserLoginRequest(BaseModel):
     password: str
 
 
+class GoogleLoginRequest(BaseModel):
+    id_token: str = Field(..., min_length=10)
+
+
 class RefreshTokenRequest(BaseModel):
     refresh_token: str = Field(..., min_length=1)
 

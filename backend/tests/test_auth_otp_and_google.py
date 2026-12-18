@@ -20,12 +20,16 @@ from app.core.security import (
     normalize_vn_phone,
     verify_otp_code,
 )
+from app.modules.auth import google_oauth
+from app.modules.auth.google_oauth import verify_google_id_token
 from app.modules.auth.models import AuthOtpCode, User
 from app.modules.auth.notifier import (
     dispatch_otp,
     send_email_otp,
     send_sms_otp,
 )
+from app.modules.farms.models import Device
+from tests.conftest import seed_devices_for_user
 
 
 # ---------------------------------------------------------------------------
@@ -1310,3 +1314,300 @@ def test_forgot_password_respects_resend_cooldown(client, db_session, captured_o
     )
     assert second.status_code == 200
     assert len(captured_otps) == 2
+
+
+# ---------------------------------------------------------------------------
+# Part 4: Google Sign-In (verify_google_id_token & POST /api/v1/auth/google)
+# ---------------------------------------------------------------------------
+
+_TEST_GOOGLE_CLIENT_ID = "web-client-123.apps.googleusercontent.com"
+_FAKE_GOOGLE_TOKEN = "fake-google-id-token-payload-1234567890"
+
+
+def _make_google_claims(**overrides) -> dict:
+    claims = {
+        "iss": "https://accounts.google.com",
+        "aud": _TEST_GOOGLE_CLIENT_ID,
+        "sub": "google-sub-10001",
+        "email": "google.farmer@example.com",
+        "email_verified": True,
+        "name": "Nông Dân Google",
+    }
+    claims.update(overrides)
+    return claims
+
+
+def test_verify_google_id_token_valid_and_unverified_passthrough(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [_TEST_GOOGLE_CLIENT_ID, "android-id"])
+
+    calls: list[tuple] = []
+
+    for issuer in ("accounts.google.com", "https://accounts.google.com"):
+        expected = _make_google_claims(iss=issuer, aud="android-id", email_verified=False)
+
+        def _fake_verify(token, request, audience=None, _ret=expected):
+            calls.append((token, request, audience))
+            return _ret
+
+        monkeypatch.setattr("google.oauth2.id_token.verify_oauth2_token", _fake_verify)
+        result = verify_google_id_token(_FAKE_GOOGLE_TOKEN)
+        assert result == expected
+
+    assert len(calls) == 2
+    for token, request, audience in calls:
+        assert token == _FAKE_GOOGLE_TOKEN
+        assert request is not None
+        assert audience is None
+
+
+def test_verify_google_id_token_rejects_unconfigured_and_invalid_claims(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [])
+    with pytest.raises(RuntimeError, match="Google Sign-In chưa được cấu hình."):
+        verify_google_id_token(_FAKE_GOOGLE_TOKEN)
+
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [_TEST_GOOGLE_CLIENT_ID])
+
+    invalid_cases = [
+        (_make_google_claims(iss="https://evil.example.com"), "Issuer không hợp lệ."),
+        (_make_google_claims(aud="other-client.apps.googleusercontent.com"), "Client ID không được phép."),
+        (_make_google_claims(sub="   "), "Token Google thiếu thông tin định danh."),
+        (_make_google_claims(sub=None), "Token Google thiếu thông tin định danh."),
+        (_make_google_claims(email=""), "Token Google thiếu thông tin định danh."),
+        (_make_google_claims(email=123), "Token Google thiếu thông tin định danh."),
+    ]
+    for claims, expected_msg in invalid_cases:
+        monkeypatch.setattr(
+            "google.oauth2.id_token.verify_oauth2_token",
+            lambda token, request, audience=None, _ret=claims: _ret,
+        )
+        with pytest.raises(ValueError, match=expected_msg):
+            verify_google_id_token(_FAKE_GOOGLE_TOKEN)
+
+
+def test_google_login_creates_new_user_and_blocks_password_login(
+    client, db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [_TEST_GOOGLE_CLIENT_ID])
+    monkeypatch.setattr(
+        google_oauth,
+        "verify_google_id_token",
+        lambda raw: _make_google_claims(
+            sub="sub-new-001",
+            email="  New.Google@Example.COM ",
+            name="",
+        ),
+    )
+
+    resp = client.post("/api/v1/auth/google", json={"id_token": _FAKE_GOOGLE_TOKEN})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["token_type"] == "bearer"
+    assert len(body["access_token"]) > 20
+    assert len(body["refresh_token"]) > 20
+
+    profile = body["user"]
+    assert profile["email"] == "new.google@example.com"
+    assert profile["full_name"] == "new.google"
+    assert profile["role"] == "USER"
+    assert profile["is_active"] is True
+    assert profile["email_verified"] is True
+    assert profile["phone_verified"] is False
+    assert profile["has_password"] is False
+    assert profile["preferred_otp_channel"] == "email"
+
+    db_user = db_session.query(User).filter(User.email == "new.google@example.com").one()
+    assert db_user.password_hash is None
+    assert db_user.google_sub == "sub-new-001"
+    assert db_user.email_verified is True
+
+    me = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {body['access_token']}"})
+    assert me.status_code == 200
+    assert me.json()["has_password"] is False
+
+    # Attempting password login on Google-only user -> uniform 401 without crashing bcrypt
+    pw_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "new.google@example.com", "password": "SomePassword#123"},
+    )
+    assert pw_login.status_code == 401
+    assert pw_login.json()["detail"] == "Email hoặc mật khẩu không chính xác."
+
+
+def test_google_login_auto_links_existing_email_user_preserving_device(
+    client, db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    existing = User(
+        email="farmer.link@example.com",
+        password_hash=hash_password("ExistingPass#1"),
+        full_name="Farmer Link",
+        role="USER",
+        is_active=True,
+        email_verified=False,
+        phone_verified=False,
+        google_sub=None,
+    )
+    db_session.add(existing)
+    db_session.commit()
+    db_session.refresh(existing)
+    original_id = existing.id
+
+    seed_devices_for_user(db_session, existing, "ESP32_LINK_01")
+
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [_TEST_GOOGLE_CLIENT_ID])
+    monkeypatch.setattr(
+        google_oauth,
+        "verify_google_id_token",
+        lambda raw: _make_google_claims(
+            sub="sub-linked-777",
+            email="FARMER.LINK@Example.com",
+            name="Google Name Ignored On Link",
+        ),
+    )
+
+    resp = client.post("/api/v1/auth/google", json={"id_token": _FAKE_GOOGLE_TOKEN})
+    assert resp.status_code == 200, resp.text
+    profile = resp.json()["user"]
+    assert profile["id"] == original_id
+    assert profile["email_verified"] is True
+    assert profile["has_password"] is True
+
+    db_session.expire_all()
+    assert db_session.query(User).filter(User.email == "farmer.link@example.com").count() == 1
+    linked = db_session.query(User).filter(User.id == original_id).one()
+    assert linked.google_sub == "sub-linked-777"
+    assert linked.email_verified is True
+    assert linked.password_hash is not None
+
+    device = db_session.query(Device).filter(Device.device_id == "ESP32_LINK_01").one()
+    assert device.owner_user_id == original_id
+
+
+def test_google_login_repeat_via_google_sub_and_conflict_on_other_sub(
+    client, db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [_TEST_GOOGLE_CLIENT_ID])
+    monkeypatch.setattr(
+        google_oauth,
+        "verify_google_id_token",
+        lambda raw: _make_google_claims(sub="sub-repeat-55", email="repeat@example.com"),
+    )
+
+    first = client.post("/api/v1/auth/google", json={"id_token": _FAKE_GOOGLE_TOKEN})
+    assert first.status_code == 200, first.text
+    first_id = first.json()["user"]["id"]
+
+    # Repeat login with same google_sub matches existing user (even if Google email changed)
+    monkeypatch.setattr(
+        google_oauth,
+        "verify_google_id_token",
+        lambda raw: _make_google_claims(sub="sub-repeat-55", email="renamed@example.com"),
+    )
+    second = client.post("/api/v1/auth/google", json={"id_token": _FAKE_GOOGLE_TOKEN})
+    assert second.status_code == 200, second.text
+    assert second.json()["user"]["id"] == first_id
+    assert db_session.query(User).count() == 1
+
+    # Different google_sub claiming the same already-linked email -> 409
+    monkeypatch.setattr(
+        google_oauth,
+        "verify_google_id_token",
+        lambda raw: _make_google_claims(sub="sub-different-99", email="repeat@example.com"),
+    )
+    conflict = client.post("/api/v1/auth/google", json={"id_token": _FAKE_GOOGLE_TOKEN})
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "Email này đã được liên kết với một tài khoản Google khác."
+
+
+@pytest.mark.parametrize("verified_val", [False, "true", None, 0])
+def test_google_login_rejects_unverified_google_email_400(
+    client, monkeypatch: pytest.MonkeyPatch, verified_val
+) -> None:
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [_TEST_GOOGLE_CLIENT_ID])
+    monkeypatch.setattr(
+        google_oauth,
+        "verify_google_id_token",
+        lambda raw: _make_google_claims(email_verified=verified_val),
+    )
+
+    resp = client.post("/api/v1/auth/google", json={"id_token": _FAKE_GOOGLE_TOKEN})
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "Email Google chưa được xác thực."
+
+
+def test_google_login_rejects_wrong_aud_iss_and_invalid_token_401(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [_TEST_GOOGLE_CLIENT_ID])
+
+    # Wrong/unlisted aud -> 401
+    monkeypatch.setattr(
+        "google.oauth2.id_token.verify_oauth2_token",
+        lambda token, request, audience=None: _make_google_claims(aud="unlisted-client-id"),
+    )
+    bad_aud = client.post("/api/v1/auth/google", json={"id_token": _FAKE_GOOGLE_TOKEN})
+    assert bad_aud.status_code == 401
+    assert bad_aud.json()["detail"] == "Token Google không hợp lệ hoặc đã hết hạn."
+
+    # Wrong iss -> 401
+    monkeypatch.setattr(
+        "google.oauth2.id_token.verify_oauth2_token",
+        lambda token, request, audience=None: _make_google_claims(iss="https://not-google.example.com"),
+    )
+    bad_iss = client.post("/api/v1/auth/google", json={"id_token": _FAKE_GOOGLE_TOKEN})
+    assert bad_iss.status_code == 401
+    assert bad_iss.json()["detail"] == "Token Google không hợp lệ hoặc đã hết hạn."
+
+    # Expired/invalid token raising ValueError -> 401
+    def _raise_expired(token, request, audience=None):
+        raise ValueError("Token expired")
+
+    monkeypatch.setattr("google.oauth2.id_token.verify_oauth2_token", _raise_expired)
+    expired = client.post("/api/v1/auth/google", json={"id_token": _FAKE_GOOGLE_TOKEN})
+    assert expired.status_code == 401
+    assert expired.json()["detail"] == "Token Google không hợp lệ hoặc đã hết hạn."
+
+
+def test_google_login_rejects_locked_user_403(
+    client, db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked = User(
+        email="locked.google@example.com",
+        password_hash=None,
+        full_name="Locked User",
+        google_sub="sub-locked-403",
+        email_verified=True,
+        is_active=False,
+    )
+    db_session.add(locked)
+    db_session.commit()
+
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [_TEST_GOOGLE_CLIENT_ID])
+    monkeypatch.setattr(
+        google_oauth,
+        "verify_google_id_token",
+        lambda raw: _make_google_claims(sub="sub-locked-403", email="locked.google@example.com"),
+    )
+
+    resp = client.post("/api/v1/auth/google", json={"id_token": _FAKE_GOOGLE_TOKEN})
+    assert resp.status_code == 403
+    assert resp.json()["detail"] == "Tài khoản đã bị khóa hoặc vô hiệu hóa."
+
+
+def test_google_login_unconfigured_503_and_empty_token_422(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [])
+    unconfigured = client.post("/api/v1/auth/google", json={"id_token": _FAKE_GOOGLE_TOKEN})
+    assert unconfigured.status_code == 503
+    assert unconfigured.json()["detail"] == "Đăng nhập bằng Google chưa được cấu hình."
+
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [_TEST_GOOGLE_CLIENT_ID])
+    empty_resp = client.post("/api/v1/auth/google", json={"id_token": ""})
+    assert empty_resp.status_code == 422
+
+    short_resp = client.post("/api/v1/auth/google", json={"id_token": "short"})
+    assert short_resp.status_code == 422

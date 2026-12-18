@@ -17,3 +17,5 @@ shapely>=2.0.0
 pyproj>=3.6.0
 PyJWT>=2.8.0
 bcrypt>=4.1.0
+google-auth>=2.35.0
+requests>=2.32.0

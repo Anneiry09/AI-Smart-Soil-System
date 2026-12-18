@@ -10,6 +10,7 @@ from app.modules.auth.schemas import (
     AuthConfigResponse,
     AuthTokenResponse,
     ForgotPasswordRequest,
+    GoogleLoginRequest,
     LogoutRequest,
     OtpChallengeResponse,
     RefreshTokenRequest,
@@ -23,6 +24,7 @@ from app.modules.auth.schemas import (
 )
 from app.modules.auth.service import (
     authenticate_user,
+    authenticate_with_google,
     confirm_password_reset,
     get_auth_config,
     logout_user,
@@ -77,6 +79,12 @@ def reset_password_endpoint(payload: ResetPasswordRequest, db: Session = Depends
 def login_endpoint(payload: UserLoginRequest, db: Session = Depends(get_db)):
     """Đăng nhập bằng email và mật khẩu để nhận Access/Refresh JWT."""
     return authenticate_user(db, payload)
+
+
+@router.post("/google", status_code=status.HTTP_200_OK, response_model=AuthTokenResponse)
+def google_login_endpoint(payload: GoogleLoginRequest, db: Session = Depends(get_db)):
+    """Đăng nhập hoặc tự động liên kết tài khoản bằng Google ID Token."""
+    return authenticate_with_google(db, payload)
 
 
 @router.post("/refresh", status_code=status.HTTP_200_OK, response_model=AuthTokenResponse)
