@@ -467,10 +467,13 @@ def test_landing_page_soil_stratigraphy_and_auth_modal_contract(client):
     for token in (
         'id="landing-view"',
         'id="landing-hero"',
+        'id="strata-hero-topo"',
+        'id="strata-horizon-wrap"',
+        'id="strata-sprout"',
         'id="strata-earth"',
         'id="strata-canvas"',
-        'id="strata-spine-fill"',
-        'id="strata-probe-head"',
+        'id="strata-ruler"',
+        'id="strata-ruler-fill"',
         'id="strata-depth-readout"',
         'id="strata-signal-note"',
         'id="btn-landing-login"',
@@ -491,12 +494,20 @@ def test_landing_page_soil_stratigraphy_and_auth_modal_contract(client):
         "−5 cm",
         "−18 cm",
         "−30 cm",
+        "data-tilt",
         "/static/css/dashboard.css?v=",
         "/static/js/farmer_labels.js?v=",
     ):
-        assert token in html, f"Thiếu thành phần Landing Page địa tầng: {token}"
+        assert token in html, f"Thiếu thành phần Landing Page địa tầng 3D: {token}"
 
-    # Đã gỡ hoàn toàn chủ đề 3 tỉnh và ảnh nền cũ trên Web
+    # Đồng nhất nhãn nút header & Hero: "Tạo tài khoản" (không lệch "Đăng ký")
+    assert 'id="btn-landing-nav-register">Tạo tài khoản<' in html
+    assert 'id="btn-landing-register">Tạo tài khoản<' in html
+
+    # Đã gỡ hoàn toàn chủ đề 3 tỉnh, ảnh nền cũ và từ khóa kỹ thuật khô trong #landing-view
+    landing_start = html.index('id="landing-view"')
+    auth_start = html.index('id="auth-screen"')
+    landing_html = html[landing_start:auth_start]
     for removed in (
         "Quảng Ninh",
         "Khánh Hòa",
@@ -506,8 +517,12 @@ def test_landing_page_soil_stratigraphy_and_auth_modal_contract(client):
         "dong-nai.webp",
         "landing-region-pill",
         "images/regions",
+        "Modbus",
+        "Voronoi",
+        "GNSS",
+        "IoT",
     ):
-        assert removed not in html, f"Còn sót nội dung 3 tỉnh cũ trong index.html: {removed}"
+        assert removed not in landing_html, f"Còn sót nội dung cũ/kỹ thuật trong #landing-view: {removed}"
     assert not (STATIC_DIR / "images" / "regions").exists()
 
     # Ẩn mặc định để tránh nhấp nháy khi người dùng đã có phiên JWT hợp lệ
@@ -517,15 +532,27 @@ def test_landing_page_soil_stratigraphy_and_auth_modal_contract(client):
     assert re.search(r'id="auth-screen"[^>]*role="dialog"', html)
     assert re.search(r'id="auth-screen"[^>]*aria-modal="true"', html)
 
-    # Đúng 3 tầng địa tầng và 7 nút tín hiệu tương tác
-    layers = re.findall(r'data-strata-layer="[0-9]+"', html)
-    assert len(layers) == 3
-    signals = re.findall(r'class="strata-signal-btn\b[^"]*"', html)
-    assert len(signals) == 7
+    # Đúng 3 lớp horizon parallax, 3 tầng địa tầng và 7 nút tín hiệu tương tác
+    assert len(re.findall(r'class="strata-horizon-layer\b[^"]*"', landing_html)) == 3
+    assert len(re.findall(r'data-strata-layer="[0-9]+"', landing_html)) == 3
+    assert len(re.findall(r'class="strata-signal-btn\b[^"]*"', landing_html)) == 7
+
+    # Không dùng glassmorphism (backdrop-filter) bên trong phần CSS của Landing Page
+    css = client.get("/static/css/dashboard.css").text
+    css_landing_start = css.index("LIVING SOIL STRATIGRAPHY 3D LANDING PAGE")
+    css_auth_start = css.index("/* Auth Modal floating over the landing page */")
+    assert "backdrop-filter" not in css[css_landing_start:css_auth_start]
+    assert "min(90vw, 1440px)" in css[css_landing_start:css_auth_start]
+    assert "position: sticky;" in css[css_landing_start:css_auth_start]
+    assert "perspective: 1200px;" in css[css_landing_start:css_auth_start]
 
     landing_js = client.get("/static/js/landing.js").text
     for symbol in (
         "strata-canvas",
+        "FOCAL_LENGTH",
+        "sampleEarthColor",
+        "applyHorizonParallax",
+        "bindTiltCards",
         "updateScrollDepth",
         "pointermove",
         "prefers-reduced-motion",

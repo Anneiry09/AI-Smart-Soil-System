@@ -22,14 +22,30 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
   <!-- Daylight Botanical Theme -->
-  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261218">
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261218b">
 </head>
 <body>
 
-  <!-- TRANG CHỦ LANDING PAGE — LÁT CẮT ĐỊA TẦNG SỐNG (ĐẤT & AI — nongthinh.vn) -->
+  <!-- TRANG CHỦ LANDING PAGE — LÁT CẮT ĐỊA TẦNG SỐNG 3D (nongthinh.vn) -->
   <div class="landing-view" id="landing-view" hidden>
     <!-- Tầng mặt đất sáng (nối liền với Daylight Botanical Dashboard) -->
     <section class="strata-hero" id="landing-hero" aria-label="Giới thiệu Smart Soil">
+      <!-- Đường đồng mức địa hình toàn chiều rộng (100vw), dịch chuyển nhẹ theo con trỏ -->
+      <svg class="strata-hero-topo" id="strata-hero-topo" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <g stroke="#13221C" fill="none" stroke-width="1">
+          <path d="M-80 210 C180 120 390 290 660 220 C930 150 1160 80 1440 160 C1560 194 1640 210 1700 195" stroke-opacity="0.06" />
+          <path d="M-80 290 C210 190 420 360 700 290 C980 220 1180 140 1470 230 C1580 264 1650 280 1700 270" stroke-opacity="0.075" />
+          <path d="M-80 375 C240 270 460 440 750 365 C1030 290 1210 215 1500 310 C1600 344 1660 360 1700 350" stroke-opacity="0.06" />
+          <path d="M-80 465 C220 365 490 520 790 445 C1070 375 1260 305 1530 395 C1620 425 1670 440 1700 432" stroke-opacity="0.055" />
+          <path d="M-80 560 C250 470 520 600 840 525 C1110 460 1300 400 1560 485 C1640 510 1675 520 1700 515" stroke-opacity="0.07" />
+          <path d="M-80 660 C280 580 560 690 880 615 C1140 555 1330 505 1590 585 C1650 604 1680 612 1700 608" stroke-opacity="0.055" />
+          <path d="M1060 -40 C1020 110 1130 210 1260 220 C1390 230 1520 140 1560 -20" stroke-opacity="0.065" />
+          <path d="M1125 -40 C1095 85 1175 160 1270 166 C1365 172 1460 105 1495 -20" stroke-opacity="0.055" />
+          <path d="M-60 60 C120 40 240 115 210 215 C180 315 20 350 -80 305" stroke-opacity="0.065" />
+          <path d="M-60 118 C80 102 168 152 146 218 C124 284 15 304 -80 272" stroke-opacity="0.05" />
+        </g>
+      </svg>
+
       <header class="landing-nav">
         <a href="#landing-hero" class="landing-brand">
           <span class="landing-brand-mark" aria-hidden="true"><i class="fa-solid fa-seedling"></i></span>
@@ -41,7 +57,7 @@
 
         <div class="landing-nav-actions" id="landing-nav-guest">
           <button type="button" class="btn landing-btn-ghost" id="btn-landing-nav-login">Đăng nhập</button>
-          <button type="button" class="btn landing-btn-outline" id="btn-landing-nav-register">Đăng ký</button>
+          <button type="button" class="btn landing-btn-outline" id="btn-landing-nav-register">Tạo tài khoản</button>
         </div>
 
         <div class="landing-nav-actions" id="landing-nav-authed" hidden>
@@ -52,7 +68,10 @@
 
       <div class="strata-hero-inner">
         <div class="strata-hero-copy">
-          <h1 class="strata-hero-title">Mặt đất luôn im lặng.<br>Cây trồng thì không.</h1>
+          <h1 class="strata-hero-title">
+            <span class="strata-h1-line">Mặt đất luôn im lặng.</span>
+            <span class="strata-h1-line">Cây trồng thì không.</span>
+          </h1>
           <p class="strata-hero-lead">
             Đọc hiểu những thay đổi diễn ra dưới tầng rễ để mỗi lần tưới hay bón đều vừa đúng lúc.
           </p>
@@ -61,154 +80,179 @@
             <button type="button" class="btn landing-btn-outline landing-btn-lg" id="btn-landing-register">Tạo tài khoản</button>
             <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-open-dashboard" hidden>Vào bảng điều khiển</button>
           </div>
-        </div>
-
-        <!-- Minh họa mẫu lõi thực vật & trục thăm dò tối giản -->
-        <div class="strata-hero-specimen" aria-hidden="true">
-          <svg class="strata-specimen-svg" viewBox="0 0 360 320" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <!-- Vòng đo mảnh đồng tâm -->
-            <circle cx="180" cy="212" r="108" stroke="#157347" stroke-opacity="0.12" stroke-width="1" stroke-dasharray="3 5" />
-            <circle cx="180" cy="212" r="68" stroke="#157347" stroke-opacity="0.18" stroke-width="1" />
-            <!-- Trục thăm dò dọc -->
-            <line x1="180" y1="36" x2="180" y2="320" stroke="#157347" stroke-opacity="0.45" stroke-width="1.25" />
-            <circle cx="180" cy="212" r="5" fill="#157347" />
-            <circle cx="180" cy="212" r="11" stroke="#157347" stroke-opacity="0.35" stroke-width="1.2" class="strata-pulse-ring" />
-            <!-- Mầm cây mọc trên ranh giới đất -->
-            <path d="M180 212 C180 176 178 148 180 112" stroke="#157347" stroke-width="2.2" stroke-linecap="round" />
-            <path d="M180 158 C154 152 134 134 128 108 C154 112 174 128 180 158 Z" fill="#157347" fill-opacity="0.16" stroke="#157347" stroke-width="1.5" stroke-linejoin="round" />
-            <path d="M180 132 C208 124 228 106 234 78 C206 84 186 102 180 132 Z" fill="#157347" fill-opacity="0.22" stroke="#157347" stroke-width="1.5" stroke-linejoin="round" />
-            <path d="M180 112 C172 96 172 78 180 62 C188 78 188 96 180 112 Z" fill="#157347" fill-opacity="0.30" stroke="#157347" stroke-width="1.35" stroke-linejoin="round" />
-            <!-- Đường dẫn rễ sơ khai dưới đường ranh -->
-            <path d="M180 212 C172 240 156 264 136 286" stroke="#2F3A2F" stroke-opacity="0.55" stroke-width="1.4" stroke-linecap="round" />
-            <path d="M180 212 C192 244 210 268 232 292" stroke="#2F3A2F" stroke-opacity="0.55" stroke-width="1.4" stroke-linecap="round" />
-            <path d="M164 252 C148 256 132 258 114 266" stroke="#2F3A2F" stroke-opacity="0.36" stroke-width="1.1" stroke-linecap="round" />
-            <path d="M198 256 C216 262 232 262 248 270" stroke="#2F3A2F" stroke-opacity="0.36" stroke-width="1.1" stroke-linecap="round" />
-            <!-- Đường ranh mặt đất mảnh -->
-            <path d="M24 216 Q104 204 180 212 T336 210" stroke="#13221C" stroke-opacity="0.28" stroke-width="1.25" />
-            <!-- Vạch chia độ sâu -->
-            <line x1="186" y1="248" x2="198" y2="248" stroke="#4E625A" stroke-opacity="0.5" stroke-width="1" />
-            <line x1="186" y1="284" x2="204" y2="284" stroke="#4E625A" stroke-opacity="0.5" stroke-width="1" />
-            <text x="208" y="216" fill="#13221C" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="500">0 cm</text>
-            <text x="210" y="288" fill="#4E625A" font-family="IBM Plex Mono, monospace" font-size="10">−10 cm</text>
-            <text x="64" y="198" fill="#4E625A" font-family="Be Vietnam Pro, sans-serif" font-size="11">Ranh giới bề mặt</text>
-          </svg>
+          <a href="#strata-earth" class="strata-scroll-link" id="btn-strata-scroll">
+            <span>Cuộn để đi xuống dưới mặt đất</span>
+            <span class="strata-scroll-bar" aria-hidden="true"></span>
+          </a>
         </div>
       </div>
 
-      <div class="strata-scroll-cue">
-        <a href="#strata-earth" class="strata-scroll-link" id="btn-strata-scroll">
-          <span>Cuộn để đi xuống dưới mặt đất</span>
-          <span class="strata-scroll-bar" aria-hidden="true"></span>
-        </a>
-      </div>
+      <!-- Đường ranh mặt đất 3 lớp Parallax + Cây mầm mọc thẳng từ ranh giới 0 cm -->
+      <div class="strata-horizon-wrap" id="strata-horizon-wrap" aria-hidden="true">
+        <svg class="strata-horizon-layer is-far" viewBox="0 0 1440 190" preserveAspectRatio="none">
+          <path d="M0 108 C220 52 460 128 740 82 C1020 36 1250 98 1440 62 L1440 190 L0 190 Z" fill="#DCE6E0" />
+        </svg>
+        <svg class="strata-horizon-layer is-mid" viewBox="0 0 1440 190" preserveAspectRatio="none">
+          <path d="M0 132 C260 88 490 144 720 118 C950 92 1210 138 1440 102 L1440 190 L0 190 Z" fill="#2F3A2F" />
+          <path d="M0 134 C260 90 490 146 720 120 C950 94 1210 140 1440 104" stroke="#52B788" stroke-opacity="0.34" stroke-width="1.4" fill="none" />
+        </svg>
+        <svg class="strata-horizon-layer is-near" viewBox="0 0 1440 190" preserveAspectRatio="none">
+          <path d="M0 162 C190 142 360 174 560 166 C660 162 780 162 880 166 C1080 174 1250 140 1440 158 L1440 190 L0 190 Z" fill="#242A24" fill-opacity="0.58" />
+        </svg>
 
-      <!-- Đường chuyển sắc hữu cơ từ mặt đất sáng xuống tầng đất mùn -->
-      <svg class="strata-horizon" viewBox="0 0 1440 120" preserveAspectRatio="none" aria-hidden="true">
-        <path d="M0 78 C240 28 480 96 760 58 C1040 20 1260 72 1440 44 L1440 120 L0 120 Z" fill="#2F3A2F" />
-        <path d="M0 84 C260 38 500 104 780 66 C1060 28 1280 78 1440 52" stroke="#52B788" stroke-opacity="0.28" stroke-width="1.5" fill="none" />
-      </svg>
+        <!-- Cây mầm cắm trực tiếp vào đường ranh 0 cm, rễ đâm xuyên xuống tầng đất -->
+        <svg class="strata-sprout" id="strata-sprout" viewBox="0 0 280 290" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="140" cy="192" r="46" stroke="#157347" stroke-opacity="0.14" stroke-width="1" stroke-dasharray="3 5" />
+          <circle cx="140" cy="192" r="10" stroke="#52B788" stroke-opacity="0.5" stroke-width="1.2" class="strata-pulse-ring" />
+          <!-- Thân & lá vươn lên từ mặt đất -->
+          <path d="M140 192 C140 154 138 118 140 76" stroke="#157347" stroke-width="2.6" stroke-linecap="round" />
+          <path d="M140 132 C108 124 84 102 76 72 C108 76 132 96 140 132 Z" fill="#157347" fill-opacity="0.22" stroke="#157347" stroke-width="1.7" stroke-linejoin="round" />
+          <path d="M140 102 C174 92 198 70 206 38 C172 44 148 66 140 102 Z" fill="#157347" fill-opacity="0.28" stroke="#157347" stroke-width="1.7" stroke-linejoin="round" />
+          <path d="M140 76 C131 58 131 38 140 20 C149 38 149 58 140 76 Z" fill="#157347" fill-opacity="0.34" stroke="#157347" stroke-width="1.5" stroke-linejoin="round" />
+          <!-- Gân lá mảnh -->
+          <path d="M140 132 C120 116 102 98 88 82" stroke="#157347" stroke-opacity="0.45" stroke-width="1" stroke-linecap="round" />
+          <path d="M140 102 C162 84 180 66 194 48" stroke="#157347" stroke-opacity="0.45" stroke-width="1" stroke-linecap="round" />
+          <!-- Cổ rễ tại 0 cm & rễ chính đâm xuyên xuống địa tầng -->
+          <circle cx="140" cy="192" r="4.5" fill="#52B788" />
+          <path d="M140 192 L140 290" stroke="#52B788" stroke-opacity="0.72" stroke-width="1.8" />
+          <path d="M140 196 C130 228 112 256 90 286" stroke="#8FB89E" stroke-opacity="0.62" stroke-width="1.4" stroke-linecap="round" />
+          <path d="M140 198 C154 232 174 260 198 288" stroke="#8FB89E" stroke-opacity="0.62" stroke-width="1.4" stroke-linecap="round" />
+          <path d="M126 236 C106 244 86 248 66 260" stroke="#D4A359" stroke-opacity="0.48" stroke-width="1.1" stroke-linecap="round" />
+          <path d="M158 242 C178 250 196 254 216 266" stroke="#D4A359" stroke-opacity="0.48" stroke-width="1.1" stroke-linecap="round" />
+          <!-- Nhãn 0 cm đặt rõ trên nền sáng phía trên ranh đất -->
+          <line x1="146" y1="186" x2="164" y2="174" stroke="#13221C" stroke-opacity="0.5" stroke-width="1" />
+          <text x="169" y="177" fill="#13221C" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600">0 cm</text>
+        </svg>
+      </div>
     </section>
 
-    <!-- Dải lát cắt địa tầng liên tục (Canvas tương tác + trục thăm dò theo cuộn) -->
+    <!-- Dải lát cắt địa tầng liên tục với Sticky Scrollytelling & Canvas 3D -->
     <section class="strata-earth" id="strata-earth" aria-label="Hành trình đọc hiểu lòng đất">
-      <canvas class="strata-canvas" id="strata-canvas" aria-hidden="true"></canvas>
+      <!-- Sân khấu Canvas cố định 100vh + thước độ sâu mép phải -->
+      <div class="strata-stage" aria-hidden="true">
+        <canvas class="strata-canvas" id="strata-canvas"></canvas>
 
-      <!-- Trục thăm dò AI chạy dọc theo vị trí cuộn -->
-      <div class="strata-spine" aria-hidden="true">
-        <div class="strata-spine-track">
-          <div class="strata-spine-fill" id="strata-spine-fill"></div>
-        </div>
-        <div class="strata-probe-head" id="strata-probe-head">
-          <span class="strata-probe-dot"></span>
-          <span class="strata-probe-depth" id="strata-depth-readout">−2 cm</span>
-        </div>
+        <!-- Thước đo độ sâu dọc neo sát mép phải màn hình -->
+        <aside class="strata-ruler" id="strata-ruler">
+          <div class="strata-ruler-track">
+            <div class="strata-ruler-fill" id="strata-ruler-fill"></div>
+          </div>
+          <ol class="strata-ruler-ticks">
+            <li data-tick="0"><span>0 cm</span></li>
+            <li data-tick="0.17"><span>−5 cm</span></li>
+            <li data-tick="0.33"><span>−10 cm</span></li>
+            <li data-tick="0.5"><span>−15 cm</span></li>
+            <li data-tick="0.6"><span>−18 cm</span></li>
+            <li data-tick="0.83"><span>−25 cm</span></li>
+            <li data-tick="1"><span>−30 cm</span></li>
+          </ol>
+          <div class="strata-probe-depth" id="strata-depth-readout">0 cm</div>
+        </aside>
       </div>
 
-      <div class="strata-container">
-        <!-- Tầng 1: Bề mặt -->
-        <article class="strata-layer is-left is-active" data-strata-layer="0" data-depth="−5 cm">
-          <div class="strata-layer-text">
-            <span class="strata-depth-stamp">−5 cm</span>
-            <h2>Trên bề mặt</h2>
-            <p>
-              Mắt thường chỉ thấy mặt luống khô hay ướt. Chênh lệch thực sự nằm ngay bên dưới vài phân đất, nơi nhiệt độ và độ ẩm đổi khác từng giờ.
-            </p>
-          </div>
-          <div class="strata-layer-visual">
-            <ul class="strata-traces" aria-label="Ví dụ tín hiệu tầng mặt">
-              <li>
-                <span class="strata-trace-label">Độ ẩm tầng mặt</span>
-                <span class="strata-trace-line" aria-hidden="true"></span>
-                <span class="strata-trace-val">62,4%</span>
-              </li>
-              <li>
-                <span class="strata-trace-label">Nhiệt độ đất</span>
-                <span class="strata-trace-line" aria-hidden="true"></span>
-                <span class="strata-trace-val">27,1 °C</span>
-              </li>
-              <li>
-                <span class="strata-trace-label">Độ chua pH</span>
-                <span class="strata-trace-line" aria-hidden="true"></span>
-                <span class="strata-trace-val">6,4</span>
-              </li>
-            </ul>
-          </div>
-        </article>
-
-        <!-- Tầng 2: Tầng rễ -->
-        <article class="strata-layer is-right" data-strata-layer="1" data-depth="−18 cm">
-          <div class="strata-layer-visual">
-            <div class="strata-signals" role="group" aria-label="Bảy tín hiệu lòng đất">
-              <button type="button" class="strata-signal-btn is-selected" data-signal-note="Độ ẩm giữ nhịp hút dinh dưỡng ổn định quanh bộ rễ non.">Độ ẩm</button>
-              <button type="button" class="strata-signal-btn" data-signal-note="Nhiệt độ đất quyết định tốc độ hoạt động của vi sinh vật và rễ.">Nhiệt độ</button>
-              <button type="button" class="strata-signal-btn" data-signal-note="Độ dẫn điện EC phản ánh sớm lượng muối hòa tan và dư phân.">Độ mặn EC</button>
-              <button type="button" class="strata-signal-btn" data-signal-note="Độ chua pH mở hoặc khóa khả năng cây hấp thu các khoáng chất có sẵn.">Độ chua pH</button>
-              <button type="button" class="strata-signal-btn" data-signal-note="Đạm N nuôi tán lá và chồi non, dễ hao hụt khi mưa kéo dài.">Đạm N</button>
-              <button type="button" class="strata-signal-btn" data-signal-note="Lân P thúc đẩy rễ bám sâu và hỗ trợ giai đoạn phân hóa mầm hoa.">Lân P</button>
-              <button type="button" class="strata-signal-btn" data-signal-note="Kali K tăng sức chống chịu nắng hạn và chất lượng nông sản.">Kali K</button>
+      <!-- 3 tầng nội dung bất đối xứng trôi phía trước sân khấu Canvas -->
+      <div class="strata-layers">
+        <div class="strata-container">
+          <!-- Tầng 1: Trên bề mặt (−5 cm) -->
+          <article class="strata-layer is-left is-active" data-strata-layer="0" data-depth="−5 cm">
+            <div class="strata-layer-text">
+              <span class="strata-depth-stamp">−5 cm</span>
+              <h2>Trên bề mặt</h2>
+              <p>
+                Mắt thường chỉ thấy mặt luống khô hay ướt. Chênh lệch thực sự nằm ngay bên dưới vài phân đất, nơi nhiệt độ và độ ẩm đổi khác từng giờ.
+              </p>
             </div>
-            <p class="strata-signal-note" id="strata-signal-note" aria-live="polite">
-              Độ ẩm giữ nhịp hút dinh dưỡng ổn định quanh bộ rễ non.
-            </p>
-          </div>
-          <div class="strata-layer-text">
-            <span class="strata-depth-stamp">−18 cm</span>
-            <h2>Trong tầng rễ</h2>
-            <p>
-              Bảy tín hiệu tách rời không tự nói nên điều gì cho tới khi chúng được đọc cùng nhau. Trí tuệ nhân tạo ghép từng biến động nhỏ thành một bức tranh liền mạch.
-            </p>
-          </div>
-        </article>
-
-        <!-- Tầng 3: Tầng cân bằng -->
-        <article class="strata-layer is-left" data-strata-layer="2" data-depth="−30 cm">
-          <div class="strata-layer-text">
-            <span class="strata-depth-stamp">−30 cm</span>
-            <h2>Khi mọi thứ sáng tỏ</h2>
-            <p>
-              Từ những dao động âm ỉ dưới lòng đất thành một gợi ý đủ ngắn để làm ngay trên luống. Đo tại vườn trên điện thoại; theo dõi lâu dài, xem bản đồ và điều khiển thiết bị trên web.
-            </p>
-          </div>
-          <div class="strata-layer-visual">
-            <blockquote class="strata-synthesis">
-              <p>“Đất giữ ẩm ổn định, hơi chua nhẹ ở tầng rễ. Chưa cần tưới thêm trong hôm nay; theo dõi lại sau đợt bón kế tiếp.”</p>
-              <footer>
-                <span class="strata-synthesis-dot" aria-hidden="true"></span>
-                <span>Minh họa cách hệ thống diễn giải dữ liệu đất thành lời khuyên</span>
-              </footer>
-            </blockquote>
-            <div class="strata-closing-cta">
-              <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-bottom-cta">Bắt đầu với tài khoản của bạn</button>
+            <div class="strata-layer-visual strata-tilt-wrap">
+              <ul class="strata-traces strata-tilt-inner" data-tilt aria-label="Ví dụ tín hiệu tầng mặt">
+                <li>
+                  <span class="strata-trace-label">Độ ẩm tầng mặt</span>
+                  <span class="strata-trace-line" aria-hidden="true"></span>
+                  <span class="strata-trace-val">62%</span>
+                </li>
+                <li>
+                  <span class="strata-trace-label">Nhiệt độ đất</span>
+                  <span class="strata-trace-line" aria-hidden="true"></span>
+                  <span class="strata-trace-val">27°C</span>
+                </li>
+                <li>
+                  <span class="strata-trace-label">Độ chua đất</span>
+                  <span class="strata-trace-line" aria-hidden="true"></span>
+                  <span class="strata-trace-val">pH 6.4</span>
+                </li>
+              </ul>
             </div>
-          </div>
-        </article>
+          </article>
+
+          <!-- Tầng 2: Trong tầng rễ (−18 cm) -->
+          <article class="strata-layer is-right" data-strata-layer="1" data-depth="−18 cm">
+            <div class="strata-layer-visual">
+              <div class="strata-signals" role="group" aria-label="Bảy tín hiệu lòng đất">
+                <button type="button" class="strata-signal-btn is-selected" data-signal-idx="0" data-signal-note="Độ ẩm giữ nhịp hút dinh dưỡng ổn định quanh bộ rễ non.">Ẩm</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="1" data-signal-note="Nhiệt độ đất quyết định tốc độ hoạt động của vi sinh vật và rễ.">Nhiệt</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="2" data-signal-note="Độ dẫn điện EC phản ánh sớm lượng muối hòa tan và dư phân.">EC</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="3" data-signal-note="Độ chua pH mở hoặc khóa khả năng cây hấp thu các khoáng chất có sẵn.">pH</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="4" data-signal-note="Đạm N nuôi tán lá và chồi non, dễ hao hụt khi mưa kéo dài.">N</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="5" data-signal-note="Lân P thúc đẩy rễ bám sâu và hỗ trợ giai đoạn phân hóa mầm hoa.">P</button>
+                <button type="button" class="strata-signal-btn" data-signal-idx="6" data-signal-note="Kali K tăng sức chống chịu nắng hạn và chất lượng nông sản.">K</button>
+              </div>
+              <p class="strata-signal-note" id="strata-signal-note" aria-live="polite">
+                Độ ẩm giữ nhịp hút dinh dưỡng ổn định quanh bộ rễ non.
+              </p>
+            </div>
+            <div class="strata-layer-text">
+              <span class="strata-depth-stamp">−18 cm</span>
+              <h2>Trong tầng rễ</h2>
+              <p>
+                Bảy tín hiệu tách rời không tự nói nên điều gì cho tới khi chúng được đọc cùng nhau. Trí tuệ nhân tạo ghép từng biến động nhỏ thành một bức tranh liền mạch.
+              </p>
+            </div>
+          </article>
+
+          <!-- Tầng 3: Khi mọi thứ sáng tỏ (−30 cm) -->
+          <article class="strata-layer is-left" data-strata-layer="2" data-depth="−30 cm">
+            <div class="strata-layer-text">
+              <span class="strata-depth-stamp">−30 cm</span>
+              <h2>Khi mọi thứ sáng tỏ</h2>
+              <p>
+                Từ những dao động âm ỉ dưới lòng đất thành một gợi ý đủ ngắn để làm ngay trên luống. Đo tại vườn trên điện thoại. Theo dõi &amp; quản lý trên web.
+              </p>
+            </div>
+            <div class="strata-layer-visual strata-tilt-wrap">
+              <div class="strata-synthesis-panel strata-tilt-inner" data-tilt>
+                <div class="strata-synthesis-meta">
+                  <span class="strata-synthesis-status">
+                    <span class="strata-synthesis-dot" aria-hidden="true"></span>
+                    <span>Nhận định mẫu từ hệ thống</span>
+                  </span>
+                  <span class="strata-synthesis-time">06:40 hôm nay</span>
+                </div>
+                <p class="strata-synthesis-quote">
+                  Đất giữ ẩm ổn định, hơi chua nhẹ ở tầng rễ. Chưa cần tưới thêm trong hôm nay; cân nhắc bổ sung vôi nông nghiệp nhẹ sau đợt bón kế tiếp.
+                </p>
+                <dl class="strata-synthesis-metrics">
+                  <div>
+                    <dt>Độ ẩm hiện tại</dt>
+                    <dd>62% <span>mục tiêu 55–70%</span></dd>
+                  </div>
+                  <div>
+                    <dt>Độ chua đất</dt>
+                    <dd>pH 6.4 <span>mục tiêu 6.0–6.8</span></dd>
+                  </div>
+                </dl>
+              </div>
+              <div class="strata-closing-cta">
+                <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-bottom-cta">Tạo tài khoản</button>
+              </div>
+            </div>
+          </article>
+        </div>
       </div>
     </section>
 
     <footer class="landing-footer">
       <div class="strata-container landing-footer-inner">
         <span><strong>Smart Soil</strong> — nongthinh.vn</span>
-        <span>Quan trắc đất &amp; AI</span>
+        <span>Lắng nghe đất trồng bằng trí tuệ nhân tạo</span>
       </div>
     </footer>
   </div>
@@ -1302,14 +1346,14 @@
     <span>FastAPI, PostgreSQL 16 và cảm biến Modbus RTU</span>
   </footer>
 
-  <script src="/static/js/core.js?v=20261218"></script>
-  <script src="/static/js/farmer_labels.js?v=20261218"></script>
-  <script src="/static/js/telemetry.js?v=20261218"></script>
-  <script src="/static/js/ai.js?v=20261218"></script>
-  <script src="/static/js/map.js?v=20261218"></script>
-  <script src="/static/js/wifi.js?v=20261218"></script>
-  <script src="/static/js/landing.js?v=20261218"></script>
-  <script src="/static/js/auth.js?v=20261218"></script>
-  <script src="/static/js/admin.js?v=20261218"></script>
+  <script src="/static/js/core.js?v=20261218b"></script>
+  <script src="/static/js/farmer_labels.js?v=20261218b"></script>
+  <script src="/static/js/telemetry.js?v=20261218b"></script>
+  <script src="/static/js/ai.js?v=20261218b"></script>
+  <script src="/static/js/map.js?v=20261218b"></script>
+  <script src="/static/js/wifi.js?v=20261218b"></script>
+  <script src="/static/js/landing.js?v=20261218b"></script>
+  <script src="/static/js/auth.js?v=20261218b"></script>
+  <script src="/static/js/admin.js?v=20261218b"></script>
 </body>
 </html>
