@@ -13,6 +13,7 @@ import jwt
 from app.core.config import settings
 
 CLAIM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+VN_PHONE_RE = re.compile(r"^(?:0|\+?84)([35789]\d{8})$")
 
 
 def generate_device_api_key() -> str:
@@ -177,3 +178,60 @@ def build_claim_qr_uri(device_id: str, claim_code: str) -> str:
     encoded_id = quote(device_id, safe="")
     encoded_code = quote(claim_code, safe="")
     return f"smartsoil://claim?device_id={encoded_id}&claim_code={encoded_code}"
+
+
+def normalize_vn_phone(raw: str) -> str:
+    """Chuẩn hóa số di động Việt Nam về dạng 11 chữ số 84xxxxxxxxx."""
+    compact = re.sub(r"[\s\-\.\(\)]+", "", (raw or "").strip())
+    match = VN_PHONE_RE.match(compact)
+    if not match:
+        raise ValueError("Số điện thoại Việt Nam không hợp lệ.")
+    return f"84{match.group(1)}"
+
+
+def mask_email(email: str) -> str:
+    """Che một phần địa chỉ email để hiển thị an toàn (ví dụ: an***@gmail.com)."""
+    cleaned = (email or "").strip()
+    if "@" not in cleaned:
+        return "***"
+    local, domain = cleaned.split("@", 1)
+    if not local or not domain:
+        return "***"
+    if len(local) <= 2:
+        masked_local = f"{local[0]}***"
+    else:
+        masked_local = f"{local[:2]}***"
+    return f"{masked_local}@{domain}"
+
+
+def mask_phone(phone: str) -> str:
+    """Che một phần số điện thoại để hiển thị an toàn (ví dụ: 8490***567)."""
+    cleaned = (phone or "").strip()
+    if len(cleaned) <= 4:
+        return "***"
+    if len(cleaned) <= 7:
+        return f"{cleaned[:2]}***{cleaned[-2:]}"
+    return f"{cleaned[:4]}***{cleaned[-3:]}"
+
+
+def generate_otp_code() -> str:
+    """Sinh mã OTP số 6 chữ số có đệm số 0 ở đầu bằng CSPRNG."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def hash_otp_code(purpose: str, destination: str, code: str) -> str:
+    """Băm HMAC-SHA256 mã OTP gắn chặt với mục đích và đích nhận."""
+    message = f"{purpose}:{destination}:{code}".encode("utf-8")
+    return hmac.new(
+        settings.JWT_SECRET_KEY.encode("utf-8"),
+        message,
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def verify_otp_code(purpose: str, destination: str, code: str, expected_hash: str) -> bool:
+    """So khớp mã OTP theo hằng số thời gian (constant-time)."""
+    if not code or not expected_hash:
+        return False
+    computed = hash_otp_code(purpose, destination, code)
+    return hmac.compare_digest(computed, expected_hash)
