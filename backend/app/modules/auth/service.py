@@ -160,6 +160,7 @@ def seed_default_admin(db: Session) -> Optional[User]:
         full_name=full_name,
         role="ADMIN",
         is_active=True,
+        email_verified=True,
         token_version=1,
     )
     db.add(admin_user)

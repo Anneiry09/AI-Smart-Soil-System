@@ -25,14 +25,24 @@ MIGRATION_0010_PATH = (
     / "versions"
     / "0010_auth_and_device_binding.py"
 )
+MIGRATION_0011_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "alembic"
+    / "versions"
+    / "0011_auth_verification_and_google_oauth.py"
+)
 
 
-def _load_migration_0010():
-    spec = importlib.util.spec_from_file_location("migration_0010", MIGRATION_0010_PATH)
+def _load_migration(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _load_migration_0010():
+    return _load_migration("migration_0010", MIGRATION_0010_PATH)
 
 
 def _make_user(
@@ -40,13 +50,14 @@ def _make_user(
     email: str = "farmer@example.com",
     role: str = "USER",
     full_name: str = "Nông dân A",
+    phone: str | None = "0901234567",
 ) -> User:
     pw_hash = bcrypt.hashpw(b"SecretPass123!", bcrypt.gensalt()).decode("utf-8")
     user = User(
         email=email,
         password_hash=pw_hash,
         full_name=full_name,
-        phone="0901234567",
+        phone=phone,
         role=role,
     )
     db_session.add(user)
@@ -72,7 +83,7 @@ def test_users_table_columns_defaults_and_constraints(db_session, test_engine):
         "updated_at",
     }.issubset(cols.keys())
     assert cols["email"]["nullable"] is False
-    assert cols["password_hash"]["nullable"] is False
+    assert cols["password_hash"]["nullable"] is True
     assert cols["full_name"]["nullable"] is False
     assert cols["phone"]["nullable"] is True
     assert cols["role"]["nullable"] is False
@@ -143,8 +154,8 @@ def test_device_ownership_logs_constraints_fks_and_index(db_session, test_engine
     assert idx_map["idx_ownership_logs_device_created"]["column_names"] == ["device_id", "created_at"]
     assert idx_map["idx_ownership_logs_device_created"].get("column_sorting", {}).get("created_at") == ("desc",)
 
-    owner = _make_user(db_session, email="owner@smartsoil.vn")
-    admin = _make_user(db_session, email="admin@smartsoil.vn", role="ADMIN")
+    owner = _make_user(db_session, email="owner@smartsoil.vn", phone="0901234567")
+    admin = _make_user(db_session, email="admin@smartsoil.vn", role="ADMIN", phone="0901234568")
     dev = Device(device_id="ESP32_LOG_01", name="Máy Log 01")
     db_session.add(dev)
     db_session.commit()
@@ -632,3 +643,221 @@ def test_reset_database_covers_new_tables_and_keep_users_flag(test_engine, db_se
         assert u_new.id == 1
 
     reset_all_data(test_engine, keep_devices=False, keep_users=False)
+
+
+def test_users_verification_google_oauth_and_partial_phone_index(db_session, test_engine):
+    insp = inspect(test_engine)
+    cols = {c["name"]: c for c in insp.get_columns("users")}
+    assert {
+        "email_verified",
+        "phone_verified",
+        "google_sub",
+        "preferred_otp_channel",
+    }.issubset(cols.keys())
+    assert cols["password_hash"]["nullable"] is True
+    assert cols["email_verified"]["nullable"] is False
+    assert cols["phone_verified"]["nullable"] is False
+    assert cols["google_sub"]["nullable"] is True
+    assert cols["preferred_otp_channel"]["nullable"] is False
+
+    check_names = {ck["name"] for ck in insp.get_check_constraints("users")}
+    assert "ck_users_preferred_otp_channel" in check_names
+
+    idx_map = {idx["name"]: idx for idx in insp.get_indexes("users")}
+    assert "ix_users_google_sub" in idx_map
+    assert idx_map["ix_users_google_sub"]["unique"] is True
+    assert idx_map["ix_users_google_sub"]["column_names"] == ["google_sub"]
+
+    assert "uq_users_phone_not_null" in idx_map
+    assert idx_map["uq_users_phone_not_null"]["unique"] is True
+    assert idx_map["uq_users_phone_not_null"]["column_names"] == ["phone"]
+    with test_engine.connect() as conn:
+        indexdef = conn.execute(
+            text("SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_users_phone_not_null'")
+        ).scalar_one()
+    assert "phone is not null" in indexdef.lower()
+
+    # Google-only user (password_hash=None) và nhiều user phone=None đều hợp lệ
+    g1 = User(email="g1@smartsoil.vn", password_hash=None, full_name="Google 1", google_sub="sub-111", phone=None)
+    g2 = User(email="g2@smartsoil.vn", password_hash=None, full_name="Google 2", google_sub="sub-222", phone=None)
+    db_session.add_all([g1, g2])
+    db_session.commit()
+    db_session.refresh(g1)
+    assert g1.email_verified is False
+    assert g1.phone_verified is False
+    assert g1.preferred_otp_channel == "email"
+
+    # Trùng google_sub bị chặn
+    db_session.add(User(email="g3@smartsoil.vn", password_hash=None, full_name="Dup Sub", google_sub="sub-111"))
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    # Trùng phone khác NULL bị chặn
+    db_session.add(User(email="p1@smartsoil.vn", password_hash="h", full_name="P1", phone="84901234567"))
+    db_session.commit()
+    db_session.add(User(email="p2@smartsoil.vn", password_hash="h", full_name="P2", phone="84901234567"))
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    # preferred_otp_channel chỉ nhận 'email' | 'sms'
+    db_session.add(
+        User(email="badchan@smartsoil.vn", password_hash="h", full_name="Bad", preferred_otp_channel="zalo")
+    )
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_auth_otp_codes_table_constraints_fk_and_index(db_session, test_engine):
+    from app.modules.auth.models import AuthOtpCode
+
+    insp = inspect(test_engine)
+    assert "auth_otp_codes" in set(insp.get_table_names())
+
+    cols = {c["name"]: c for c in insp.get_columns("auth_otp_codes")}
+    assert {
+        "id",
+        "user_id",
+        "purpose",
+        "channel",
+        "destination",
+        "code_hash",
+        "attempts",
+        "max_attempts",
+        "expires_at",
+        "consumed_at",
+        "created_at",
+    }.issubset(cols.keys())
+    assert cols["user_id"]["nullable"] is False
+    assert cols["destination"]["nullable"] is False
+    assert cols["code_hash"]["nullable"] is False
+    assert cols["consumed_at"]["nullable"] is True
+
+    check_names = {ck["name"] for ck in insp.get_check_constraints("auth_otp_codes")}
+    assert "ck_auth_otp_codes_purpose" in check_names
+    assert "ck_auth_otp_codes_channel" in check_names
+
+    idx_map = {idx["name"]: idx for idx in insp.get_indexes("auth_otp_codes")}
+    assert "idx_auth_otp_dest_purpose_created" in idx_map
+    assert idx_map["idx_auth_otp_dest_purpose_created"]["column_names"] == ["destination", "purpose", "created_at"]
+    assert idx_map["idx_auth_otp_dest_purpose_created"].get("column_sorting", {}).get("created_at") == ("desc",)
+
+    user = _make_user(db_session, email="otp@smartsoil.vn", phone=None)
+    now = datetime.now(timezone.utc)
+    otp = AuthOtpCode(
+        user_id=user.id,
+        purpose="REGISTER",
+        channel="email",
+        destination="otp@smartsoil.vn",
+        code_hash="a" * 64,
+        expires_at=now + timedelta(minutes=5),
+    )
+    db_session.add(otp)
+    db_session.commit()
+    db_session.refresh(otp)
+    assert otp.id is not None
+    assert otp.attempts == 0
+    assert otp.max_attempts == 5
+    assert otp.consumed_at is None
+    assert otp.created_at is not None
+
+    # Sai purpose bị chặn
+    db_session.add(
+        AuthOtpCode(
+            user_id=user.id,
+            purpose="LOGIN",
+            channel="email",
+            destination="otp@smartsoil.vn",
+            code_hash="b" * 64,
+            expires_at=now + timedelta(minutes=5),
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    # Sai channel bị chặn
+    db_session.add(
+        AuthOtpCode(
+            user_id=user.id,
+            purpose="RESET_PASSWORD",
+            channel="push",
+            destination="otp@smartsoil.vn",
+            code_hash="c" * 64,
+            expires_at=now + timedelta(minutes=5),
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    # ON DELETE CASCADE khi xóa user
+    otp_id = otp.id
+    db_session.delete(db_session.get(User, user.id))
+    db_session.commit()
+    db_session.expunge_all()
+    assert db_session.query(AuthOtpCode).filter_by(id=otp_id).count() == 0
+
+
+def test_migration_0011_upgrade_backfill_and_downgrade(test_engine, db_session):
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+
+    mod = _load_migration("migration_0011", MIGRATION_0011_PATH)
+    assert mod.revision == "0011_auth_verification_and_google_oauth"
+    assert mod.down_revision == "0010_auth_and_device_binding"
+
+    orig_op = mod.op
+    try:
+        # Downgrade từ head về 0010, chèn user cũ, rồi upgrade() lại để kiểm tra backfill email_verified=TRUE
+        with test_engine.begin() as conn:
+            mod.op = Operations(MigrationContext.configure(conn))
+            mod.downgrade()
+
+        insp_down = inspect(test_engine)
+        assert "auth_otp_codes" not in set(insp_down.get_table_names())
+        down_cols = {c["name"]: c for c in insp_down.get_columns("users")}
+        assert down_cols["password_hash"]["nullable"] is False
+        assert "email_verified" not in down_cols
+        assert "google_sub" not in down_cols
+
+        with test_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO users (email, password_hash, full_name, role, is_active, token_version) "
+                    "VALUES ('legacy@smartsoil.vn', 'hash', 'Legacy User', 'USER', TRUE, 1)"
+                )
+            )
+            mod.op = Operations(MigrationContext.configure(conn))
+            mod.upgrade()
+
+        with test_engine.connect() as conn:
+            verified = conn.execute(
+                text("SELECT email_verified FROM users WHERE email = 'legacy@smartsoil.vn'")
+            ).scalar_one()
+        assert verified is True
+
+        insp_up = inspect(test_engine)
+        assert "auth_otp_codes" in set(insp_up.get_table_names())
+        up_cols = {c["name"]: c for c in insp_up.get_columns("users")}
+        assert up_cols["password_hash"]["nullable"] is True
+        assert {"email_verified", "phone_verified", "google_sub", "preferred_otp_channel"}.issubset(up_cols.keys())
+    finally:
+        mod.op = orig_op
+        with test_engine.begin() as conn:
+            conn.execute(text("TRUNCATE TABLE users RESTART IDENTITY CASCADE"))
+
+
+def test_seed_default_admin_sets_email_verified_true(db_session, monkeypatch):
+    from app.core.config import settings
+    from app.modules.auth.service import seed_default_admin
+
+    monkeypatch.setattr(settings, "ADMIN_SEED_EMAIL", "admin-verified@smartsoil.vn")
+    monkeypatch.setattr(settings, "ADMIN_SEED_PASSWORD", "AdminPass#2026")
+    monkeypatch.setattr(settings, "ADMIN_SEED_FULL_NAME", "Admin Verified")
+
+    admin = seed_default_admin(db_session)
+    assert admin is not None
+    assert admin.email_verified is True

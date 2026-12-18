@@ -304,7 +304,7 @@ class TestRoleDependenciesAndAdminSeeder:
             )
             assert forbidden.status_code == 403
 
-            admin_tokens = _register_sample_user(client, email="super_admin@example.com").json()
+            admin_tokens = _register_sample_user(client, email="super_admin@example.com", phone="0901234568").json()
             admin_row = db_session.query(User).filter(User.email == "super_admin@example.com").first()
             admin_row.role = "ADMIN"
             db_session.commit()

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, desc, func, true
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, desc, false, func, text, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -16,9 +16,15 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
-    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    password_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     phone: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    phone_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    google_sub: Mapped[Optional[str]] = mapped_column(String(128), unique=True, nullable=True, index=True)
+    preferred_otp_channel: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="email", server_default="email"
+    )
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="USER", server_default="USER")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
@@ -35,6 +41,37 @@ class User(Base):
 
     __table_args__ = (
         CheckConstraint("role IN ('USER', 'ADMIN')", name="ck_users_role"),
+        CheckConstraint("preferred_otp_channel IN ('email', 'sms')", name="ck_users_preferred_otp_channel"),
+        Index("uq_users_phone_not_null", "phone", unique=True, postgresql_where=text("phone IS NOT NULL")),
+    )
+
+
+class AuthOtpCode(Base):
+    __tablename__ = "auth_otp_codes"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    purpose: Mapped[str] = mapped_column(String(20), nullable=False)
+    channel: Mapped[str] = mapped_column(String(10), nullable=False)
+    destination: Mapped[str] = mapped_column(String(255), nullable=False)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=5, server_default="5")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("purpose IN ('REGISTER', 'RESET_PASSWORD')", name="ck_auth_otp_codes_purpose"),
+        CheckConstraint("channel IN ('email', 'sms')", name="ck_auth_otp_codes_channel"),
+        Index("idx_auth_otp_dest_purpose_created", "destination", "purpose", desc("created_at")),
     )
 
 
