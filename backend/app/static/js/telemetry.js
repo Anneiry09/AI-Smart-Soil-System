@@ -86,6 +86,12 @@
       }
       if (progressWrap) progressWrap.hidden = true;
       if (progressFill) progressFill.style.width = '0%';
+      const headerPill = document.getElementById('device-pill');
+      const headerDot = document.getElementById('pill-dot');
+      const headerText = document.getElementById('pill-text');
+      if (headerPill) headerPill.className = 'status-pill pill-offline';
+      if (headerDot) headerDot.className = 'status-dot dot-red';
+      if (headerText) headerText.textContent = 'Chưa gắn máy';
       return;
     }
 

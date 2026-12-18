@@ -21,31 +21,15 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
-  <!-- Preload ảnh miền đầu tiên cho Landing Page -->
-  <link rel="preload" as="image" href="/static/images/regions/quang-ninh.webp" fetchpriority="high">
-
   <!-- Daylight Botanical Theme -->
-  <link rel="stylesheet" href="/static/css/dashboard.css">
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261218">
 </head>
 <body>
 
-  <!-- TRANG CHỦ LANDING PAGE (3 TỈNH ĐẠI DIỆN 3 MIỀN VIỆT NAM — nongthinh.vn) -->
+  <!-- TRANG CHỦ LANDING PAGE — LÁT CẮT ĐỊA TẦNG SỐNG (ĐẤT & AI — nongthinh.vn) -->
   <div class="landing-view" id="landing-view" hidden>
-    <!-- Phần 1: Hero toàn màn hình chuyển cảnh 3 miền -->
-    <section class="landing-hero" id="landing-hero" aria-label="Giới thiệu Smart Soil ba miền Việt Nam">
-      <div class="landing-slides" aria-hidden="true">
-        <div class="landing-slide is-north is-active" data-region="quang-ninh">
-          <img src="/static/images/regions/quang-ninh.webp" alt="" loading="eager" fetchpriority="high" decoding="async" />
-        </div>
-        <div class="landing-slide is-central" data-region="khanh-hoa">
-          <img src="/static/images/regions/khanh-hoa.webp" alt="" loading="lazy" decoding="async" />
-        </div>
-        <div class="landing-slide is-south" data-region="dong-nai">
-          <img src="/static/images/regions/dong-nai.webp" alt="" loading="lazy" decoding="async" />
-        </div>
-      </div>
-      <div class="landing-scrim" aria-hidden="true"></div>
-
+    <!-- Tầng mặt đất sáng (nối liền với Daylight Botanical Dashboard) -->
+    <section class="strata-hero" id="landing-hero" aria-label="Giới thiệu Smart Soil">
       <header class="landing-nav">
         <a href="#landing-hero" class="landing-brand">
           <span class="landing-brand-mark" aria-hidden="true"><i class="fa-solid fa-seedling"></i></span>
@@ -57,157 +41,179 @@
 
         <div class="landing-nav-actions" id="landing-nav-guest">
           <button type="button" class="btn landing-btn-ghost" id="btn-landing-nav-login">Đăng nhập</button>
-          <button type="button" class="btn landing-btn-glass" id="btn-landing-nav-register">Đăng ký</button>
+          <button type="button" class="btn landing-btn-outline" id="btn-landing-nav-register">Đăng ký</button>
         </div>
 
         <div class="landing-nav-actions" id="landing-nav-authed" hidden>
           <button type="button" class="btn landing-btn-primary" id="btn-landing-return-app">Vào bảng điều khiển</button>
-          <button type="button" class="btn landing-btn-glass" id="btn-landing-logout">Đăng xuất</button>
+          <button type="button" class="btn landing-btn-outline" id="btn-landing-logout">Đăng xuất</button>
         </div>
       </header>
 
-      <div class="landing-hero-center">
-        <h1 class="landing-hero-title">Thấu hiểu đất Việt bằng IoT &amp; AI</h1>
-        <p class="landing-hero-lead">
-          Quan trắc 7 chỉ số thổ nhưỡng kết hợp định vị GNSS ngoài vườn và chẩn đoán AI từ xa trên một tài khoản duy nhất tại nongthinh.vn.
-        </p>
-        <div class="landing-hero-cta">
-          <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-login">
-            <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
-            <span>Đăng nhập</span>
-          </button>
-          <button type="button" class="btn landing-btn-glass landing-btn-lg" id="btn-landing-register">
-            <i class="fa-solid fa-user-plus" aria-hidden="true"></i>
-            <span>Tạo tài khoản</span>
-          </button>
-          <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-open-dashboard" hidden>
-            <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
-            <span>Vào bảng điều khiển</span>
-          </button>
+      <div class="strata-hero-inner">
+        <div class="strata-hero-copy">
+          <h1 class="strata-hero-title">Mặt đất luôn im lặng.<br>Cây trồng thì không.</h1>
+          <p class="strata-hero-lead">
+            Đọc hiểu những thay đổi diễn ra dưới tầng rễ để mỗi lần tưới hay bón đều vừa đúng lúc.
+          </p>
+          <div class="strata-hero-cta">
+            <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-login">Đăng nhập</button>
+            <button type="button" class="btn landing-btn-outline landing-btn-lg" id="btn-landing-register">Tạo tài khoản</button>
+            <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-open-dashboard" hidden>Vào bảng điều khiển</button>
+          </div>
+        </div>
+
+        <!-- Minh họa mẫu lõi thực vật & trục thăm dò tối giản -->
+        <div class="strata-hero-specimen" aria-hidden="true">
+          <svg class="strata-specimen-svg" viewBox="0 0 360 320" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <!-- Vòng đo mảnh đồng tâm -->
+            <circle cx="180" cy="212" r="108" stroke="#157347" stroke-opacity="0.12" stroke-width="1" stroke-dasharray="3 5" />
+            <circle cx="180" cy="212" r="68" stroke="#157347" stroke-opacity="0.18" stroke-width="1" />
+            <!-- Trục thăm dò dọc -->
+            <line x1="180" y1="36" x2="180" y2="320" stroke="#157347" stroke-opacity="0.45" stroke-width="1.25" />
+            <circle cx="180" cy="212" r="5" fill="#157347" />
+            <circle cx="180" cy="212" r="11" stroke="#157347" stroke-opacity="0.35" stroke-width="1.2" class="strata-pulse-ring" />
+            <!-- Mầm cây mọc trên ranh giới đất -->
+            <path d="M180 212 C180 176 178 148 180 112" stroke="#157347" stroke-width="2.2" stroke-linecap="round" />
+            <path d="M180 158 C154 152 134 134 128 108 C154 112 174 128 180 158 Z" fill="#157347" fill-opacity="0.16" stroke="#157347" stroke-width="1.5" stroke-linejoin="round" />
+            <path d="M180 132 C208 124 228 106 234 78 C206 84 186 102 180 132 Z" fill="#157347" fill-opacity="0.22" stroke="#157347" stroke-width="1.5" stroke-linejoin="round" />
+            <path d="M180 112 C172 96 172 78 180 62 C188 78 188 96 180 112 Z" fill="#157347" fill-opacity="0.30" stroke="#157347" stroke-width="1.35" stroke-linejoin="round" />
+            <!-- Đường dẫn rễ sơ khai dưới đường ranh -->
+            <path d="M180 212 C172 240 156 264 136 286" stroke="#2F3A2F" stroke-opacity="0.55" stroke-width="1.4" stroke-linecap="round" />
+            <path d="M180 212 C192 244 210 268 232 292" stroke="#2F3A2F" stroke-opacity="0.55" stroke-width="1.4" stroke-linecap="round" />
+            <path d="M164 252 C148 256 132 258 114 266" stroke="#2F3A2F" stroke-opacity="0.36" stroke-width="1.1" stroke-linecap="round" />
+            <path d="M198 256 C216 262 232 262 248 270" stroke="#2F3A2F" stroke-opacity="0.36" stroke-width="1.1" stroke-linecap="round" />
+            <!-- Đường ranh mặt đất mảnh -->
+            <path d="M24 216 Q104 204 180 212 T336 210" stroke="#13221C" stroke-opacity="0.28" stroke-width="1.25" />
+            <!-- Vạch chia độ sâu -->
+            <line x1="186" y1="248" x2="198" y2="248" stroke="#4E625A" stroke-opacity="0.5" stroke-width="1" />
+            <line x1="186" y1="284" x2="204" y2="284" stroke="#4E625A" stroke-opacity="0.5" stroke-width="1" />
+            <text x="208" y="216" fill="#13221C" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="500">0 cm</text>
+            <text x="210" y="288" fill="#4E625A" font-family="IBM Plex Mono, monospace" font-size="10">−10 cm</text>
+            <text x="64" y="198" fill="#4E625A" font-family="Be Vietnam Pro, sans-serif" font-size="11">Ranh giới bề mặt</text>
+          </svg>
         </div>
       </div>
 
-      <div class="landing-hero-dock">
-        <div class="landing-region-caption" aria-live="polite">
-          <strong id="landing-region-title">Quảng Ninh (Miền Bắc)</strong>
-          <span id="landing-region-desc">Trung du &amp; ven biển • Giám sát biến động nhiệt độ đất và độ mặn EC</span>
-        </div>
-        <div class="landing-region-pills" role="group" aria-label="Chọn vùng đại diện ba miền">
-          <button type="button" class="landing-region-pill is-active" data-region-index="0" aria-pressed="true">Miền Bắc • Quảng Ninh</button>
-          <button type="button" class="landing-region-pill" data-region-index="1" aria-pressed="false">Miền Trung • Khánh Hòa</button>
-          <button type="button" class="landing-region-pill" data-region-index="2" aria-pressed="false">Miền Nam • Đồng Nai</button>
-        </div>
+      <div class="strata-scroll-cue">
+        <a href="#strata-earth" class="strata-scroll-link" id="btn-strata-scroll">
+          <span>Cuộn để đi xuống dưới mặt đất</span>
+          <span class="strata-scroll-bar" aria-hidden="true"></span>
+        </a>
       </div>
+
+      <!-- Đường chuyển sắc hữu cơ từ mặt đất sáng xuống tầng đất mùn -->
+      <svg class="strata-horizon" viewBox="0 0 1440 120" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M0 78 C240 28 480 96 760 58 C1040 20 1260 72 1440 44 L1440 120 L0 120 Z" fill="#2F3A2F" />
+        <path d="M0 84 C260 38 500 104 780 66 C1060 28 1280 78 1440 52" stroke="#52B788" stroke-opacity="0.28" stroke-width="1.5" fill="none" />
+      </svg>
     </section>
 
-    <!-- Phần 2: 3 thẻ thích ứng thổ nhưỡng Bắc – Trung – Nam -->
-    <section class="landing-section landing-regions-section" id="landing-regions" aria-labelledby="landing-regions-heading">
-      <div class="landing-container">
-        <div class="landing-section-head">
-          <h2 id="landing-regions-heading">Thích ứng thổ nhưỡng ba miền</h2>
-          <p>Mỗi vùng đất có bài toán canh tác riêng. Cảm biến 7 trong 1 theo dõi đúng nhóm chỉ số quyết định sức khỏe bộ rễ và năng suất.</p>
+    <!-- Dải lát cắt địa tầng liên tục (Canvas tương tác + trục thăm dò theo cuộn) -->
+    <section class="strata-earth" id="strata-earth" aria-label="Hành trình đọc hiểu lòng đất">
+      <canvas class="strata-canvas" id="strata-canvas" aria-hidden="true"></canvas>
+
+      <!-- Trục thăm dò AI chạy dọc theo vị trí cuộn -->
+      <div class="strata-spine" aria-hidden="true">
+        <div class="strata-spine-track">
+          <div class="strata-spine-fill" id="strata-spine-fill"></div>
         </div>
-
-        <div class="landing-regions-grid">
-          <article class="landing-region-card">
-            <div class="landing-card-media is-north">
-              <img src="/static/images/regions/quang-ninh.webp" alt="Cảnh quan trung du và ven biển Quảng Ninh" loading="lazy" decoding="async" />
-              <span class="landing-card-region-tag">Miền Bắc</span>
-            </div>
-            <div class="landing-card-body">
-              <h3>Quảng Ninh</h3>
-              <p>Trung du và ven biển có biên độ nhiệt đất thay đổi rõ theo mùa và nguy cơ tích tụ muối ở khu vực trũng thấp gần cửa biển.</p>
-              <ul class="landing-metric-tags" aria-label="Chỉ số trọng tâm Quảng Ninh">
-                <li>Nhiệt độ đất</li>
-                <li>Độ mặn EC</li>
-                <li>Độ ẩm</li>
-              </ul>
-            </div>
-          </article>
-
-          <article class="landing-region-card">
-            <div class="landing-card-media is-central">
-              <img src="/static/images/regions/khanh-hoa.webp" alt="Cảnh quan duyên hải và đất cát pha Khánh Hòa" loading="lazy" decoding="async" />
-              <span class="landing-card-region-tag">Miền Trung</span>
-            </div>
-            <div class="landing-card-body">
-              <h3>Khánh Hòa</h3>
-              <p>Duyên hải và miền núi nhiều đất cát pha thoát nước nhanh, cần kiểm soát độ ẩm ổn định và hạn chế rửa trôi khoáng chất sau mưa nắng.</p>
-              <ul class="landing-metric-tags" aria-label="Chỉ số trọng tâm Khánh Hòa">
-                <li>Độ ẩm đất cát pha</li>
-                <li>Khoáng chất NPK</li>
-                <li>Độ mặn EC</li>
-              </ul>
-            </div>
-          </article>
-
-          <article class="landing-region-card">
-            <div class="landing-card-media is-south">
-              <img src="/static/images/regions/dong-nai.webp" alt="Cảnh quan đồi đất đỏ bazan và vườn cây ăn trái Đồng Nai" loading="lazy" decoding="async" />
-              <span class="landing-card-region-tag">Miền Nam</span>
-            </div>
-            <div class="landing-card-body">
-              <h3>Đồng Nai</h3>
-              <p>Thủ phủ đất đỏ bazan trồng cây ăn trái lâu năm, dễ chua hóa khi thâm canh kéo dài và cần cân đối pH cùng dinh dưỡng theo từng giai đoạn.</p>
-              <ul class="landing-metric-tags" aria-label="Chỉ số trọng tâm Đồng Nai">
-                <li>Độ chua pH</li>
-                <li>Dinh dưỡng NPK</li>
-                <li>Độ ẩm</li>
-              </ul>
-            </div>
-          </article>
+        <div class="strata-probe-head" id="strata-probe-head">
+          <span class="strata-probe-dot"></span>
+          <span class="strata-probe-depth" id="strata-depth-readout">−2 cm</span>
         </div>
       </div>
-    </section>
 
-    <!-- Phần 3: Quy trình 3 bước (Phân vai rõ App & Web) -->
-    <section class="landing-section landing-workflow-section" id="landing-workflow" aria-labelledby="landing-workflow-heading">
-      <div class="landing-container">
-        <div class="landing-section-head">
-          <h2 id="landing-workflow-heading">Quy trình ba bước từ vườn đến bảng giám sát</h2>
-          <p>Phân tách rõ vai trò giữa ứng dụng di động ngoài thực địa và giao diện web phân tích, quản lý từ xa.</p>
-        </div>
+      <div class="strata-container">
+        <!-- Tầng 1: Bề mặt -->
+        <article class="strata-layer is-left is-active" data-strata-layer="0" data-depth="−5 cm">
+          <div class="strata-layer-text">
+            <span class="strata-depth-stamp">−5 cm</span>
+            <h2>Trên bề mặt</h2>
+            <p>
+              Mắt thường chỉ thấy mặt luống khô hay ướt. Chênh lệch thực sự nằm ngay bên dưới vài phân đất, nơi nhiệt độ và độ ẩm đổi khác từng giờ.
+            </p>
+          </div>
+          <div class="strata-layer-visual">
+            <ul class="strata-traces" aria-label="Ví dụ tín hiệu tầng mặt">
+              <li>
+                <span class="strata-trace-label">Độ ẩm tầng mặt</span>
+                <span class="strata-trace-line" aria-hidden="true"></span>
+                <span class="strata-trace-val">62,4%</span>
+              </li>
+              <li>
+                <span class="strata-trace-label">Nhiệt độ đất</span>
+                <span class="strata-trace-line" aria-hidden="true"></span>
+                <span class="strata-trace-val">27,1 °C</span>
+              </li>
+              <li>
+                <span class="strata-trace-label">Độ chua pH</span>
+                <span class="strata-trace-line" aria-hidden="true"></span>
+                <span class="strata-trace-val">6,4</span>
+              </li>
+            </ul>
+          </div>
+        </article>
 
-        <ol class="landing-steps-grid">
-          <li class="landing-step-card">
-            <div class="landing-step-top">
-              <span class="landing-step-num" aria-hidden="true">1</span>
-              <span class="landing-step-role">Thiết bị độc quyền</span>
+        <!-- Tầng 2: Tầng rễ -->
+        <article class="strata-layer is-right" data-strata-layer="1" data-depth="−18 cm">
+          <div class="strata-layer-visual">
+            <div class="strata-signals" role="group" aria-label="Bảy tín hiệu lòng đất">
+              <button type="button" class="strata-signal-btn is-selected" data-signal-note="Độ ẩm giữ nhịp hút dinh dưỡng ổn định quanh bộ rễ non.">Độ ẩm</button>
+              <button type="button" class="strata-signal-btn" data-signal-note="Nhiệt độ đất quyết định tốc độ hoạt động của vi sinh vật và rễ.">Nhiệt độ</button>
+              <button type="button" class="strata-signal-btn" data-signal-note="Độ dẫn điện EC phản ánh sớm lượng muối hòa tan và dư phân.">Độ mặn EC</button>
+              <button type="button" class="strata-signal-btn" data-signal-note="Độ chua pH mở hoặc khóa khả năng cây hấp thu các khoáng chất có sẵn.">Độ chua pH</button>
+              <button type="button" class="strata-signal-btn" data-signal-note="Đạm N nuôi tán lá và chồi non, dễ hao hụt khi mưa kéo dài.">Đạm N</button>
+              <button type="button" class="strata-signal-btn" data-signal-note="Lân P thúc đẩy rễ bám sâu và hỗ trợ giai đoạn phân hóa mầm hoa.">Lân P</button>
+              <button type="button" class="strata-signal-btn" data-signal-note="Kali K tăng sức chống chịu nắng hạn và chất lượng nông sản.">Kali K</button>
             </div>
-            <h3>Quét QR ghép nối thiết bị</h3>
-            <p>Quét mã QR hoặc nhập mã in trên hộp máy đo để gắn quyền sở hữu đơn chủ. Mọi lịch sử đất được bảo vệ riêng theo tài khoản của bạn.</p>
-          </li>
+            <p class="strata-signal-note" id="strata-signal-note" aria-live="polite">
+              Độ ẩm giữ nhịp hút dinh dưỡng ổn định quanh bộ rễ non.
+            </p>
+          </div>
+          <div class="strata-layer-text">
+            <span class="strata-depth-stamp">−18 cm</span>
+            <h2>Trong tầng rễ</h2>
+            <p>
+              Bảy tín hiệu tách rời không tự nói nên điều gì cho tới khi chúng được đọc cùng nhau. Trí tuệ nhân tạo ghép từng biến động nhỏ thành một bức tranh liền mạch.
+            </p>
+          </div>
+        </article>
 
-          <li class="landing-step-card">
-            <div class="landing-step-top">
-              <span class="landing-step-num" aria-hidden="true">2</span>
-              <span class="landing-step-role is-mobile">Ứng dụng Mobile</span>
+        <!-- Tầng 3: Tầng cân bằng -->
+        <article class="strata-layer is-left" data-strata-layer="2" data-depth="−30 cm">
+          <div class="strata-layer-text">
+            <span class="strata-depth-stamp">−30 cm</span>
+            <h2>Khi mọi thứ sáng tỏ</h2>
+            <p>
+              Từ những dao động âm ỉ dưới lòng đất thành một gợi ý đủ ngắn để làm ngay trên luống. Đo tại vườn trên điện thoại; theo dõi lâu dài, xem bản đồ và điều khiển thiết bị trên web.
+            </p>
+          </div>
+          <div class="strata-layer-visual">
+            <blockquote class="strata-synthesis">
+              <p>“Đất giữ ẩm ổn định, hơi chua nhẹ ở tầng rễ. Chưa cần tưới thêm trong hôm nay; theo dõi lại sau đợt bón kế tiếp.”</p>
+              <footer>
+                <span class="strata-synthesis-dot" aria-hidden="true"></span>
+                <span>Minh họa cách hệ thống diễn giải dữ liệu đất thành lời khuyên</span>
+              </footer>
+            </blockquote>
+            <div class="strata-closing-cta">
+              <button type="button" class="btn landing-btn-primary landing-btn-lg" id="btn-landing-bottom-cta">Bắt đầu với tài khoản của bạn</button>
             </div>
-            <h3>Đo đất &amp; định vị GNSS ngoài vườn</h3>
-            <p>Mở ứng dụng di động ngay tại gốc cây để kích đo trực tiếp, thu cụm tọa độ GNSS tự động và chốt chính xác vị trí từng điểm khảo sát.</p>
-          </li>
-
-          <li class="landing-step-card">
-            <div class="landing-step-top">
-              <span class="landing-step-num" aria-hidden="true">3</span>
-              <span class="landing-step-role is-web">Web Dashboard</span>
-            </div>
-            <h3>Theo dõi, AI &amp; cấu hình Wi-Fi</h3>
-            <p>Giám sát thông số trực tiếp, xem bản đồ Voronoi theo vườn/lô, đọc chẩn đoán AI, xuất Excel/CSV và cấu hình mạng Wi-Fi cho ESP32 ngay trên web.</p>
-          </li>
-        </ol>
+          </div>
+        </article>
       </div>
     </section>
 
     <footer class="landing-footer">
-      <div class="landing-container landing-footer-inner">
-        <span><strong>Smart Soil</strong> · nongthinh.vn</span>
-        <span>Quan trắc thổ nhưỡng IoT &amp; AI cho nông nghiệp Việt Nam</span>
+      <div class="strata-container landing-footer-inner">
+        <span><strong>Smart Soil</strong> — nongthinh.vn</span>
+        <span>Quan trắc đất &amp; AI</span>
       </div>
     </footer>
   </div>
 
-  <!-- MODAL ĐĂNG NHẬP / ĐĂNG KÝ KÍNH MỜ (nổi trên nền 3 miền, dùng chung tài khoản với ứng dụng di động) -->
+  <!-- MODAL ĐĂNG NHẬP / ĐĂNG KÝ KÍNH MỜ (dùng chung tài khoản với ứng dụng di động) -->
   <section class="auth-screen" id="auth-screen" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" hidden>
     <div class="auth-card surface-card">
       <div class="auth-card-head">
@@ -1296,14 +1302,14 @@
     <span>FastAPI, PostgreSQL 16 và cảm biến Modbus RTU</span>
   </footer>
 
-  <script src="/static/js/core.js"></script>
-  <script src="/static/js/farmer_labels.js"></script>
-  <script src="/static/js/telemetry.js"></script>
-  <script src="/static/js/ai.js"></script>
-  <script src="/static/js/map.js"></script>
-  <script src="/static/js/wifi.js"></script>
-  <script src="/static/js/landing.js"></script>
-  <script src="/static/js/auth.js"></script>
-  <script src="/static/js/admin.js"></script>
+  <script src="/static/js/core.js?v=20261218"></script>
+  <script src="/static/js/farmer_labels.js?v=20261218"></script>
+  <script src="/static/js/telemetry.js?v=20261218"></script>
+  <script src="/static/js/ai.js?v=20261218"></script>
+  <script src="/static/js/map.js?v=20261218"></script>
+  <script src="/static/js/wifi.js?v=20261218"></script>
+  <script src="/static/js/landing.js?v=20261218"></script>
+  <script src="/static/js/auth.js?v=20261218"></script>
+  <script src="/static/js/admin.js?v=20261218"></script>
 </body>
 </html>

@@ -462,33 +462,53 @@ def test_core_js_authfetch_single_flight_refresh_contract(client):
     assert "Bearer" in js
 
 
-def test_landing_page_three_regions_and_auth_modal_contract(client):
+def test_landing_page_soil_stratigraphy_and_auth_modal_contract(client):
     html = client.get("/").text
     for token in (
         'id="landing-view"',
         'id="landing-hero"',
-        'id="landing-regions"',
-        'id="landing-workflow"',
+        'id="strata-earth"',
+        'id="strata-canvas"',
+        'id="strata-spine-fill"',
+        'id="strata-probe-head"',
+        'id="strata-depth-readout"',
+        'id="strata-signal-note"',
         'id="btn-landing-login"',
         'id="btn-landing-register"',
         'id="btn-landing-nav-login"',
         'id="btn-landing-nav-register"',
         'id="btn-landing-return-app"',
         'id="btn-landing-open-dashboard"',
+        'id="btn-landing-bottom-cta"',
         'id="btn-brand-landing"',
         'id="btn-auth-close"',
-        'rel="preload" as="image" href="/static/images/regions/quang-ninh.webp"',
-        "Thấu hiểu đất Việt bằng IoT &amp; AI",
+        "Mặt đất luôn im lặng.",
+        "Cây trồng thì không.",
         "nongthinh.vn",
+        "Trên bề mặt",
+        "Trong tầng rễ",
+        "Khi mọi thứ sáng tỏ",
+        "−5 cm",
+        "−18 cm",
+        "−30 cm",
+        "/static/css/dashboard.css?v=",
+        "/static/js/farmer_labels.js?v=",
+    ):
+        assert token in html, f"Thiếu thành phần Landing Page địa tầng: {token}"
+
+    # Đã gỡ hoàn toàn chủ đề 3 tỉnh và ảnh nền cũ trên Web
+    for removed in (
         "Quảng Ninh",
         "Khánh Hòa",
         "Đồng Nai",
-        "Miền Bắc • Quảng Ninh",
-        "Miền Trung • Khánh Hòa",
-        "Miền Nam • Đồng Nai",
-        "Quét QR ghép nối thiết bị",
+        "quang-ninh.webp",
+        "khanh-hoa.webp",
+        "dong-nai.webp",
+        "landing-region-pill",
+        "images/regions",
     ):
-        assert token in html, f"Thiếu thành phần Landing Page: {token}"
+        assert removed not in html, f"Còn sót nội dung 3 tỉnh cũ trong index.html: {removed}"
+    assert not (STATIC_DIR / "images" / "regions").exists()
 
     # Ẩn mặc định để tránh nhấp nháy khi người dùng đã có phiên JWT hợp lệ
     for hidden_id in ("landing-view", "auth-screen", "app-header", "app-main", "app-footer"):
@@ -497,30 +517,19 @@ def test_landing_page_three_regions_and_auth_modal_contract(client):
     assert re.search(r'id="auth-screen"[^>]*role="dialog"', html)
     assert re.search(r'id="auth-screen"[^>]*aria-modal="true"', html)
 
-    # 3 ảnh .webp nhẹ theo 3 miền tồn tại và phục vụ được qua /static
-    for img_name in ("quang-ninh.webp", "khanh-hoa.webp", "dong-nai.webp"):
-        img_path = STATIC_DIR / "images" / "regions" / img_name
-        assert img_path.is_file(), f"Thiếu ảnh vùng miền: {img_path}"
-        assert img_path.stat().st_size > 1000
-        res = client.get(f"/static/images/regions/{img_name}")
-        assert res.status_code == 200
-
-    assert 'quang-ninh.webp" alt="" loading="eager"' in html
-    assert 'khanh-hoa.webp" alt="" loading="lazy"' in html
-    assert 'dong-nai.webp" alt="" loading="lazy"' in html
-
-    # Kiểm tra đúng 3 nút pill chọn miền thủ công
-    pills = re.findall(r'class="landing-region-pill\b[^"]*"', html)
-    assert len(pills) == 3
+    # Đúng 3 tầng địa tầng và 7 nút tín hiệu tương tác
+    layers = re.findall(r'data-strata-layer="[0-9]+"', html)
+    assert len(layers) == 3
+    signals = re.findall(r'class="strata-signal-btn\b[^"]*"', html)
+    assert len(signals) == 7
 
     landing_js = client.get("/static/js/landing.js").text
     for symbol in (
-        "SLIDE_INTERVAL_MS = 7000",
-        "quang-ninh",
-        "khanh-hoa",
-        "dong-nai",
-        "startSlideshow",
-        "stopSlideshow",
+        "strata-canvas",
+        "updateScrollDepth",
+        "pointermove",
+        "prefers-reduced-motion",
+        "visibilitychange",
         "openAuthModal",
         "closeAuthModal",
         "setAuthenticatedMode",
@@ -528,6 +537,9 @@ def test_landing_page_three_regions_and_auth_modal_contract(client):
         "SD.landing",
     ):
         assert symbol in landing_js, f"Thiếu symbol trong landing.js: {symbol}"
+
+    for removed_js in ("quang-ninh", "khanh-hoa", "dong-nai"):
+        assert removed_js not in landing_js
 
     auth_js = client.get("/static/js/auth.js").text
     for symbol in (
@@ -539,6 +551,10 @@ def test_landing_page_three_regions_and_auth_modal_contract(client):
         "returnToDashboardFromLanding",
     ):
         assert symbol in auth_js, f"Thiếu kết nối landing trong auth.js: {symbol}"
+
+    # Regression guard: pill header reset về 'Chưa gắn máy' trong syncLiveStatus khi không có thiết bị
+    tel_js = client.get("/static/js/telemetry.js").text
+    assert "headerText.textContent = 'Chưa gắn máy'" in tel_js
 
     pos_wifi = html.index("/static/js/wifi.js")
     assert pos_wifi < html.index("/static/js/landing.js") < html.index("/static/js/auth.js")
