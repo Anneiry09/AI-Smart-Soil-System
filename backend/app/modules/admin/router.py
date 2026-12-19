@@ -11,13 +11,23 @@ from app.modules.admin.schemas import (
     AdminDeviceItemResponse,
     AdminDeviceProvisionResponse,
     AdminDeviceResetKeyRequest,
+    AdminForceLogoutRequest,
+    AdminForceLogoutResponse,
     AdminForceUnbindRequest,
     AdminOverviewResponse,
     AdminOwnershipLogItemResponse,
     AdminTestModeRequest,
     AdminTestModeResponse,
+    AdminUserBanRequest,
+    AdminUserCreateRequest,
+    AdminUserDetailResponse,
     AdminUserItemResponse,
+    AdminUserSendResetRequest,
     AdminUserStatusUpdate,
+    AdminUserSuspendRequest,
+    AdminUserUnlockRequest,
+    AdminUserUpdateRequest,
+    AdminUserVerifyRequest,
 )
 from app.modules.admin.service import (
     configure_device_test_mode,
@@ -26,15 +36,27 @@ from app.modules.admin.service import (
     force_unbind_device_by_admin,
     get_admin_overview,
     list_admin_devices,
-    list_admin_users,
     list_device_ownership_logs,
     provision_device,
     reset_device_hardware_key,
-    update_admin_user_status,
     update_device_calibration,
+)
+from app.modules.admin.user_service import (
+    ban_admin_user,
+    create_admin_user,
+    force_logout_admin_user,
+    get_admin_user_detail,
+    list_admin_users_filtered,
+    send_admin_reset_password,
+    suspend_admin_user,
+    unlock_admin_user,
+    update_admin_user,
+    update_admin_user_status,
+    verify_admin_user,
 )
 from app.modules.auth.dependencies import require_admin
 from app.modules.auth.models import User
+from app.modules.auth.schemas import OtpChallengeResponse
 
 router = APIRouter(prefix="/admin", tags=["Admin Management"])
 
@@ -222,13 +244,200 @@ def admin_read_overview(
 @router.get(
     "/users",
     response_model=List[AdminUserItemResponse],
-    summary="Danh sách tài khoản người dùng và số thiết bị đang sở hữu",
+    summary="Danh sách tài khoản người dùng hỗ trợ tìm kiếm và lọc đa điều kiện",
 )
 def admin_read_users(
+    q: Optional[str] = Query(None, description="Tìm kiếm theo họ tên, email hoặc số điện thoại"),
+    account_status: Optional[str] = Query(
+        None, description="Trạng thái tài khoản: ACTIVE, SUSPENDED, BANNED, UNVERIFIED"
+    ),
+    verified: Optional[bool] = Query(None, description="Lọc theo trạng thái đã xác thực Email/SĐT"),
+    has_device: Optional[bool] = Query(None, description="Lọc tài khoản có sở hữu thiết bị"),
+    registered_from: Optional[str] = Query(
+        None, description="Từ ngày/thời điểm đăng ký (YYYY-MM-DD hoặc ISO-8601)"
+    ),
+    registered_to: Optional[str] = Query(
+        None, description="Đến ngày/thời điểm đăng ký (YYYY-MM-DD hoặc ISO-8601)"
+    ),
+    role: Optional[str] = Query(None, description="Lọc theo vai trò: USER, TECHNICIAN, ADMIN, SUPER_ADMIN"),
+    limit: int = Query(200, ge=1, le=200, description="Số bản ghi tối đa"),
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    return list_admin_users(db=db)
+    return list_admin_users_filtered(
+        db=db,
+        q=q,
+        account_status=account_status,
+        verified=verified,
+        has_device=has_device,
+        registered_from=registered_from,
+        registered_to=registered_to,
+        role=role,
+        limit=limit,
+    )
+
+
+@router.post(
+    "/users",
+    response_model=AdminUserItemResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Tạo tài khoản người dùng (role='USER') mới bởi Quản trị viên",
+)
+def admin_create_user(
+    payload: AdminUserCreateRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return create_admin_user(db=db, payload=payload, current_admin=current_admin)
+
+
+@router.get(
+    "/users/{user_id}",
+    response_model=AdminUserDetailResponse,
+    summary="Xem chi tiết tài khoản kèm thiết bị đang sở hữu, số vườn, số mẫu đo và lịch sử hoạt động",
+)
+def admin_read_user_detail(
+    user_id: int,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return get_admin_user_detail(db=db, user_id=user_id)
+
+
+@router.patch(
+    "/users/{user_id}",
+    response_model=AdminUserItemResponse,
+    summary="Chỉnh sửa thông tin cơ bản (họ tên, email, số điện thoại) của tài khoản",
+)
+def admin_patch_user(
+    user_id: int,
+    payload: AdminUserUpdateRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return update_admin_user(
+        db=db,
+        user_id=user_id,
+        payload=payload,
+        current_admin=current_admin,
+    )
+
+
+@router.post(
+    "/users/{user_id}/verify",
+    response_model=AdminUserItemResponse,
+    summary="Xác thực hoặc gỡ xác thực thủ công Email / SĐT của tài khoản",
+)
+def admin_verify_user(
+    user_id: int,
+    payload: AdminUserVerifyRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return verify_admin_user(
+        db=db,
+        user_id=user_id,
+        payload=payload,
+        current_admin=current_admin,
+    )
+
+
+@router.post(
+    "/users/{user_id}/send-reset-password",
+    response_model=OtpChallengeResponse,
+    summary="Gửi mã OTP đặt lại mật khẩu 5 phút cho người dùng qua Email hoặc SMS",
+)
+def admin_send_user_reset_password(
+    user_id: int,
+    payload: Optional[AdminUserSendResetRequest] = Body(default=None),
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    req = payload or AdminUserSendResetRequest()
+    return send_admin_reset_password(
+        db=db,
+        user_id=user_id,
+        payload=req,
+        current_admin=current_admin,
+    )
+
+
+@router.post(
+    "/users/{user_id}/suspend",
+    response_model=AdminUserItemResponse,
+    summary="Tạm khóa tài khoản có lý do bắt buộc, tùy chọn thời hạn, và thu hồi JWT tức thì",
+)
+def admin_suspend_user(
+    user_id: int,
+    payload: AdminUserSuspendRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return suspend_admin_user(
+        db=db,
+        user_id=user_id,
+        payload=payload,
+        current_admin=current_admin,
+    )
+
+
+@router.post(
+    "/users/{user_id}/ban",
+    response_model=AdminUserItemResponse,
+    summary="Khóa vĩnh viễn tài khoản kèm lý do bắt buộc và thu hồi JWT tức thì",
+)
+def admin_ban_user(
+    user_id: int,
+    payload: AdminUserBanRequest,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return ban_admin_user(
+        db=db,
+        user_id=user_id,
+        payload=payload,
+        current_admin=current_admin,
+    )
+
+
+@router.post(
+    "/users/{user_id}/unlock",
+    response_model=AdminUserItemResponse,
+    summary="Mở khóa tài khoản về trạng thái ACTIVE và xóa lý do khóa",
+)
+def admin_unlock_user(
+    user_id: int,
+    payload: Optional[AdminUserUnlockRequest] = Body(default=None),
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    req = payload or AdminUserUnlockRequest()
+    return unlock_admin_user(
+        db=db,
+        user_id=user_id,
+        payload=req,
+        current_admin=current_admin,
+    )
+
+
+@router.post(
+    "/users/{user_id}/force-logout",
+    response_model=AdminForceLogoutResponse,
+    summary="Đăng xuất cưỡng chế toàn bộ phiên của tài khoản mà không khóa tài khoản",
+)
+def admin_force_logout_user(
+    user_id: int,
+    payload: Optional[AdminForceLogoutRequest] = Body(default=None),
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    req = payload or AdminForceLogoutRequest()
+    return force_logout_admin_user(
+        db=db,
+        user_id=user_id,
+        payload=req,
+        current_admin=current_admin,
+    )
 
 
 @router.patch(

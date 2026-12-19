@@ -472,29 +472,14 @@ def get_admin_overview(db: Session) -> AdminOverviewResponse:
     )
 
 
-def list_admin_users(db: Session) -> List[AdminUserItemResponse]:
-    counts_rows = (
-        db.query(Device.owner_user_id, func.count(Device.id))
-        .filter(Device.owner_user_id.is_not(None))
-        .group_by(Device.owner_user_id)
-        .all()
-    )
-    device_counts: Dict[int, int] = {int(uid): int(cnt) for uid, cnt in counts_rows if uid is not None}
+from app.modules.admin.user_service import (
+    list_admin_users_filtered,
+    update_admin_user_status as _update_admin_user_status,
+)
 
-    users = db.query(User).order_by(User.id.asc()).all()
-    return [
-        AdminUserItemResponse(
-            id=u.id,
-            email=u.email,
-            full_name=u.full_name,
-            phone=u.phone,
-            role=u.role,
-            is_active=bool(u.is_active),
-            owned_device_count=device_counts.get(u.id, 0),
-            created_at=u.created_at,
-        )
-        for u in users
-    ]
+
+def list_admin_users(db: Session) -> List[AdminUserItemResponse]:
+    return list_admin_users_filtered(db=db)
 
 
 def update_admin_user_status(
@@ -503,41 +488,11 @@ def update_admin_user_status(
     payload: AdminUserStatusUpdate,
     current_admin: User,
 ) -> AdminUserItemResponse:
-    if user_id == current_admin.id and not payload.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=ADMIN_SELF_LOCK_DETAIL,
-        )
-
-    target_user = db.query(User).filter(User.id == user_id).with_for_update().first()
-    if target_user is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Không tìm thấy tài khoản người dùng.",
-        )
-
-    target_user.is_active = bool(payload.is_active)
-    if not payload.is_active:
-        target_user.token_version = int(target_user.token_version or 1) + 1
-
-    db.commit()
-    db.refresh(target_user)
-
-    owned_count = int(
-        db.query(func.count(Device.id))
-        .filter(Device.owner_user_id == target_user.id)
-        .scalar()
-        or 0
-    )
-    return AdminUserItemResponse(
-        id=target_user.id,
-        email=target_user.email,
-        full_name=target_user.full_name,
-        phone=target_user.phone,
-        role=target_user.role,
-        is_active=bool(target_user.is_active),
-        owned_device_count=owned_count,
-        created_at=target_user.created_at,
+    return _update_admin_user_status(
+        db=db,
+        user_id=user_id,
+        payload=payload,
+        current_admin=current_admin,
     )
 
 
