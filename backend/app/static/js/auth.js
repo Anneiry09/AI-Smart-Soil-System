@@ -6,6 +6,8 @@
   const DEFAULT_AUTH_CONFIG = {
     email_enabled: true,
     sms_enabled: false,
+    sms_provider: 'firebase',
+    firebase_web_config: null,
     google_enabled: false,
     google_web_client_id: null,
     otp_expire_seconds: 300,
@@ -113,10 +115,21 @@
     }, 1000);
   }
 
+  function isSmsAuthAvailable() {
+    return Boolean(
+      authConfig.sms_enabled &&
+      authConfig.firebase_web_config &&
+      authConfig.firebase_web_config.api_key &&
+      authConfig.firebase_web_config.auth_domain &&
+      authConfig.firebase_web_config.project_id &&
+      authConfig.firebase_web_config.app_id
+    );
+  }
+
   function getSelectedChannel(groupName) {
     const checked = document.querySelector(`input[name="${groupName}"]:checked`);
     const value = checked ? checked.value : 'email';
-    if (value === 'sms' && !authConfig.sms_enabled) return 'email';
+    if (value === 'sms' && !isSmsAuthAvailable()) return 'email';
     return value === 'sms' ? 'sms' : 'email';
   }
 
@@ -130,11 +143,11 @@
   }
 
   function formatChannelLabel(channel) {
-    return channel === 'sms' ? 'SMS' : 'Gmail';
+    return channel === 'sms' ? 'SMS (Firebase)' : 'Gmail';
   }
 
   function setOtpChannelSelection(channel) {
-    const normalized = channel === 'sms' && authConfig.sms_enabled ? 'sms' : 'email';
+    const normalized = channel === 'sms' && isSmsAuthAvailable() ? 'sms' : 'email';
     const target = document.querySelector(`input[name="otp-channel"][value="${normalized}"]`);
     if (target) target.checked = true;
     syncChannelPickerStyles('otp-channel-picker');
@@ -145,7 +158,8 @@
     const hint = document.getElementById('otp-verify-hint');
     if (!hint || !pendingOtp) return;
     const label = formatChannelLabel(pendingOtp.channel);
-    hint.textContent = `Tài khoản ${pendingOtp.identifier} chưa được xác thực. Nhập mã OTP 6 số đã nhận qua ${label} hoặc bấm «Gửi lại mã» để nhận mã mới.`;
+    const dest = pendingOtp.channel === 'sms' && pendingOtp.phoneE164 ? pendingOtp.phoneE164 : pendingOtp.identifier;
+    hint.textContent = `Tài khoản ${dest} chưa được xác thực. Nhập mã OTP 6 số đã nhận qua ${label} hoặc bấm «Gửi lại mã» để nhận mã mới.`;
   }
 
   function syncRegisterPhoneRequirement() {
@@ -186,6 +200,7 @@
   }
 
   function applyAuthConfigToUi() {
+    const smsAvailable = isSmsAuthAvailable();
     [
       { pickerId: 'register-channel-picker', groupName: 'register-channel' },
       { pickerId: 'forgot-channel-picker', groupName: 'forgot-channel' },
@@ -197,9 +212,9 @@
       const smsInput = smsOption ? smsOption.querySelector('input[type="radio"]') : null;
       const emailInput = picker.querySelector(`input[name="${groupName}"][value="email"]`);
       if (smsOption && smsInput) {
-        smsInput.disabled = !authConfig.sms_enabled;
-        smsOption.hidden = !authConfig.sms_enabled;
-        if (!authConfig.sms_enabled && smsInput.checked && emailInput) {
+        smsInput.disabled = !smsAvailable;
+        smsOption.hidden = !smsAvailable;
+        if (!smsAvailable && smsInput.checked && emailInput) {
           emailInput.checked = true;
         }
       }
@@ -224,6 +239,11 @@
             ...DEFAULT_AUTH_CONFIG,
             email_enabled: Boolean(data.email_enabled),
             sms_enabled: Boolean(data.sms_enabled),
+            sms_provider: data.sms_provider || 'firebase',
+            firebase_web_config:
+              data.firebase_web_config && typeof data.firebase_web_config === 'object'
+                ? data.firebase_web_config
+                : null,
             google_enabled: Boolean(data.google_enabled),
             google_web_client_id: data.google_web_client_id || null,
             otp_expire_seconds: Number(data.otp_expire_seconds) || 300,
@@ -381,6 +401,9 @@
   function resetClientUiState() {
     clearResendCountdown();
     pendingOtp = null;
+    if (SD.firebasePhone && typeof SD.firebasePhone.reset === 'function') {
+      SD.firebasePhone.reset();
+    }
     closeClaimModal();
     closeProfileModal();
     if (SD.telemetry && typeof SD.telemetry.resetState === 'function') {
@@ -660,8 +683,10 @@
         setErrorText('login-error', msg);
         if (res.status === 403 && msg.toLowerCase().includes('chưa được xác thực')) {
           const headerChannel = (res.headers.get('X-Auth-Verification-Channel') || '').trim().toLowerCase();
+          const headerPhone = (res.headers.get('X-Auth-Verification-Phone') || '').trim() || null;
+          const smsAvailable = isSmsAuthAvailable();
           let resolvedChannel = 'email';
-          if (headerChannel === 'sms' && authConfig.sms_enabled) {
+          if (headerChannel === 'sms' && smsAvailable) {
             resolvedChannel = 'sms';
           } else if (headerChannel === 'email') {
             resolvedChannel = 'email';
@@ -670,11 +695,18 @@
             pendingOtp.identifier &&
             pendingOtp.identifier.toLowerCase() === email.toLowerCase() &&
             pendingOtp.channel === 'sms' &&
-            authConfig.sms_enabled
+            smsAvailable
           ) {
             resolvedChannel = 'sms';
           }
-          pendingOtp = { identifier: email, channel: resolvedChannel, purpose: 'REGISTER', returnMode: 'login' };
+          pendingOtp = {
+            identifier: email,
+            email,
+            phoneE164: headerPhone || (pendingOtp && pendingOtp.phoneE164) || null,
+            channel: resolvedChannel,
+            purpose: 'REGISTER',
+            returnMode: 'login',
+          };
           if (verifyBtn) verifyBtn.hidden = false;
         }
         return;
@@ -695,13 +727,20 @@
   function openPendingOtpFromLogin() {
     if (!pendingOtp) {
       const email = (document.getElementById('login-email')?.value || '').trim();
-      pendingOtp = { identifier: email, channel: 'email', purpose: 'REGISTER', returnMode: 'login' };
+      pendingOtp = {
+        identifier: email,
+        email,
+        phoneE164: null,
+        channel: 'email',
+        purpose: 'REGISTER',
+        returnMode: 'login',
+      };
     } else {
       pendingOtp.returnMode = 'login';
     }
     switchAuthMode('otp');
     const channelWrap = document.getElementById('otp-channel-wrap');
-    if (channelWrap) channelWrap.hidden = !authConfig.sms_enabled;
+    if (channelWrap) channelWrap.hidden = !isSmsAuthAvailable();
     pendingOtp.channel = setOtpChannelSelection(pendingOtp.channel);
     updateResumeOtpHint();
     const codeInput = document.getElementById('otp-code-input');
@@ -724,9 +763,15 @@
       setErrorText('register-error', 'Vui lòng nhập họ tên, email hợp lệ và mật khẩu tối thiểu 8 ký tự.');
       return;
     }
-    if (channel === 'sms' && !phone) {
-      setErrorText('register-error', 'Vui lòng nhập số điện thoại Việt Nam khi chọn xác thực qua SMS.');
-      return;
+    if (channel === 'sms') {
+      if (!phone) {
+        setErrorText('register-error', 'Vui lòng nhập số điện thoại Việt Nam khi chọn xác thực qua SMS.');
+        return;
+      }
+      if (SD.firebasePhone && !SD.firebasePhone.normalizeVnPhoneToE164(phone)) {
+        setErrorText('register-error', 'Số điện thoại không hợp lệ. Vui lòng nhập số di động Việt Nam hợp lệ.');
+        return;
+      }
     }
 
     isAuthSubmitting = true;
@@ -757,16 +802,70 @@
 
       if (data && data.requires_verification) {
         const resolvedChannel = data.channel || channel;
-        const identifier = resolvedChannel === 'sms' ? phone : email;
-        pendingOtp = { identifier, channel: resolvedChannel, purpose: 'REGISTER', returnMode: 'register' };
-        switchAuthMode('otp');
-        const channelWrap = document.getElementById('otp-channel-wrap');
-        if (channelWrap) channelWrap.hidden = true;
-        setOtpChannelSelection(resolvedChannel);
         const expireMinutes = Math.max(
           1,
           Math.round((Number(data.expires_in_seconds) || authConfig.otp_expire_seconds || 300) / 60)
         );
+        const phoneE164 =
+          data.phone_e164 ||
+          (phone && SD.firebasePhone ? SD.firebasePhone.normalizeVnPhoneToE164(phone) : null);
+
+        if (resolvedChannel === 'sms' && phoneE164) {
+          pendingOtp = {
+            identifier: phone,
+            phoneE164,
+            email,
+            channel: 'sms',
+            purpose: 'REGISTER',
+            returnMode: 'register',
+          };
+          switchAuthMode('otp');
+          const channelWrap = document.getElementById('otp-channel-wrap');
+          if (channelWrap) channelWrap.hidden = true;
+          setOtpChannelSelection('sms');
+          const dest = data.masked_destination || phoneE164;
+          const hint = document.getElementById('otp-verify-hint');
+          if (hint) {
+            hint.textContent = `Đang gửi mã xác thực SMS qua Firebase tới ${dest}…`;
+          }
+          const codeInput = document.getElementById('otp-code-input');
+          if (codeInput) {
+            codeInput.value = '';
+            window.setTimeout(() => codeInput.focus(), 40);
+          }
+
+          try {
+            await SD.firebasePhone.sendSmsCode(authConfig.firebase_web_config, phoneE164);
+            if (hint) {
+              hint.textContent = `Mã xác thực SMS 6 số đã được gửi qua Firebase tới ${dest}. Mã có hiệu lực trong ${expireMinutes} phút.`;
+            }
+            startResendCountdown('btn-otp-resend', data.resend_after_seconds || 60);
+          } catch (smsErr) {
+            if (hint) {
+              hint.textContent = `Tài khoản đã được tạo nhưng chưa gửi được mã SMS tới ${dest}. Hãy bấm «Gửi lại mã» để thử lại.`;
+            }
+            setErrorText(
+              'otp-error',
+              (smsErr && smsErr.message) || 'Không thể gửi mã xác thực SMS qua Firebase. Vui lòng bấm «Gửi lại mã».'
+            );
+            clearResendCountdown();
+          }
+          return;
+        }
+
+        const identifier = resolvedChannel === 'sms' ? phone : email;
+        pendingOtp = {
+          identifier,
+          email,
+          phoneE164,
+          channel: resolvedChannel,
+          purpose: 'REGISTER',
+          returnMode: 'register',
+        };
+        switchAuthMode('otp');
+        const channelWrap = document.getElementById('otp-channel-wrap');
+        if (channelWrap) channelWrap.hidden = true;
+        setOtpChannelSelection(resolvedChannel);
         const dest = data.masked_destination || identifier;
         const hint = document.getElementById('otp-verify-hint');
         if (hint) {
@@ -813,6 +912,39 @@
     if (btn) btn.disabled = true;
 
     try {
+      if (pendingOtp.channel === 'sms') {
+        let firebaseIdToken;
+        try {
+          firebaseIdToken = await SD.firebasePhone.confirmSmsCode(code);
+        } catch (smsErr) {
+          setErrorText(
+            'otp-error',
+            (smsErr && smsErr.message) || 'Mã xác thực SMS không chính xác hoặc đã hết hạn.'
+          );
+          return;
+        }
+        const res = await fetch('/api/v1/auth/verify-phone-firebase', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            identifier: pendingOtp.identifier || pendingOtp.email,
+            firebase_id_token: firebaseIdToken,
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          setErrorText('otp-error', parseErrorMessage(data, 'Không thể xác thực số điện thoại với máy chủ.'));
+          return;
+        }
+        SD.saveTokens(data);
+        pendingOtp = null;
+        clearResendCountdown();
+        const codeInput = document.getElementById('otp-code-input');
+        if (codeInput) codeInput.value = '';
+        await enterAuthenticatedApp(data.user);
+        return;
+      }
+
       const res = await fetch('/api/v1/auth/verify-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -856,6 +988,47 @@
     let countdownStarted = false;
 
     try {
+      if (pendingOtp.channel === 'sms') {
+        if (!isSmsAuthAvailable()) {
+          setErrorText(errorId, 'Dịch vụ gửi SMS qua Firebase chưa sẵn sàng. Vui lòng chọn kênh Gmail.');
+          return;
+        }
+        const targetPhoneE164 =
+          pendingOtp.phoneE164 ||
+          (SD.firebasePhone ? SD.firebasePhone.normalizeVnPhoneToE164(pendingOtp.identifier) : null);
+        if (!targetPhoneE164) {
+          setErrorText(
+            errorId,
+            'Tài khoản chưa có số điện thoại hợp lệ để gửi SMS. Vui lòng chuyển sang kênh Gmail hoặc đăng ký lại.'
+          );
+          return;
+        }
+        try {
+          await SD.firebasePhone.sendSmsCode(authConfig.firebase_web_config, targetPhoneE164);
+          pendingOtp.phoneE164 = targetPhoneE164;
+          setErrorText(noticeId, 'Mã xác thực SMS mới đã được gửi qua Firebase.');
+          if (btnId === 'btn-otp-resend') {
+            const hint = document.getElementById('otp-verify-hint');
+            if (hint) {
+              hint.textContent = `Mã xác thực SMS 6 số mới đã được gửi qua Firebase tới ${targetPhoneE164}. Vui lòng nhập mã để hoàn tất xác thực.`;
+            }
+          } else if (btnId === 'btn-reset-resend') {
+            const hint = document.getElementById('reset-hint');
+            if (hint) {
+              hint.textContent = `Mã xác thực SMS 6 số mới đã được gửi qua Firebase tới ${targetPhoneE164}. Nhập mã và mật khẩu mới để đặt lại mật khẩu.`;
+            }
+          }
+          startResendCountdown(btnId, 60);
+          countdownStarted = true;
+        } catch (smsErr) {
+          setErrorText(
+            errorId,
+            (smsErr && smsErr.message) || 'Không thể gửi lại mã xác thực SMS qua Firebase.'
+          );
+        }
+        return;
+      }
+
       const res = await fetch('/api/v1/auth/resend-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -909,6 +1082,52 @@
     const channel = getSelectedChannel('forgot-channel');
     if (!identifier) {
       setErrorText('forgot-error', 'Vui lòng nhập email hoặc số điện thoại đã đăng ký.');
+      return;
+    }
+
+    if (channel === 'sms') {
+      const phoneE164 = SD.firebasePhone ? SD.firebasePhone.normalizeVnPhoneToE164(identifier) : null;
+      if (!phoneE164) {
+        setErrorText('forgot-error', 'Vui lòng nhập số di động Việt Nam hợp lệ khi chọn khôi phục qua SMS.');
+        return;
+      }
+
+      isAuthSubmitting = true;
+      setErrorText('forgot-error', '');
+      const btn = document.getElementById('btn-forgot-submit');
+      if (btn) btn.disabled = true;
+
+      try {
+        await SD.firebasePhone.sendSmsCode(authConfig.firebase_web_config, phoneE164);
+        pendingOtp = {
+          identifier: phoneE164,
+          phoneE164,
+          channel: 'sms',
+          purpose: 'RESET_PASSWORD',
+          returnMode: 'forgot',
+        };
+        switchAuthMode('reset');
+        const hint = document.getElementById('reset-hint');
+        if (hint) {
+          hint.textContent = `Mã xác thực SMS 6 số đã được gửi qua Firebase tới ${phoneE164}. Nhập mã và mật khẩu mới để đặt lại mật khẩu.`;
+        }
+        const codeInput = document.getElementById('reset-code-input');
+        const newPwInput = document.getElementById('reset-new-password');
+        if (newPwInput) newPwInput.value = '';
+        if (codeInput) {
+          codeInput.value = '';
+          window.setTimeout(() => codeInput.focus(), 40);
+        }
+        startResendCountdown('btn-reset-resend', 60);
+      } catch (smsErr) {
+        setErrorText(
+          'forgot-error',
+          (smsErr && smsErr.message) || 'Không thể gửi mã SMS khôi phục qua Firebase. Vui lòng thử lại.'
+        );
+      } finally {
+        isAuthSubmitting = false;
+        if (btn) btn.disabled = false;
+      }
       return;
     }
 
@@ -977,16 +1196,38 @@
     if (btn) btn.disabled = true;
 
     try {
-      const res = await fetch('/api/v1/auth/reset-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          identifier: pendingOtp.identifier,
-          channel: pendingOtp.channel,
-          code,
-          new_password: newPassword,
-        }),
-      });
+      let res;
+      if (pendingOtp.channel === 'sms') {
+        let firebaseIdToken;
+        try {
+          firebaseIdToken = await SD.firebasePhone.confirmSmsCode(code);
+        } catch (smsErr) {
+          setErrorText(
+            'reset-error',
+            (smsErr && smsErr.message) || 'Mã xác thực SMS không chính xác hoặc đã hết hạn.'
+          );
+          return;
+        }
+        res = await fetch('/api/v1/auth/reset-password-firebase', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            firebase_id_token: firebaseIdToken,
+            new_password: newPassword,
+          }),
+        });
+      } else {
+        res = await fetch('/api/v1/auth/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            identifier: pendingOtp.identifier,
+            channel: pendingOtp.channel,
+            code,
+            new_password: newPassword,
+          }),
+        });
+      }
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         setErrorText('reset-error', parseErrorMessage(data, 'Không thể đặt lại mật khẩu.'));
@@ -1546,6 +1787,9 @@
       const authModalObserver = new window.MutationObserver(() => {
         if (authScreenEl.hidden) {
           clearResendCountdown();
+          if (SD.firebasePhone && typeof SD.firebasePhone.reset === 'function') {
+            SD.firebasePhone.reset();
+          }
         } else if (isGoogleSignInVisible()) {
           ensureGoogleSignInReady();
         }

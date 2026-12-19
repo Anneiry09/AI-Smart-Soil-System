@@ -62,6 +62,7 @@ def test_index_html_has_four_tabs_and_clean_structure(client):
         "map.js",
         "wifi.js",
         "landing.js",
+        "firebase_phone.js",
         "auth.js",
         "admin_confirm.js",
         "admin.js",
@@ -372,6 +373,7 @@ def test_all_dashboard_js_files_have_valid_syntax():
         "map.js",
         "wifi.js",
         "landing.js",
+        "firebase_phone.js",
         "auth.js",
         "admin_confirm.js",
         "admin.js",
@@ -633,7 +635,7 @@ def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
 
 def test_web_auth_otp_forgot_password_and_google_contracts(client):
     html = client.get("/").text
-    assert "/static/css/dashboard.css?v=20261219d" in html
+    assert "/static/css/dashboard.css?v=20261219e" in html
     for script in (
         "core.js",
         "farmer_labels.js",
@@ -642,11 +644,18 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         "map.js",
         "wifi.js",
         "landing.js",
+        "firebase_phone.js",
         "auth.js",
         "admin_confirm.js",
         "admin.js",
     ):
-        assert f"/static/js/{script}?v=20261219d" in html, f"Chưa bump cache-busting cho {script}"
+        assert f"/static/js/{script}?v=20261219e" in html, f"Chưa bump cache-busting cho {script}"
+
+    assert html.index("/static/js/firebase_phone.js?v=20261219e") < html.index("/static/js/auth.js?v=20261219e")
+    assert html.count("SMS (Firebase)") == 3
+    assert 'id="firebase-recaptcha-container"' in html
+    assert "firebase-app-compat.js" not in html, "Firebase JS SDK phải lazy-load, không nạp sẵn trên index.html"
+    assert "firebase-auth-compat.js" not in html, "Firebase JS SDK phải lazy-load, không nạp sẵn trên index.html"
 
     assert 'id="auth-tab-register"' in html
     assert ">Tạo tài khoản<" in html[html.index('id="auth-tab-register"'):html.index('id="auth-tab-register"') + 120]
@@ -703,13 +712,18 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
     for symbol in (
         "/api/v1/auth/config",
         "/api/v1/auth/verify-otp",
+        "/api/v1/auth/verify-phone-firebase",
         "/api/v1/auth/resend-otp",
         "/api/v1/auth/forgot-password",
         "/api/v1/auth/reset-password",
+        "/api/v1/auth/reset-password-firebase",
         "/api/v1/auth/google",
         "https://accounts.google.com/gsi/client",
         "verification_channel",
         "requires_verification",
+        "firebase_web_config",
+        "SD.firebasePhone",
+        "X-Auth-Verification-Phone",
         "Retry-After",
         "loadMyDevices",
         "openClaimModal",
@@ -718,6 +732,36 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         "renderDeviceOwnershipState",
     ):
         assert symbol in auth_js, f"Thiếu symbol auth mới trong auth.js: {symbol}"
+
+    firebase_phone_res = client.get("/static/js/firebase_phone.js")
+    assert firebase_phone_res.status_code == 200
+    firebase_phone_js = firebase_phone_res.text
+    for symbol in (
+        "SD.firebasePhone",
+        "isConfigured",
+        "normalizeVnPhoneToE164",
+        "sendSmsCode",
+        "confirmSmsCode",
+        "hasPendingConfirmation",
+        "reset",
+        "signInWithPhoneNumber",
+        "RecaptchaVerifier",
+        "firebase-recaptcha-container",
+        "firebase-app-compat.js",
+        "firebase-auth-compat.js",
+    ):
+        assert symbol in firebase_phone_js, f"Thiếu symbol trong firebase_phone.js: {symbol}"
+
+    admin_js = client.get("/static/js/admin.js").text
+    assert '<option value="sms">' not in admin_js, "Admin drawer không còn hỗ trợ gửi reset qua SMS server-side"
+
+    for asset_name, asset_text in (
+        ("index.html", html),
+        ("auth.js", auth_js),
+        ("admin.js", admin_js),
+        ("firebase_phone.js", firebase_phone_js),
+    ):
+        assert "speedsms" not in asset_text.lower(), f"Còn sót SpeedSMS trong {asset_name}"
 
     assert "width: 380," not in auth_js, "auth.js không được hardcode width: 380 trong renderButton"
     assert "targetWidth" in auth_js and "clientWidth" in auth_js
@@ -792,7 +836,7 @@ def test_web_rbac_reset_deeplink_drawer_and_danger_confirm_contracts(client):
 
     assert re.search(r'id="admin-detail-drawer-backdrop"[^>]*\bhidden\b', html)
     assert re.search(r'id="admin-danger-modal"[^>]*\bhidden\b', html)
-    assert html.index("/static/js/admin_confirm.js?v=20261219d") < html.index("/static/js/admin.js?v=20261219d")
+    assert html.index("/static/js/admin_confirm.js?v=20261219e") < html.index("/static/js/admin.js?v=20261219e")
 
     confirm_res = client.get("/static/js/admin_confirm.js")
     assert confirm_res.status_code == 200
@@ -1031,6 +1075,7 @@ def test_web_profile_privacy_modal_and_super_admin_delete_contracts(client):
             "map.js",
             "wifi.js",
             "landing.js",
+            "firebase_phone.js",
             "auth.js",
             "admin_confirm.js",
             "admin.js",

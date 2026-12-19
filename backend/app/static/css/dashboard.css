@@ -3868,6 +3868,14 @@ details.farmer-settings-panel[open] > summary {
   overflow: hidden;
 }
 
+#firebase-recaptcha-container {
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+}
+
 .user-chip {
   display: inline-flex;
   align-items: center;

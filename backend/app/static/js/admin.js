@@ -1097,18 +1097,11 @@
           </section>
         `;
       } else {
-        const resetChannelSelect = user.phone
-          ? `
-            <select id="drawer-reset-channel" class="geo-select" aria-label="Kênh gửi OTP đặt lại mật khẩu">
-              <option value="email">Qua Email</option>
-              <option value="sms">Qua SMS</option>
-            </select>
-          `
-          : `
-            <select id="drawer-reset-channel" class="geo-select" aria-label="Kênh gửi OTP đặt lại mật khẩu">
-              <option value="email">Qua Email</option>
-            </select>
-          `;
+        const resetChannelSelect = `
+          <select id="drawer-reset-channel" class="geo-select" aria-label="Kênh gửi OTP đặt lại mật khẩu">
+            <option value="email">Email (Gmail)</option>
+          </select>
+        `;
 
         const lockButtons = [];
         if (!isSelf) {
@@ -1257,8 +1250,7 @@
             handleManualVerifyUser(user, nextEmailVerified, nextPhoneVerified);
           });
           drawerEl.querySelector('#btn-drawer-send-reset')?.addEventListener('click', () => {
-            const channel = drawerEl.querySelector('#drawer-reset-channel')?.value || 'email';
-            handleSendResetPassword(user, channel);
+            handleSendResetPassword(user);
           });
           drawerEl.querySelector('#btn-drawer-force-logout')?.addEventListener('click', () => {
             handleForceLogoutUser(user);
@@ -1355,15 +1347,15 @@
     }
   }
 
-  async function handleSendResetPassword(user, channel) {
-    const safeChannel = channel === 'sms' && user.phone ? 'sms' : 'email';
-    const dest = safeChannel === 'sms' ? user.phone : user.email;
+  async function handleSendResetPassword(user) {
+    const safeChannel = 'email';
+    const dest = user.email;
     const confirmed = await SD.adminUi.confirmDanger({
       tier: 1,
       title: 'Gửi mã đặt lại mật khẩu',
       message: `Hệ thống sẽ tạo mã OTP 6 số (hiệu lực 5 phút) và gửi tới ${dest}.`,
       impactLines: [
-        `Kênh gửi: ${safeChannel === 'sms' ? 'Tin nhắn SMS' : 'Email kèm đường dẫn đặt lại mật khẩu Web'}.`,
+        'Kênh gửi: Email (Gmail) kèm đường dẫn đặt lại mật khẩu Web.',
         'Hành động sẽ được ghi vào nhật ký quản trị (giới hạn 60 giây giữa các lần gửi).',
       ],
       confirmLabel: 'Gửi mã đặt lại',
@@ -1391,7 +1383,7 @@
       await refreshAfterUserMutation(user.id);
       setFeedback(
         'admin-drawer-feedback',
-        data && data.message ? data.message : `Đã gửi mã đặt lại mật khẩu qua ${safeChannel.toUpperCase()}.`,
+        data && data.message ? data.message : 'Đã gửi mã đặt lại mật khẩu qua Email (Gmail).',
         'ok'
       );
     } catch (_) {
