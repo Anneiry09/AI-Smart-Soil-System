@@ -135,7 +135,16 @@ def captured_otps(monkeypatch):
     monkeypatch.setattr("app.modules.auth.notifier.dispatch_otp", _fake_dispatch)
     monkeypatch.setattr(settings, "SMTP_USERNAME", "test@example.com")
     monkeypatch.setattr(settings, "SMTP_PASSWORD", "test-app-password")
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "test-speedsms-token")
+    monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", "smartsoil-test-project")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_API_KEY", "test-firebase-web-api-key")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_AUTH_DOMAIN", "smartsoil-test-project.firebaseapp.com")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_APP_ID", "1:1234567890:web:abcdef123456")
+    monkeypatch.setattr(settings, "FIREBASE_MESSAGING_SENDER_ID", "1234567890")
+    monkeypatch.setattr(settings, "FIREBASE_ANDROID_API_KEY", "")
+    monkeypatch.setattr(settings, "FIREBASE_ANDROID_APP_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_API_KEY", "")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_APP_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_BUNDLE_ID", "")
     yield sent
 
 

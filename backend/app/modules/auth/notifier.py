@@ -1,17 +1,12 @@
-"""Gửi mã OTP qua Gmail SMTP (SSL/STARTTLS) và SpeedSMS REST API."""
+"""Gửi mã OTP qua Gmail SMTP (SSL/STARTTLS)."""
 
 from email.message import EmailMessage
 from email.utils import formataddr
 import html
 import smtplib
-from typing import Any, Dict
 from urllib.parse import quote
 
-import httpx
-
 from app.core.config import settings
-
-SPEEDSMS_SEND_URL = "https://api.speedsms.vn/index.php/sms/send"
 
 
 def send_email_otp(to_email: str, code: str, purpose: str) -> None:
@@ -102,57 +97,12 @@ def send_email_otp(to_email: str, code: str, purpose: str) -> None:
         raise RuntimeError(f"Không thể gửi email OTP qua SMTP ({type(exc).__name__}).") from exc
 
 
-def send_sms_otp(to_phone: str, code: str, purpose: str) -> None:
-    """Gửi mã OTP ASCII qua SpeedSMS REST API bằng HTTP Basic Auth (token, 'x')."""
-    if not settings.sms_otp_enabled:
-        raise RuntimeError("Dịch vụ gửi SMS OTP (SpeedSMS) chưa được cấu hình.")
-
-    if purpose == "REGISTER":
-        content = f"Ma xac thuc IOT_AI_SOIL cua ban la {code}. Hieu luc 5 phut."
-    elif purpose == "RESET_PASSWORD":
-        content = f"Ma khoi phuc mat khau IOT_AI_SOIL: {code}. Hieu luc 5 phut."
-    elif purpose == "DELETE_ACCOUNT":
-        content = f"Ma xac nhan xoa tai khoan IOT_AI_SOIL: {code}. Hieu luc 5 phut."
-    else:
-        raise ValueError(f"Mục đích OTP không hợp lệ: {purpose}")
-
-    payload: Dict[str, Any] = {
-        "to": [to_phone],
-        "content": content,
-        "sms_type": settings.SPEEDSMS_SMS_TYPE,
-    }
-    if settings.SPEEDSMS_SENDER:
-        payload["sender"] = settings.SPEEDSMS_SENDER
-
-    try:
-        response = httpx.post(
-            SPEEDSMS_SEND_URL,
-            auth=(settings.SPEEDSMS_ACCESS_TOKEN, "x"),
-            json=payload,
-            timeout=10.0,
-        )
-    except httpx.HTTPError as exc:
-        raise RuntimeError(f"Không thể kết nối tới SpeedSMS ({type(exc).__name__}).") from exc
-
-    if response.status_code != 200:
-        raise RuntimeError(f"SpeedSMS trả về mã lỗi HTTP {response.status_code}.")
-
-    try:
-        data = response.json()
-    except ValueError as exc:
-        raise RuntimeError("Phản hồi từ SpeedSMS không phải JSON hợp lệ.") from exc
-
-    if not isinstance(data, dict) or data.get("status") != "success":
-        err_msg = data.get("message") if isinstance(data, dict) else "unknown error"
-        raise RuntimeError(f"SpeedSMS gửi tin nhắn thất bại: {err_msg}")
-
-
 def dispatch_otp(channel: str, destination: str, code: str, purpose: str) -> None:
-    """Điểm điều phối duy nhất gửi OTP theo kênh 'email' hoặc 'sms'."""
+    """Điểm điều phối gửi OTP phía server (chỉ hỗ trợ kênh 'email'; SMS dùng Firebase phía client)."""
     normalized = (channel or "").strip().lower()
     if normalized == "email":
         send_email_otp(destination, code, purpose)
     elif normalized == "sms":
-        send_sms_otp(destination, code, purpose)
+        raise ValueError("Kênh SMS sử dụng Firebase Phone Auth phía thiết bị, không gửi qua server.")
     else:
         raise ValueError(f"Kênh gửi OTP không hợp lệ: {channel}")

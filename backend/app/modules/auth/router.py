@@ -22,6 +22,7 @@ from app.modules.auth.schemas import (
     OtpChallengeResponse,
     RefreshTokenRequest,
     ResendOtpRequest,
+    ResetPasswordFirebaseRequest,
     ResetPasswordRequest,
     SelfDeleteAccountRequest,
     UpdatePreferencesRequest,
@@ -29,6 +30,7 @@ from app.modules.auth.schemas import (
     UserProfileResponse,
     UserRegisterRequest,
     VerifyOtpRequest,
+    VerifyPhoneFirebaseRequest,
 )
 from app.modules.auth.service import (
     authenticate_user,
@@ -40,8 +42,10 @@ from app.modules.auth.service import (
     register_user,
     request_password_reset,
     resend_otp,
+    reset_password_with_firebase_phone,
     update_user_preferences,
     verify_registration_otp,
+    verify_registration_phone_firebase,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -61,26 +65,48 @@ def register_endpoint(payload: UserRegisterRequest, db: Session = Depends(get_db
 
 @router.post("/verify-otp", status_code=status.HTTP_200_OK, response_model=AuthTokenResponse)
 def verify_otp_endpoint(payload: VerifyOtpRequest, db: Session = Depends(get_db)):
-    """Xác thực mã OTP 6 số sau đăng ký để kích hoạt tài khoản và nhận JWT."""
+    """Xác thực mã OTP 6 số qua Email sau đăng ký để kích hoạt tài khoản và nhận JWT."""
     return verify_registration_otp(db, payload)
+
+
+@router.post(
+    "/verify-phone-firebase",
+    status_code=status.HTTP_200_OK,
+    response_model=AuthTokenResponse,
+)
+def verify_phone_firebase_endpoint(
+    payload: VerifyPhoneFirebaseRequest,
+    db: Session = Depends(get_db),
+):
+    """Xác thực Firebase Phone ID Token sau đăng ký để kích hoạt SĐT và nhận JWT."""
+    return verify_registration_phone_firebase(db, payload)
 
 
 @router.post("/resend-otp", status_code=status.HTTP_200_OK, response_model=OtpChallengeResponse)
 def resend_otp_endpoint(payload: ResendOtpRequest, db: Session = Depends(get_db)):
-    """Gửi lại mã OTP xác thực đăng ký hoặc khôi phục mật khẩu (có giới hạn tần suất)."""
+    """Gửi lại mã OTP Email xác thực đăng ký hoặc khôi phục mật khẩu (có giới hạn tần suất)."""
     return resend_otp(db, payload)
 
 
 @router.post("/forgot-password", status_code=status.HTTP_200_OK)
 def forgot_password_endpoint(payload: ForgotPasswordRequest, db: Session = Depends(get_db)):
-    """Yêu cầu gửi mã OTP 6 số có hiệu lực 5 phút để đặt lại mật khẩu."""
+    """Yêu cầu gửi mã OTP 6 số qua Email có hiệu lực 5 phút để đặt lại mật khẩu."""
     return request_password_reset(db, payload)
 
 
 @router.post("/reset-password", status_code=status.HTTP_200_OK)
 def reset_password_endpoint(payload: ResetPasswordRequest, db: Session = Depends(get_db)):
-    """Xác thực OTP khôi phục mật khẩu, đổi mật khẩu mới và thu hồi mọi phiên JWT cũ."""
+    """Xác thực OTP Email khôi phục mật khẩu, đổi mật khẩu mới và thu hồi mọi phiên JWT cũ."""
     return confirm_password_reset(db, payload)
+
+
+@router.post("/reset-password-firebase", status_code=status.HTTP_200_OK)
+def reset_password_firebase_endpoint(
+    payload: ResetPasswordFirebaseRequest,
+    db: Session = Depends(get_db),
+):
+    """Đặt lại mật khẩu bằng Firebase Phone ID Token và thu hồi mọi phiên JWT cũ."""
+    return reset_password_with_firebase_phone(db, payload)
 
 
 @router.post("/login", status_code=status.HTTP_200_OK, response_model=AuthTokenResponse)

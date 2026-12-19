@@ -1,5 +1,5 @@
 import os
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -72,9 +72,16 @@ class Settings:
     SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "").strip()
     SMTP_FROM_NAME: str = os.getenv("SMTP_FROM_NAME", "IOT_AI_SOIL").strip() or "IOT_AI_SOIL"
 
-    SPEEDSMS_ACCESS_TOKEN: str = os.getenv("SPEEDSMS_ACCESS_TOKEN", "").strip()
-    SPEEDSMS_SMS_TYPE: int = int(os.getenv("SPEEDSMS_SMS_TYPE", "").strip() or "2")
-    SPEEDSMS_SENDER: str = os.getenv("SPEEDSMS_SENDER", "").strip()
+    FIREBASE_PROJECT_ID: str = os.getenv("FIREBASE_PROJECT_ID", "").strip()
+    FIREBASE_WEB_API_KEY: str = os.getenv("FIREBASE_WEB_API_KEY", "").strip()
+    FIREBASE_WEB_AUTH_DOMAIN: str = os.getenv("FIREBASE_WEB_AUTH_DOMAIN", "").strip()
+    FIREBASE_WEB_APP_ID: str = os.getenv("FIREBASE_WEB_APP_ID", "").strip()
+    FIREBASE_MESSAGING_SENDER_ID: str = os.getenv("FIREBASE_MESSAGING_SENDER_ID", "").strip()
+    FIREBASE_ANDROID_API_KEY: str = os.getenv("FIREBASE_ANDROID_API_KEY", "").strip()
+    FIREBASE_ANDROID_APP_ID: str = os.getenv("FIREBASE_ANDROID_APP_ID", "").strip()
+    FIREBASE_IOS_API_KEY: str = os.getenv("FIREBASE_IOS_API_KEY", "").strip()
+    FIREBASE_IOS_APP_ID: str = os.getenv("FIREBASE_IOS_APP_ID", "").strip()
+    FIREBASE_IOS_BUNDLE_ID: str = os.getenv("FIREBASE_IOS_BUNDLE_ID", "").strip()
 
     GOOGLE_CLIENT_IDS: List[str] = _parse_cors_origins(os.getenv("GOOGLE_CLIENT_IDS", ""))
     GOOGLE_WEB_CLIENT_ID: str = (
@@ -93,7 +100,40 @@ class Settings:
 
     @property
     def sms_otp_enabled(self) -> bool:
-        return bool(self.SPEEDSMS_ACCESS_TOKEN)
+        return bool(self.FIREBASE_PROJECT_ID)
+
+    @property
+    def firebase_web_config(self) -> Optional[Dict[str, Optional[str]]]:
+        if not (
+            self.FIREBASE_PROJECT_ID
+            and self.FIREBASE_WEB_API_KEY
+            and self.FIREBASE_WEB_AUTH_DOMAIN
+            and self.FIREBASE_WEB_APP_ID
+        ):
+            return None
+        return {
+            "api_key": self.FIREBASE_WEB_API_KEY,
+            "auth_domain": self.FIREBASE_WEB_AUTH_DOMAIN,
+            "project_id": self.FIREBASE_PROJECT_ID,
+            "app_id": self.FIREBASE_WEB_APP_ID,
+            "messaging_sender_id": self.FIREBASE_MESSAGING_SENDER_ID or None,
+        }
+
+    @property
+    def firebase_mobile_config(self) -> Optional[Dict[str, Optional[str]]]:
+        has_android = bool(self.FIREBASE_ANDROID_API_KEY and self.FIREBASE_ANDROID_APP_ID)
+        has_ios = bool(self.FIREBASE_IOS_API_KEY and self.FIREBASE_IOS_APP_ID)
+        if not (self.FIREBASE_PROJECT_ID and (has_android or has_ios)):
+            return None
+        return {
+            "project_id": self.FIREBASE_PROJECT_ID,
+            "messaging_sender_id": self.FIREBASE_MESSAGING_SENDER_ID or None,
+            "android_api_key": self.FIREBASE_ANDROID_API_KEY or None,
+            "android_app_id": self.FIREBASE_ANDROID_APP_ID or None,
+            "ios_api_key": self.FIREBASE_IOS_API_KEY or None,
+            "ios_app_id": self.FIREBASE_IOS_APP_ID or None,
+            "ios_bundle_id": self.FIREBASE_IOS_BUNDLE_ID or None,
+        }
 
     @property
     def google_oauth_enabled(self) -> bool:

@@ -103,21 +103,83 @@ class AuthTokenResponse(BaseModel):
     user: UserProfileResponse
 
 
+class FirebaseWebConfigResponse(BaseModel):
+    api_key: str
+    auth_domain: str
+    project_id: str
+    app_id: str
+    messaging_sender_id: Optional[str] = None
+
+
+class FirebaseMobileConfigResponse(BaseModel):
+    project_id: str
+    messaging_sender_id: Optional[str] = None
+    android_api_key: Optional[str] = None
+    android_app_id: Optional[str] = None
+    ios_api_key: Optional[str] = None
+    ios_app_id: Optional[str] = None
+    ios_bundle_id: Optional[str] = None
+
+
 class AuthConfigResponse(BaseModel):
     email_enabled: bool
     sms_enabled: bool
+    sms_provider: str = "firebase"
     google_enabled: bool
     google_web_client_id: Optional[str] = None
     otp_expire_seconds: int
+    firebase_web_config: Optional[FirebaseWebConfigResponse] = None
+    firebase_mobile_config: Optional[FirebaseMobileConfigResponse] = None
 
 
 class OtpChallengeResponse(BaseModel):
     requires_verification: bool = True
     channel: Literal["email", "sms"]
+    provider: str = "email_smtp"
+    phone_e164: Optional[str] = None
     masked_destination: str
     expires_in_seconds: int
     resend_after_seconds: int
     message: str
+
+
+class VerifyPhoneFirebaseRequest(BaseModel):
+    identifier: Optional[str] = Field(default=None, max_length=255)
+    firebase_id_token: str = Field(..., min_length=20, max_length=8192)
+
+    @field_validator("identifier", mode="before")
+    @classmethod
+    def _strip_optional_identifier(cls, v: object) -> object:
+        if isinstance(v, str):
+            cleaned = v.strip()
+            return cleaned or None
+        return v
+
+    @field_validator("firebase_id_token", mode="before")
+    @classmethod
+    def _strip_firebase_token(cls, v: object) -> object:
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
+
+class ResetPasswordFirebaseRequest(BaseModel):
+    firebase_id_token: str = Field(..., min_length=20, max_length=8192)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("firebase_id_token", mode="before")
+    @classmethod
+    def _strip_firebase_token(cls, v: object) -> object:
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
+    @field_validator("new_password")
+    @classmethod
+    def _validate_password_bytes(cls, v: str) -> str:
+        if len(v.encode("utf-8")) > 72:
+            raise ValueError("Mật khẩu không được vượt quá 72 byte UTF-8.")
+        return v
 
 
 class VerifyOtpRequest(BaseModel):

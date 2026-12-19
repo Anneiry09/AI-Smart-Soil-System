@@ -22,33 +22,47 @@ from app.core.security import (
     verify_password,
 )
 from app.modules.admin.audit import record_audit_log
-from app.modules.auth import google_oauth, notifier
+from app.modules.auth import firebase_auth, google_oauth, notifier
 from app.modules.auth.dependencies import ensure_user_active_or_auto_unlock
 from app.modules.auth.models import AuthOtpCode, User
 from app.modules.auth.schemas import (
     AuthConfigResponse,
     AuthTokenResponse,
+    FirebaseMobileConfigResponse,
+    FirebaseWebConfigResponse,
     ForgotPasswordRequest,
     GoogleLoginRequest,
     OtpChallengeResponse,
     ResendOtpRequest,
+    ResetPasswordFirebaseRequest,
     ResetPasswordRequest,
     UpdatePreferencesRequest,
     UserLoginRequest,
     UserProfileResponse,
     UserRegisterRequest,
     VerifyOtpRequest,
+    VerifyPhoneFirebaseRequest,
+)
+
+_FIREBASE_SMS_ENDPOINT_DETAIL = (
+    "Xác thực SMS sử dụng Firebase Phone Auth. "
+    "Vui lòng dùng endpoint /verify-phone-firebase hoặc /reset-password-firebase."
 )
 
 
 def get_auth_config() -> AuthConfigResponse:
-    """Trả về khả năng xác thực đang bật (Email/SMS OTP, Google OAuth) mà không lộ bí mật."""
+    """Trả về khả năng xác thực đang bật (Email OTP, Firebase Phone SMS, Google OAuth) mà không lộ bí mật."""
+    web_cfg = settings.firebase_web_config
+    mobile_cfg = settings.firebase_mobile_config
     return AuthConfigResponse(
         email_enabled=settings.email_otp_enabled,
         sms_enabled=settings.sms_otp_enabled,
+        sms_provider="firebase",
         google_enabled=settings.google_oauth_enabled,
         google_web_client_id=settings.GOOGLE_WEB_CLIENT_ID or None,
         otp_expire_seconds=settings.OTP_EXPIRE_SECONDS,
+        firebase_web_config=FirebaseWebConfigResponse(**web_cfg) if web_cfg else None,
+        firebase_mobile_config=FirebaseMobileConfigResponse(**mobile_cfg) if mobile_cfg else None,
     )
 
 
@@ -74,14 +88,26 @@ def _build_otp_challenge_response(
     destination: str,
     message: str,
 ) -> OtpChallengeResponse:
+    provider = "firebase" if channel == "sms" else "email_smtp"
+    phone_e164 = f"+{destination}" if channel == "sms" else None
     return OtpChallengeResponse(
         requires_verification=True,
         channel=channel,
+        provider=provider,
+        phone_e164=phone_e164,
         masked_destination=_mask_destination(channel, destination),
         expires_in_seconds=settings.OTP_EXPIRE_SECONDS,
         resend_after_seconds=settings.OTP_RESEND_COOLDOWN_SECONDS,
         message=message,
     )
+
+
+def _reject_legacy_sms_endpoint(channel: Literal["email", "sms"]) -> None:
+    if channel == "sms":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_FIREBASE_SMS_ENDPOINT_DETAIL,
+        )
 
 
 def _find_user_by_identifier(db: Session, identifier: str) -> Optional[User]:
@@ -348,21 +374,34 @@ def register_user(db: Session, payload: UserRegisterRequest) -> OtpChallengeResp
         target_user_id=user.id,
         action="USER_REGISTERED",
         summary=f"Đăng ký tài khoản mới {user.email}",
-        metadata={"channel": channel},
+        metadata={"channel": channel, "provider": "firebase" if channel == "sms" else "email_smtp"},
     )
 
-    destination = normalized_email if channel == "email" else payload.phone
-    assert destination is not None
-    create_and_send_otp(db, user, "REGISTER", channel, destination)
+    if channel == "sms":
+        assert user.phone is not None
+        db.commit()
+        return OtpChallengeResponse(
+            requires_verification=True,
+            channel="sms",
+            provider="firebase",
+            phone_e164=f"+{user.phone}",
+            masked_destination=mask_phone(user.phone),
+            expires_in_seconds=settings.OTP_EXPIRE_SECONDS,
+            resend_after_seconds=settings.OTP_RESEND_COOLDOWN_SECONDS,
+            message="Vui lòng hoàn tất xác thực mã OTP SMS qua Firebase để kích hoạt tài khoản.",
+        )
+
+    create_and_send_otp(db, user, "REGISTER", "email", normalized_email)
     return _build_otp_challenge_response(
-        channel=channel,
-        destination=destination,
+        channel="email",
+        destination=normalized_email,
         message="Mã xác thực OTP 6 số đã được gửi. Vui lòng kiểm tra để hoàn tất đăng ký.",
     )
 
 
 def verify_registration_otp(db: Session, payload: VerifyOtpRequest) -> AuthTokenResponse:
-    """Xác thực mã OTP đăng ký, kích hoạt trạng thái email_verified/phone_verified và cấp JWT."""
+    """Xác thực mã OTP đăng ký qua Email, kích hoạt trạng thái email_verified và cấp JWT."""
+    _reject_legacy_sms_endpoint(payload.channel)
     user = _find_user_by_identifier(db, payload.identifier)
     if user is None:
         raise HTTPException(
@@ -378,10 +417,7 @@ def verify_registration_otp(db: Session, payload: VerifyOtpRequest) -> AuthToken
         )
 
     verify_and_consume_otp(db, user, "REGISTER", payload.channel, destination, payload.code)
-    if payload.channel == "email":
-        user.email_verified = True
-    else:
-        user.phone_verified = True
+    user.email_verified = True
 
     db.add(user)
     record_audit_log(
@@ -399,8 +435,67 @@ def verify_registration_otp(db: Session, payload: VerifyOtpRequest) -> AuthToken
     return _build_auth_token_response(user)
 
 
+def verify_registration_phone_firebase(
+    db: Session,
+    payload: VerifyPhoneFirebaseRequest,
+) -> AuthTokenResponse:
+    """Xác thực Firebase Phone ID Token sau đăng ký, kích hoạt phone_verified=True và cấp JWT."""
+    try:
+        token_info = firebase_auth.verify_firebase_phone_token(payload.firebase_id_token)
+    except RuntimeError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Dịch vụ xác thực qua SMS hiện chưa được kích hoạt.",
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token xác thực SMS Firebase không hợp lệ hoặc đã hết hạn.",
+        )
+
+    verified_phone = token_info["phone"]
+    if payload.identifier:
+        user = _find_user_by_identifier(db, payload.identifier)
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Không tìm thấy tài khoản tương ứng với số điện thoại này.",
+            )
+        if user.phone != verified_phone:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Số điện thoại xác thực không khớp với tài khoản đã đăng ký.",
+            )
+    else:
+        user = db.query(User).filter(User.phone == verified_phone).first()
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Không tìm thấy tài khoản tương ứng với số điện thoại này.",
+            )
+
+    ensure_user_active_or_auto_unlock(db, user)
+
+    user.phone_verified = True
+    db.add(user)
+    record_audit_log(
+        db,
+        actor_user_id=user.id,
+        target_type="USER",
+        target_id=str(user.id),
+        target_user_id=user.id,
+        action="USER_VERIFIED_OTP",
+        summary=f"Xác thực tài khoản {user.email} qua SMS (Firebase)",
+        metadata={"channel": "sms", "provider": "firebase"},
+    )
+    db.commit()
+    db.refresh(user)
+    return _build_auth_token_response(user)
+
+
 def resend_otp(db: Session, payload: ResendOtpRequest) -> OtpChallengeResponse:
-    """Gửi lại mã OTP cho REGISTER hoặc RESET_PASSWORD (có giới hạn cooldown & 5 lần/giờ)."""
+    """Gửi lại mã OTP qua Email cho REGISTER hoặc RESET_PASSWORD (có giới hạn cooldown & 5 lần/giờ)."""
+    _reject_legacy_sms_endpoint(payload.channel)
     _ensure_channel_enabled(payload.channel)
     user = _find_user_by_identifier(db, payload.identifier)
 
@@ -419,7 +514,7 @@ def resend_otp(db: Session, payload: ResendOtpRequest) -> OtpChallengeResponse:
         if not destination:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Tài khoản chưa có số điện thoại để gửi mã OTP qua SMS.",
+                detail="Tài khoản chưa có địa chỉ email hợp lệ để gửi mã OTP.",
             )
         create_and_send_otp(db, user, "REGISTER", payload.channel, destination)
         return _build_otp_challenge_response(
@@ -446,7 +541,8 @@ def resend_otp(db: Session, payload: ResendOtpRequest) -> OtpChallengeResponse:
 
 
 def request_password_reset(db: Session, payload: ForgotPasswordRequest) -> dict:
-    """Gửi mã OTP 5 phút khôi phục mật khẩu với phản hồi đồng nhất chống dò tài khoản."""
+    """Gửi mã OTP 5 phút khôi phục mật khẩu qua Email với phản hồi đồng nhất chống dò tài khoản."""
+    _reject_legacy_sms_endpoint(payload.channel)
     _ensure_channel_enabled(payload.channel)
     uniform_response = {
         "message": "Nếu thông tin khớp với tài khoản đang hoạt động, mã OTP 6 số có hiệu lực 5 phút đã được gửi.",
@@ -467,7 +563,8 @@ def request_password_reset(db: Session, payload: ForgotPasswordRequest) -> dict:
 
 
 def confirm_password_reset(db: Session, payload: ResetPasswordRequest) -> dict:
-    """Xác thực mã OTP khôi phục mật khẩu, cập nhật mật khẩu mới và thu hồi toàn bộ JWT cũ."""
+    """Xác thực mã OTP Email khôi phục mật khẩu, cập nhật mật khẩu mới và thu hồi toàn bộ JWT cũ."""
+    _reject_legacy_sms_endpoint(payload.channel)
     user = _find_user_by_identifier(db, payload.identifier)
     if user is None or not user.is_active:
         raise HTTPException(
@@ -484,10 +581,7 @@ def confirm_password_reset(db: Session, payload: ResetPasswordRequest) -> dict:
 
     verify_and_consume_otp(db, user, "RESET_PASSWORD", payload.channel, destination, payload.code)
     user.password_hash = hash_password(payload.new_password)
-    if payload.channel == "email":
-        user.email_verified = True
-    else:
-        user.phone_verified = True
+    user.email_verified = True
     user.token_version = int(user.token_version) + 1
 
     db.add(user)
@@ -503,6 +597,53 @@ def confirm_password_reset(db: Session, payload: ResetPasswordRequest) -> dict:
     )
     db.commit()
     return {"message": "Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại."}
+
+
+def reset_password_with_firebase_phone(
+    db: Session,
+    payload: ResetPasswordFirebaseRequest,
+) -> dict:
+    """Đặt lại mật khẩu bằng Firebase Phone ID Token, tăng token_version và ghi audit log."""
+    try:
+        token_info = firebase_auth.verify_firebase_phone_token(payload.firebase_id_token)
+    except RuntimeError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Dịch vụ xác thực qua SMS hiện chưa được kích hoạt.",
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token xác thực SMS Firebase không hợp lệ hoặc đã hết hạn.",
+        )
+
+    verified_phone = token_info["phone"]
+    user = db.query(User).filter(User.phone == verified_phone).first()
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy tài khoản gắn với số điện thoại này.",
+        )
+
+    ensure_user_active_or_auto_unlock(db, user)
+
+    user.password_hash = hash_password(payload.new_password)
+    user.phone_verified = True
+    user.token_version = int(user.token_version or 1) + 1
+
+    db.add(user)
+    record_audit_log(
+        db,
+        actor_user_id=user.id,
+        target_type="USER",
+        target_id=str(user.id),
+        target_user_id=user.id,
+        action="USER_PASSWORD_RESET",
+        summary=f"Đặt lại mật khẩu cho {user.email} qua SMS (Firebase)",
+        metadata={"channel": "sms", "provider": "firebase"},
+    )
+    db.commit()
+    return {"message": "Đặt lại mật khẩu thành công. Vui lòng đăng nhập bằng mật khẩu mới."}
 
 
 def update_user_preferences(
@@ -535,10 +676,13 @@ def authenticate_user(db: Session, payload: UserLoginRequest) -> AuthTokenRespon
     ensure_user_active_or_auto_unlock(db, user)
 
     if not (user.email_verified or user.phone_verified):
+        unverified_headers = {"X-Auth-Verification-Channel": user.preferred_otp_channel or "email"}
+        if user.phone:
+            unverified_headers["X-Auth-Verification-Phone"] = f"+{user.phone}"
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tài khoản chưa được xác thực. Vui lòng nhập mã OTP gửi qua Email hoặc SMS.",
-            headers={"X-Auth-Verification-Channel": user.preferred_otp_channel or "email"},
+            headers=unverified_headers,
         )
 
     return _build_auth_token_response(user)

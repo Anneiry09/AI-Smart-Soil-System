@@ -268,7 +268,7 @@ class AdminUserVerifyRequest(BaseModel):
 
 
 class AdminUserSendResetRequest(BaseModel):
-    channel: Literal["email", "sms"] = "email"
+    channel: Literal["email"] = "email"
     reason: Optional[str] = Field(default=None, max_length=500)
 
 

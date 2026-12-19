@@ -1,13 +1,13 @@
-"""Unit tests for OTP/phone security helpers, auth config flags, and SMTP/SpeedSMS notifiers."""
+"""Unit & API tests for OTP/phone security helpers, Firebase Phone Auth, SMTP notifier, and Google OAuth."""
 
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import hashlib
 import hmac
 import smtplib
+import time
 from unittest.mock import MagicMock
 
-import httpx
 import pytest
 
 from app.core.config import Settings, settings
@@ -20,13 +20,13 @@ from app.core.security import (
     normalize_vn_phone,
     verify_otp_code,
 )
-from app.modules.auth import google_oauth
+from app.modules.auth import firebase_auth, google_oauth
+from app.modules.auth.firebase_auth import verify_firebase_phone_token
 from app.modules.auth.google_oauth import verify_google_id_token
-from app.modules.auth.models import AuthOtpCode, User
+from app.modules.auth.models import AdminAuditLog, AuthOtpCode, User
 from app.modules.auth.notifier import (
     dispatch_otp,
     send_email_otp,
-    send_sms_otp,
 )
 from app.modules.farms.models import Device
 from tests.conftest import seed_devices_for_user
@@ -161,10 +161,48 @@ def test_settings_otp_and_oauth_properties(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(settings, "SMTP_PASSWORD", "dummy-app-pass")
     assert settings.email_otp_enabled is True
 
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "")
+    monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_API_KEY", "")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_AUTH_DOMAIN", "")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_APP_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_MESSAGING_SENDER_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_ANDROID_API_KEY", "")
+    monkeypatch.setattr(settings, "FIREBASE_ANDROID_APP_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_API_KEY", "")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_APP_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_BUNDLE_ID", "")
     assert settings.sms_otp_enabled is False
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "dummy-token")
+    assert settings.firebase_web_config is None
+    assert settings.firebase_mobile_config is None
+
+    monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", "smartsoil-prod")
     assert settings.sms_otp_enabled is True
+    assert settings.firebase_web_config is None
+    assert settings.firebase_mobile_config is None
+
+    monkeypatch.setattr(settings, "FIREBASE_WEB_API_KEY", "web-key-123")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_AUTH_DOMAIN", "smartsoil-prod.firebaseapp.com")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_APP_ID", "1:999:web:abc")
+    monkeypatch.setattr(settings, "FIREBASE_MESSAGING_SENDER_ID", "999")
+    assert settings.firebase_web_config == {
+        "api_key": "web-key-123",
+        "auth_domain": "smartsoil-prod.firebaseapp.com",
+        "project_id": "smartsoil-prod",
+        "app_id": "1:999:web:abc",
+        "messaging_sender_id": "999",
+    }
+
+    monkeypatch.setattr(settings, "FIREBASE_ANDROID_API_KEY", "android-key")
+    monkeypatch.setattr(settings, "FIREBASE_ANDROID_APP_ID", "1:999:android:def")
+    assert settings.firebase_mobile_config == {
+        "project_id": "smartsoil-prod",
+        "messaging_sender_id": "999",
+        "android_api_key": "android-key",
+        "android_app_id": "1:999:android:def",
+        "ios_api_key": None,
+        "ios_app_id": None,
+        "ios_bundle_id": None,
+    }
 
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", [])
     assert settings.google_oauth_enabled is False
@@ -259,90 +297,84 @@ def test_send_email_otp_smtp_failure_raises(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 # ---------------------------------------------------------------------------
-# send_sms_otp
+# verify_firebase_phone_token
 # ---------------------------------------------------------------------------
 
-
-def test_send_sms_otp_register_without_sender(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "speed-token-xyz")
-    monkeypatch.setattr(settings, "SPEEDSMS_SMS_TYPE", 2)
-    monkeypatch.setattr(settings, "SPEEDSMS_SENDER", "")
-
-    mock_resp = MagicMock(status_code=200)
-    mock_resp.json.return_value = {"status": "success", "code": "00", "data": {"tranId": 123}}
-    mock_post = MagicMock(return_value=mock_resp)
-    monkeypatch.setattr(httpx, "post", mock_post)
-
-    send_sms_otp("84901234567", "123456", "REGISTER")
-
-    mock_post.assert_called_once_with(
-        "https://api.speedsms.vn/index.php/sms/send",
-        auth=("speed-token-xyz", "x"),
-        json={
-            "to": ["84901234567"],
-            "content": "Ma xac thuc IOT_AI_SOIL cua ban la 123456. Hieu luc 5 phut.",
-            "sms_type": 2,
-        },
-        timeout=10.0,
-    )
-    sent_content = mock_post.call_args.kwargs["json"]["content"]
-    assert sent_content.isascii()
+_TEST_FIREBASE_PROJECT_ID = "smartsoil-test-project"
+_FAKE_FIREBASE_TOKEN = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.fake-firebase-phone-token"
 
 
-def test_send_sms_otp_reset_password_with_sender(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "speed-token-xyz")
-    monkeypatch.setattr(settings, "SPEEDSMS_SMS_TYPE", 3)
-    monkeypatch.setattr(settings, "SPEEDSMS_SENDER", "NONGTHINH")
-
-    mock_resp = MagicMock(status_code=200)
-    mock_resp.json.return_value = {"status": "success"}
-    mock_post = MagicMock(return_value=mock_resp)
-    monkeypatch.setattr(httpx, "post", mock_post)
-
-    send_sms_otp("84901234567", "654321", "RESET_PASSWORD")
-
-    payload = mock_post.call_args.kwargs["json"]
-    assert payload == {
-        "to": ["84901234567"],
-        "content": "Ma khoi phuc mat khau IOT_AI_SOIL: 654321. Hieu luc 5 phut.",
-        "sms_type": 3,
-        "sender": "NONGTHINH",
+def _make_firebase_phone_claims(**overrides) -> dict:
+    claims = {
+        "iss": f"https://securetoken.google.com/{_TEST_FIREBASE_PROJECT_ID}",
+        "aud": _TEST_FIREBASE_PROJECT_ID,
+        "sub": "firebase-uid-phone-001",
+        "auth_time": int(time.time()),
+        "phone_number": "+84901234567",
+        "firebase": {"sign_in_provider": "phone"},
     }
-    assert payload["content"].isascii()
+    claims.update(overrides)
+    return claims
 
 
-def test_send_sms_otp_unconfigured_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "")
+def test_verify_firebase_phone_token_valid(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", _TEST_FIREBASE_PROJECT_ID)
+    monkeypatch.setattr(settings, "OTP_EXPIRE_SECONDS", 300)
 
-    with pytest.raises(RuntimeError):
-        send_sms_otp("84901234567", "123456", "REGISTER")
+    captured_calls = []
+    expected_claims = _make_firebase_phone_claims(phone_number="+84 901-234-567")
+
+    def _fake_verify(token, request, audience=None, clock_skew_in_seconds=0):
+        captured_calls.append((token, request, audience, clock_skew_in_seconds))
+        return expected_claims
+
+    monkeypatch.setattr("google.oauth2.id_token.verify_firebase_token", _fake_verify)
+
+    result = verify_firebase_phone_token(_FAKE_FIREBASE_TOKEN)
+    assert result == {
+        "sub": "firebase-uid-phone-001",
+        "phone": "84901234567",
+        "phone_e164": "+84901234567",
+        "auth_time": expected_claims["auth_time"],
+    }
+    assert len(captured_calls) == 1
+    assert captured_calls[0][0] == _FAKE_FIREBASE_TOKEN
+    assert captured_calls[0][2] == _TEST_FIREBASE_PROJECT_ID
+    assert captured_calls[0][3] == 30
 
 
-def test_send_sms_otp_http_error_status_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "speed-token-xyz")
-    mock_resp = MagicMock(status_code=502)
-    monkeypatch.setattr(httpx, "post", MagicMock(return_value=mock_resp))
-
-    with pytest.raises(RuntimeError, match="502"):
-        send_sms_otp("84901234567", "123456", "REGISTER")
+def test_verify_firebase_phone_token_unconfigured_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", "")
+    with pytest.raises(RuntimeError, match="Firebase Phone Auth chưa được cấu hình."):
+        verify_firebase_phone_token(_FAKE_FIREBASE_TOKEN)
 
 
-def test_send_sms_otp_json_error_status_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "speed-token-xyz")
-    mock_resp = MagicMock(status_code=200)
-    mock_resp.json.return_value = {"status": "error", "code": "007", "message": "ip locked"}
-    monkeypatch.setattr(httpx, "post", MagicMock(return_value=mock_resp))
+def test_verify_firebase_phone_token_rejects_invalid_claims(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", _TEST_FIREBASE_PROJECT_ID)
+    monkeypatch.setattr(settings, "OTP_EXPIRE_SECONDS", 300)
 
-    with pytest.raises(RuntimeError, match="ip locked"):
-        send_sms_otp("84901234567", "123456", "REGISTER")
-
-
-def test_send_sms_otp_network_exception_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "speed-token-xyz")
-    monkeypatch.setattr(httpx, "post", MagicMock(side_effect=httpx.ConnectTimeout("timeout")))
-
-    with pytest.raises(RuntimeError):
-        send_sms_otp("84901234567", "123456", "REGISTER")
+    stale_auth_time = int(time.time()) - 400
+    invalid_cases = [
+        ("not-a-dict", "Token Firebase không hợp lệ."),
+        (_make_firebase_phone_claims(iss="https://securetoken.google.com/other-project"), "Issuer Firebase không hợp lệ."),
+        (_make_firebase_phone_claims(aud="other-project"), "Project ID Firebase không khớp."),
+        (_make_firebase_phone_claims(sub="   "), "Token Firebase thiếu thông tin định danh."),
+        (_make_firebase_phone_claims(firebase={"sign_in_provider": "password"}), "không phải phiên xác thực bằng số điện thoại"),
+        (_make_firebase_phone_claims(firebase={"sign_in_provider": "google.com"}), "không phải phiên xác thực bằng số điện thoại"),
+        (_make_firebase_phone_claims(firebase=None), "không phải phiên xác thực bằng số điện thoại"),
+        (_make_firebase_phone_claims(phone_number="+14155552671"), "Số điện thoại Việt Nam trong token Firebase không hợp lệ."),
+        (_make_firebase_phone_claims(phone_number=""), "Số điện thoại Việt Nam trong token Firebase không hợp lệ."),
+        (_make_firebase_phone_claims(auth_time=stale_auth_time), "Phiên xác thực SMS đã hết hạn. Vui lòng nhận mã OTP mới."),
+        (_make_firebase_phone_claims(auth_time=None), "Token Firebase thiếu thời điểm xác thực."),
+        (_make_firebase_phone_claims(auth_time=True), "Token Firebase thiếu thời điểm xác thực."),
+    ]
+    for claims, expected_msg in invalid_cases:
+        monkeypatch.setattr(
+            "google.oauth2.id_token.verify_firebase_token",
+            lambda token, request, audience=None, clock_skew_in_seconds=0, _ret=claims: _ret,
+        )
+        with pytest.raises(ValueError, match=expected_msg):
+            verify_firebase_phone_token(_FAKE_FIREBASE_TOKEN)
 
 
 # ---------------------------------------------------------------------------
@@ -352,21 +384,16 @@ def test_send_sms_otp_network_exception_raises(monkeypatch: pytest.MonkeyPatch) 
 
 def test_dispatch_otp_routing(monkeypatch: pytest.MonkeyPatch) -> None:
     email_calls = []
-    sms_calls = []
     monkeypatch.setattr(
         "app.modules.auth.notifier.send_email_otp",
         lambda dest, code, purpose: email_calls.append((dest, code, purpose)),
     )
-    monkeypatch.setattr(
-        "app.modules.auth.notifier.send_sms_otp",
-        lambda dest, code, purpose: sms_calls.append((dest, code, purpose)),
-    )
 
     dispatch_otp("email", "a@example.com", "111222", "REGISTER")
-    dispatch_otp("sms", "84901234567", "333444", "RESET_PASSWORD")
-
     assert email_calls == [("a@example.com", "111222", "REGISTER")]
-    assert sms_calls == [("84901234567", "333444", "RESET_PASSWORD")]
+
+    with pytest.raises(ValueError, match="Firebase Phone Auth"):
+        dispatch_otp("sms", "84901234567", "333444", "RESET_PASSWORD")
 
     with pytest.raises(ValueError):
         dispatch_otp("zalo", "84901234567", "111222", "REGISTER")
@@ -380,7 +407,16 @@ def test_dispatch_otp_routing(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_auth_config_endpoint_reflects_settings(client, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "SMTP_USERNAME", "sender@example.com")
     monkeypatch.setattr(settings, "SMTP_PASSWORD", "app-pass")
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "")
+    monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_API_KEY", "")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_AUTH_DOMAIN", "")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_APP_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_MESSAGING_SENDER_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_ANDROID_API_KEY", "")
+    monkeypatch.setattr(settings, "FIREBASE_ANDROID_APP_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_API_KEY", "")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_APP_ID", "")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_BUNDLE_ID", "")
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", ["web-id.apps.googleusercontent.com"])
     monkeypatch.setattr(settings, "GOOGLE_WEB_CLIENT_ID", "web-id.apps.googleusercontent.com")
     monkeypatch.setattr(settings, "OTP_EXPIRE_SECONDS", 300)
@@ -390,9 +426,50 @@ def test_auth_config_endpoint_reflects_settings(client, monkeypatch: pytest.Monk
     assert resp.json() == {
         "email_enabled": True,
         "sms_enabled": False,
+        "sms_provider": "firebase",
         "google_enabled": True,
         "google_web_client_id": "web-id.apps.googleusercontent.com",
         "otp_expire_seconds": 300,
+        "firebase_web_config": None,
+        "firebase_mobile_config": None,
+    }
+
+    monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", "smartsoil-prod")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_API_KEY", "web-api-key")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_AUTH_DOMAIN", "smartsoil-prod.firebaseapp.com")
+    monkeypatch.setattr(settings, "FIREBASE_WEB_APP_ID", "1:123:web:abc")
+    monkeypatch.setattr(settings, "FIREBASE_MESSAGING_SENDER_ID", "123")
+    monkeypatch.setattr(settings, "FIREBASE_ANDROID_API_KEY", "android-api-key")
+    monkeypatch.setattr(settings, "FIREBASE_ANDROID_APP_ID", "1:123:android:def")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_API_KEY", "ios-api-key")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_APP_ID", "1:123:ios:ghi")
+    monkeypatch.setattr(settings, "FIREBASE_IOS_BUNDLE_ID", "vn.smartsoil.app")
+
+    resp2 = client.get("/api/v1/auth/config")
+    assert resp2.status_code == 200, resp2.text
+    assert resp2.json() == {
+        "email_enabled": True,
+        "sms_enabled": True,
+        "sms_provider": "firebase",
+        "google_enabled": True,
+        "google_web_client_id": "web-id.apps.googleusercontent.com",
+        "otp_expire_seconds": 300,
+        "firebase_web_config": {
+            "api_key": "web-api-key",
+            "auth_domain": "smartsoil-prod.firebaseapp.com",
+            "project_id": "smartsoil-prod",
+            "app_id": "1:123:web:abc",
+            "messaging_sender_id": "123",
+        },
+        "firebase_mobile_config": {
+            "project_id": "smartsoil-prod",
+            "messaging_sender_id": "123",
+            "android_api_key": "android-api-key",
+            "android_app_id": "1:123:android:def",
+            "ios_api_key": "ios-api-key",
+            "ios_app_id": "1:123:ios:ghi",
+            "ios_bundle_id": "vn.smartsoil.app",
+        },
     }
 
 
@@ -446,7 +523,9 @@ def test_register_email_and_verify_otp_flow(client, db_session, captured_otps) -
     assert tokens["user"]["has_password"] is True
 
 
-def test_register_sms_and_verify_otp_flow(client, captured_otps) -> None:
+def test_register_sms_and_verify_phone_firebase_flow(
+    client, db_session, captured_otps, monkeypatch: pytest.MonkeyPatch
+) -> None:
     reg = client.post(
         "/api/v1/auth/register",
         json={
@@ -461,30 +540,112 @@ def test_register_sms_and_verify_otp_flow(client, captured_otps) -> None:
     body = reg.json()
     assert body["requires_verification"] is True
     assert body["channel"] == "sms"
+    assert body["provider"] == "firebase"
+    assert body["phone_e164"] == "+84901234567"
     assert body["masked_destination"] == "8490***567"
+    assert len(captured_otps) == 0
 
-    assert len(captured_otps) == 1
-    sent = captured_otps[0]
-    assert sent["channel"] == "sms"
-    assert sent["destination"] == "84901234567"
-    assert sent["purpose"] == "REGISTER"
+    # Login before verification -> 403 with channel & E.164 phone headers
+    unverified_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "sms.farmer@example.com", "password": "StrongPassword#1"},
+    )
+    assert unverified_login.status_code == 403
+    assert unverified_login.headers.get("X-Auth-Verification-Channel") == "sms"
+    assert unverified_login.headers.get("X-Auth-Verification-Phone") == "+84901234567"
 
-    # Verify using phone identifier (raw VN format accepted & normalized)
-    verify = client.post(
-        "/api/v1/auth/verify-otp",
+    # Invalid Firebase token -> 401
+    monkeypatch.setattr(
+        firebase_auth,
+        "verify_firebase_phone_token",
+        MagicMock(side_effect=ValueError("Token invalid")),
+    )
+    bad_tok = client.post(
+        "/api/v1/auth/verify-phone-firebase",
         json={
-            "identifier": "+84 901-234-567",
-            "code": sent["code"],
-            "channel": "sms",
+            "identifier": "sms.farmer@example.com",
+            "firebase_id_token": _FAKE_FIREBASE_TOKEN,
         },
     )
+    assert bad_tok.status_code == 401
+
+    # Phone mismatch between verified Firebase phone and registered account -> 400
+    monkeypatch.setattr(
+        firebase_auth,
+        "verify_firebase_phone_token",
+        lambda raw: {
+            "sub": "fb-uid-other",
+            "phone": "84909998888",
+            "phone_e164": "+84909998888",
+            "auth_time": int(time.time()),
+        },
+    )
+    mismatch = client.post(
+        "/api/v1/auth/verify-phone-firebase",
+        json={
+            "identifier": "sms.farmer@example.com",
+            "firebase_id_token": _FAKE_FIREBASE_TOKEN,
+        },
+    )
+    assert mismatch.status_code == 400
+    assert mismatch.json()["detail"] == "Số điện thoại xác thực không khớp với tài khoản đã đăng ký."
+
+    # Unknown phone without identifier -> 404
+    unknown = client.post(
+        "/api/v1/auth/verify-phone-firebase",
+        json={"firebase_id_token": _FAKE_FIREBASE_TOKEN},
+    )
+    assert unknown.status_code == 404
+
+    # Valid Firebase phone token (without identifier) -> activates phone_verified & issues JWT
+    monkeypatch.setattr(
+        firebase_auth,
+        "verify_firebase_phone_token",
+        lambda raw: {
+            "sub": "fb-uid-001",
+            "phone": "84901234567",
+            "phone_e164": "+84901234567",
+            "auth_time": int(time.time()),
+        },
+    )
+    verify = client.post(
+        "/api/v1/auth/verify-phone-firebase",
+        json={"firebase_id_token": _FAKE_FIREBASE_TOKEN},
+    )
     assert verify.status_code == 200, verify.text
-    user = verify.json()["user"]
+    tokens = verify.json()
+    assert tokens["token_type"] == "bearer"
+    assert len(tokens["access_token"]) > 20
+    user = tokens["user"]
     assert user["phone"] == "84901234567"
     assert user["phone_verified"] is True
     assert user["email_verified"] is False
     assert user["preferred_otp_channel"] == "sms"
     assert user["has_password"] is True
+
+    # Audit log recorded with provider='firebase'
+    db_session.expire_all()
+    verify_log = (
+        db_session.query(AdminAuditLog)
+        .filter(
+            AdminAuditLog.target_user_id == user["id"],
+            AdminAuditLog.action == "USER_VERIFIED_OTP",
+        )
+        .one()
+    )
+    assert verify_log.metadata_json == {"channel": "sms", "provider": "firebase"}
+
+    # Unconfigured Firebase -> 503
+    monkeypatch.setattr(
+        firebase_auth,
+        "verify_firebase_phone_token",
+        MagicMock(side_effect=RuntimeError("Firebase Phone Auth chưa được cấu hình.")),
+    )
+    unconf = client.post(
+        "/api/v1/auth/verify-phone-firebase",
+        json={"firebase_id_token": _FAKE_FIREBASE_TOKEN},
+    )
+    assert unconf.status_code == 503
 
 
 def test_register_sms_without_phone_and_invalid_phone_returns_422(client) -> None:
@@ -526,7 +687,7 @@ def test_register_disabled_channel_returns_503(client, monkeypatch: pytest.Monke
     )
     assert resp_email.status_code == 503
 
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "")
+    monkeypatch.setattr(settings, "FIREBASE_PROJECT_ID", "")
     resp_sms = client.post(
         "/api/v1/auth/register",
         json={
@@ -968,8 +1129,8 @@ def test_forgot_and_reset_password_via_email_revokes_existing_tokens(
     assert login_new.status_code == 200, login_new.text
 
 
-def test_forgot_and_reset_password_via_vn_phone_marks_phone_verified(
-    client, db_session, captured_otps
+def test_reset_password_firebase_phone_updates_pw_revokes_tokens_and_guards_status(
+    client, db_session, captured_otps, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tokens = _register_verified_user(
         client,
@@ -979,42 +1140,166 @@ def test_forgot_and_reset_password_via_vn_phone_marks_phone_verified(
     )
     assert tokens["user"]["phone_verified"] is False
     user_id = tokens["user"]["id"]
+    old_access = tokens["access_token"]
+    old_refresh = tokens["refresh_token"]
+    old_version = int(db_session.query(User).filter(User.id == user_id).one().token_version)
     captured_otps.clear()
 
-    forgot = client.post(
-        "/api/v1/auth/forgot-password",
-        json={"identifier": "+84 909-111-222", "channel": "sms"},
+    # Unknown phone -> 404
+    monkeypatch.setattr(
+        firebase_auth,
+        "verify_firebase_phone_token",
+        lambda raw: {
+            "sub": "fb-uid-ghost",
+            "phone": "84908887777",
+            "phone_e164": "+84908887777",
+            "auth_time": int(time.time()),
+        },
     )
-    assert forgot.status_code == 200, forgot.text
-    assert forgot.json()["message"] == _UNIFORM_FORGOT_MSG
-
-    assert len(captured_otps) == 1
-    sent = captured_otps[0]
-    assert sent["channel"] == "sms"
-    assert sent["destination"] == "84909111222"
-    assert sent["purpose"] == "RESET_PASSWORD"
-
-    reset = client.post(
-        "/api/v1/auth/reset-password",
+    unknown_resp = client.post(
+        "/api/v1/auth/reset-password-firebase",
         json={
-            "identifier": "0909111222",
-            "channel": "sms",
-            "code": sent["code"],
+            "firebase_id_token": _FAKE_FIREBASE_TOKEN,
+            "new_password": "SmsNewPassword#7",
+        },
+    )
+    assert unknown_resp.status_code == 404
+
+    # Invalid token -> 401
+    monkeypatch.setattr(
+        firebase_auth,
+        "verify_firebase_phone_token",
+        MagicMock(side_effect=ValueError("Expired token")),
+    )
+    invalid_resp = client.post(
+        "/api/v1/auth/reset-password-firebase",
+        json={
+            "firebase_id_token": _FAKE_FIREBASE_TOKEN,
+            "new_password": "SmsNewPassword#7",
+        },
+    )
+    assert invalid_resp.status_code == 401
+
+    # Valid Firebase token -> updates password, marks phone_verified, bumps token_version, logs audit
+    monkeypatch.setattr(
+        firebase_auth,
+        "verify_firebase_phone_token",
+        lambda raw: {
+            "sub": "fb-uid-reset",
+            "phone": "84909111222",
+            "phone_e164": "+84909111222",
+            "auth_time": int(time.time()),
+        },
+    )
+    reset = client.post(
+        "/api/v1/auth/reset-password-firebase",
+        json={
+            "firebase_id_token": _FAKE_FIREBASE_TOKEN,
             "new_password": "SmsNewPassword#7",
         },
     )
     assert reset.status_code == 200, reset.text
-    assert reset.json() == {"message": _RESET_SUCCESS_MSG}
+    assert reset.json() == {
+        "message": "Đặt lại mật khẩu thành công. Vui lòng đăng nhập bằng mật khẩu mới."
+    }
 
     db_session.expire_all()
     user_after = db_session.query(User).filter(User.id == user_id).one()
     assert user_after.phone_verified is True
+    assert int(user_after.token_version) == old_version + 1
 
+    # Audit log recorded
+    reset_log = (
+        db_session.query(AdminAuditLog)
+        .filter(
+            AdminAuditLog.target_user_id == user_id,
+            AdminAuditLog.action == "USER_PASSWORD_RESET",
+        )
+        .one()
+    )
+    assert reset_log.metadata_json == {"channel": "sms", "provider": "firebase"}
+
+    # Old JWTs revoked immediately -> 401
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {old_access}"}).status_code == 401
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh}).status_code == 401
+
+    # Old password rejected, new password works
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": "reset.sms@example.com", "password": "OldPassword#123"},
+        ).status_code
+        == 401
+    )
     login_new = client.post(
         "/api/v1/auth/login",
         json={"email": "reset.sms@example.com", "password": "SmsNewPassword#7"},
     )
     assert login_new.status_code == 200, login_new.text
+
+    # Locked/banned user -> 403
+    user_after.account_status = "BANNED"
+    user_after.is_active = False
+    user_after.lock_reason = "Vi phạm quy định"
+    db_session.commit()
+    banned_resp = client.post(
+        "/api/v1/auth/reset-password-firebase",
+        json={
+            "firebase_id_token": _FAKE_FIREBASE_TOKEN,
+            "new_password": "AnotherPassword#9",
+        },
+    )
+    assert banned_resp.status_code == 403
+
+    # Unconfigured Firebase -> 503
+    monkeypatch.setattr(
+        firebase_auth,
+        "verify_firebase_phone_token",
+        MagicMock(side_effect=RuntimeError("Firebase Phone Auth chưa được cấu hình.")),
+    )
+    unconf_resp = client.post(
+        "/api/v1/auth/reset-password-firebase",
+        json={
+            "firebase_id_token": _FAKE_FIREBASE_TOKEN,
+            "new_password": "AnotherPassword#9",
+        },
+    )
+    assert unconf_resp.status_code == 503
+
+
+def test_legacy_otp_endpoints_reject_sms_channel_with_400(client, captured_otps) -> None:
+    expected_msg = (
+        "Xác thực SMS sử dụng Firebase Phone Auth. "
+        "Vui lòng dùng endpoint /verify-phone-firebase hoặc /reset-password-firebase."
+    )
+    checks = [
+        (
+            "/api/v1/auth/verify-otp",
+            {"identifier": "0901234567", "code": "123456", "channel": "sms"},
+        ),
+        (
+            "/api/v1/auth/resend-otp",
+            {"identifier": "0901234567", "purpose": "REGISTER", "channel": "sms"},
+        ),
+        (
+            "/api/v1/auth/forgot-password",
+            {"identifier": "0901234567", "channel": "sms"},
+        ),
+        (
+            "/api/v1/auth/reset-password",
+            {
+                "identifier": "0901234567",
+                "channel": "sms",
+                "code": "123456",
+                "new_password": "NewPassword#1",
+            },
+        ),
+    ]
+    for path, payload in checks:
+        resp = client.post(path, json=payload)
+        assert resp.status_code == 400, f"Expected 400 for {path}, got {resp.status_code}: {resp.text}"
+        assert resp.json()["detail"] == expected_msg
+    assert len(captured_otps) == 0
 
 
 def test_forgot_password_anti_enumeration_uniform_200_without_dispatch(
@@ -1044,10 +1329,8 @@ def test_forgot_password_anti_enumeration_uniform_200_without_dispatch(
 
     cases = [
         {"identifier": "does.not.exist@example.com", "channel": "email"},
-        {"identifier": "0901999888", "channel": "sms"},
-        {"identifier": "not-a-valid-phone", "channel": "sms"},
+        {"identifier": "not-a-valid-phone", "channel": "email"},
         {"identifier": "inactive.reset@example.com", "channel": "email"},
-        {"identifier": "nophone.reset@example.com", "channel": "sms"},
     ]
     for payload in cases:
         resp = client.post("/api/v1/auth/forgot-password", json=payload)
@@ -1067,13 +1350,6 @@ def test_forgot_password_disabled_channel_returns_503(
         json={"identifier": "anyone@example.com", "channel": "email"},
     )
     assert resp_email.status_code == 503
-
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "")
-    resp_sms = client.post(
-        "/api/v1/auth/forgot-password",
-        json={"identifier": "0901234567", "channel": "sms"},
-    )
-    assert resp_sms.status_code == 503
     assert len(captured_otps) == 0
 
 
@@ -1613,7 +1889,7 @@ def test_google_login_unconfigured_503_and_empty_token_422(
     assert short_resp.status_code == 422
 
 
-def test_unverified_sms_login_returns_channel_header_and_blocks_cross_channel_resend_cooldown(
+def test_unverified_sms_login_returns_channel_and_phone_headers_and_allows_email_fallback(
     client, captured_otps
 ) -> None:
     reg = client.post(
@@ -1627,7 +1903,9 @@ def test_unverified_sms_login_returns_channel_header_and_blocks_cross_channel_re
         },
     )
     assert reg.status_code == 201, reg.text
-    assert len(captured_otps) == 1
+    assert reg.json()["provider"] == "firebase"
+    assert reg.json()["phone_e164"] == "+84909111222"
+    assert len(captured_otps) == 0
 
     login = client.post(
         "/api/v1/auth/login",
@@ -1635,9 +1913,10 @@ def test_unverified_sms_login_returns_channel_header_and_blocks_cross_channel_re
     )
     assert login.status_code == 403
     assert login.headers.get("X-Auth-Verification-Channel") == "sms"
+    assert login.headers.get("X-Auth-Verification-Phone") == "+84909111222"
 
-    # Switching SMS -> email within the 60s cooldown on the same user must return 429
-    resend = client.post(
+    # Switching SMS -> email fallback sends email OTP once, then enforces 60s cooldown
+    resend_first = client.post(
         "/api/v1/auth/resend-otp",
         json={
             "identifier": "cross.channel@example.com",
@@ -1645,6 +1924,17 @@ def test_unverified_sms_login_returns_channel_header_and_blocks_cross_channel_re
             "channel": "email",
         },
     )
-    assert resend.status_code == 429, resend.text
-    assert int(resend.headers.get("Retry-After", "0")) >= 1
+    assert resend_first.status_code == 200, resend_first.text
+    assert len(captured_otps) == 1
+
+    resend_second = client.post(
+        "/api/v1/auth/resend-otp",
+        json={
+            "identifier": "cross.channel@example.com",
+            "purpose": "REGISTER",
+            "channel": "email",
+        },
+    )
+    assert resend_second.status_code == 429, resend_second.text
+    assert int(resend_second.headers.get("Retry-After", "0")) >= 1
     assert len(captured_otps) == 1

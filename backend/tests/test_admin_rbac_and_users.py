@@ -1227,13 +1227,13 @@ def test_admin_manual_verify_and_send_reset_password_otp_respects_channel_and_co
     assert ok_email_verify.status_code == 200, ok_email_verify.text
     assert ok_email_verify.json()["email_verified"] is True
 
-    # 2. Gửi đặt lại mật khẩu qua SMS khi user không có SĐT -> 422
-    sms_no_phone = client.post(
+    # 2. Gửi đặt lại mật khẩu qua SMS phía server không còn hỗ trợ (chỉ cho phép email) -> 422
+    sms_not_allowed = client.post(
         f"/api/v1/admin/users/{target.id}/send-reset-password",
         json={"channel": "sms"},
         headers=admin_headers,
     )
-    assert sms_no_phone.status_code == 422
+    assert sms_not_allowed.status_code == 422
 
     # 3. Khi SMTP chưa cấu hình -> 503 và không ghi audit log giả
     orig_smtp_user = settings.SMTP_USERNAME

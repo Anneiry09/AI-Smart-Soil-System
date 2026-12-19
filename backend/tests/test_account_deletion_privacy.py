@@ -5,7 +5,6 @@ import importlib.util
 from pathlib import Path
 import smtplib
 
-import httpx
 import pytest
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
@@ -979,24 +978,8 @@ def test_notifier_delete_account_and_deleted_status_guard(db_session, monkeypatc
     body_text = msg.get_body(preferencelist=("plain",)).get_content()
     assert "vĩnh viễn" in body_text.lower()
 
-    sms_payloads = []
-
-    class _FakeResp:
-        status_code = 200
-
-        def json(self):
-            return {"status": "success"}
-
-    def _fake_post(url, auth=None, json=None, timeout=10.0):
-        sms_payloads.append(json)
-        return _FakeResp()
-
-    monkeypatch.setattr(settings, "SPEEDSMS_ACCESS_TOKEN", "speed-token")
-    monkeypatch.setattr(httpx, "post", _fake_post)
-
-    notifier.send_sms_otp("+84912345678", "654321", "DELETE_ACCOUNT")
-    assert len(sms_payloads) == 1
-    assert sms_payloads[0]["content"] == "Ma xac nhan xoa tai khoan IOT_AI_SOIL: 654321. Hieu luc 5 phut."
+    with pytest.raises(ValueError, match="Firebase Phone Auth"):
+        notifier.dispatch_otp("sms", "+84912345678", "654321", "DELETE_ACCOUNT")
 
     deleted_user = User(
         email="deleted_guard@deleted.local",

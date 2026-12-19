@@ -552,7 +552,7 @@ def send_admin_reset_password(
     payload: AdminUserSendResetRequest,
     current_admin: User,
 ) -> OtpChallengeResponse:
-    """Kích hoạt gửi mã OTP đặt lại mật khẩu 5 phút cho người dùng qua Email hoặc SMS."""
+    """Kích hoạt gửi mã OTP đặt lại mật khẩu 5 phút cho người dùng qua Email."""
     target = db.query(User).filter(User.id == user_id).first()
     if target is None:
         raise HTTPException(
@@ -565,14 +565,9 @@ def send_admin_reset_password(
 
     destination = _resolve_channel_destination(target, payload.channel)
     if not destination:
-        detail = (
-            "Tài khoản chưa có số điện thoại để gửi mã đặt lại mật khẩu qua SMS."
-            if payload.channel == "sms"
-            else "Tài khoản chưa có địa chỉ email hợp lệ."
-        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=detail,
+            detail="Tài khoản chưa có địa chỉ email hợp lệ.",
         )
 
     # Giữ nguyên cơ chế chống spam 60s (429 + Retry-After) & chỉ ghi audit sau khi gửi thành công
