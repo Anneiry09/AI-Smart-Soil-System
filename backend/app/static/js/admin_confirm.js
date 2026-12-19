@@ -133,7 +133,8 @@
 
     if (!backdrop || !drawer) return null;
 
-    if (!isVisibleOverlay(backdrop)) {
+    const wasAlreadyOpen = isVisibleOverlay(backdrop);
+    if (!wasAlreadyOpen) {
       drawerOpenerEl = document.activeElement;
     }
 
@@ -156,17 +157,24 @@
       footerEl.hidden = !footerHtml;
     }
 
-    backdrop.classList.remove('is-open');
-    drawer.classList.remove('is-open');
-    backdrop.hidden = false;
-    syncBodyScrollLock();
+    if (wasAlreadyOpen) {
+      backdrop.hidden = false;
+      backdrop.classList.add('is-open');
+      drawer.classList.add('is-open');
+      syncBodyScrollLock();
+    } else {
+      backdrop.classList.remove('is-open');
+      drawer.classList.remove('is-open');
+      backdrop.hidden = false;
+      syncBodyScrollLock();
 
-    window.requestAnimationFrame(() => {
-      if (!backdrop.hidden) {
-        backdrop.classList.add('is-open');
-        drawer.classList.add('is-open');
-      }
-    });
+      window.requestAnimationFrame(() => {
+        if (!backdrop.hidden) {
+          backdrop.classList.add('is-open');
+          drawer.classList.add('is-open');
+        }
+      });
+    }
 
     if (typeof onBind === 'function') {
       onBind(drawer);

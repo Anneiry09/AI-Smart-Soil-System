@@ -1175,7 +1175,7 @@
               <span class="admin-drawer-meta-label">Họ và tên</span>
               <span class="admin-drawer-meta-value">${SD.escapeHtml(user.full_name || '---')}</span>
             </div>
-            <div class="admin-drawer-meta-item">
+            <div class="admin-drawer-meta-item admin-drawer-meta-item-full">
               <span class="admin-drawer-meta-label">Email</span>
               <span class="admin-drawer-meta-value">${SD.escapeHtml(user.email)}</span>
             </div>
@@ -1280,6 +1280,18 @@
   }
 
   async function handleManualVerifyUser(user, emailVerified, phoneVerified) {
+    const emailUnchanged = Boolean(emailVerified) === Boolean(user.email_verified);
+    const phoneUnchanged =
+      phoneVerified === null || Boolean(phoneVerified) === Boolean(user.phone_verified);
+    if (emailUnchanged && phoneUnchanged) {
+      setFeedback(
+        'admin-drawer-feedback',
+        'Chưa có thay đổi nào ở trạng thái xác thực. Hãy tích chọn Email hoặc SĐT trước khi lưu.',
+        'warn'
+      );
+      return;
+    }
+
     const payload = { email_verified: emailVerified };
     const impacts = [`Email (${user.email}): ${emailVerified ? 'Đánh dấu ĐÃ xác thực' : 'Gỡ xác thực'}`];
     if (user.phone && phoneVerified !== null) {
@@ -2018,6 +2030,15 @@
     getEl('btn-admin-user-filter-reset')?.addEventListener('click', () => {
       resetUserFilters();
       fetchUsersList();
+    });
+    [
+      'admin-user-status-filter',
+      'admin-user-verified-filter',
+      'admin-user-device-filter',
+      'admin-user-from-date',
+      'admin-user-to-date',
+    ].forEach((id) => {
+      getEl(id)?.addEventListener('change', fetchUsersList);
     });
     getEl('admin-user-search')?.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
