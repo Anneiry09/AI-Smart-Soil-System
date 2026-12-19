@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, desc, false, func, text, true
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -27,6 +28,17 @@ class User(Base):
     )
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="USER", server_default="USER")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    account_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="ACTIVE", server_default="ACTIVE"
+    )
+    suspended_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    lock_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    locked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now()
@@ -40,7 +52,8 @@ class User(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("role IN ('USER', 'ADMIN')", name="ck_users_role"),
+        CheckConstraint("role IN ('USER', 'TECHNICIAN', 'ADMIN', 'SUPER_ADMIN')", name="ck_users_role"),
+        CheckConstraint("account_status IN ('ACTIVE', 'SUSPENDED', 'BANNED')", name="ck_users_account_status"),
         CheckConstraint("preferred_otp_channel IN ('email', 'sms')", name="ck_users_preferred_otp_channel"),
         Index("uq_users_phone_not_null", "phone", unique=True, postgresql_where=text("phone IS NOT NULL")),
     )
@@ -111,4 +124,38 @@ class DeviceOwnershipLog(Base):
             name="ck_ownership_logs_action",
         ),
         Index("idx_ownership_logs_device_created", "device_id", desc("created_at")),
+    )
+
+
+class AdminAuditLog(Base):
+    __tablename__ = "admin_audit_logs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    actor_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    target_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    target_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    action: Mapped[str] = mapped_column(String(50), nullable=False)
+    summary: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    metadata_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "target_type IN ('USER', 'DEVICE', 'SYSTEM')",
+            name="ck_admin_audit_logs_target_type",
+        ),
+        Index("idx_admin_audit_created", desc("created_at")),
+        Index("idx_admin_audit_target_user_created", "target_user_id", desc("created_at")),
     )

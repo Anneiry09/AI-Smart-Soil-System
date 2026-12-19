@@ -117,18 +117,31 @@ def test_users_table_columns_defaults_and_constraints(db_session, test_engine):
         db_session.commit()
     db_session.rollback()
 
-    # ck_users_role chỉ nhận USER | ADMIN
-    db_session.add(
-        User(
-            email="invalid-role@smartsoil.vn",
-            password_hash="hash3",
-            full_name="Sai Role",
-            role="MODERATOR",
+    # ck_users_role nhận 4 vai trò: USER | TECHNICIAN | ADMIN | SUPER_ADMIN
+    for idx, valid_role in enumerate(("TECHNICIAN", "ADMIN", "SUPER_ADMIN"), start=1):
+        u_role = _make_user(
+            db_session,
+            email=f"role-{idx}@smartsoil.vn",
+            role=valid_role,
+            phone=f"090123456{idx}",
         )
-    )
-    with pytest.raises(IntegrityError):
         db_session.commit()
-    db_session.rollback()
+        db_session.refresh(u_role)
+        assert u_role.role == valid_role
+
+    # ck_users_role từ chối vai trò không hợp lệ (vd: SUPERADMIN, MODERATOR)
+    for bad_role in ("SUPERADMIN", "MODERATOR"):
+        db_session.add(
+            User(
+                email=f"invalid-{bad_role.lower()}@smartsoil.vn",
+                password_hash="hash3",
+                full_name="Sai Role",
+                role=bad_role,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db_session.commit()
+        db_session.rollback()
 
 
 def test_device_ownership_logs_constraints_fks_and_index(db_session, test_engine):
