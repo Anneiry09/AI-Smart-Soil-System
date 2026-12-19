@@ -23,12 +23,15 @@ from app.modules.telemetry.control_service import (
     verify_hardware_device,
 )
 from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
+from app.modules.telemetry.offline_sync_service import sync_offline_batches
 from app.modules.telemetry.quality import (
     apply_calibration,
     classify_telemetry_quality,
 )
 from app.modules.telemetry.schemas import (
     IngestionSuccessResponse,
+    OfflineSyncRequest,
+    OfflineSyncResponse,
     PinPointRequest,
     RawDeleteResponse,
     RawIngestionResponse,
@@ -823,4 +826,24 @@ def delete_raw_telemetry_bulk(
         device_id=device_id,
         scope=scope,
         owner_user_id=current_user.id,
+    )
+
+
+@router.post(
+    "/offline-sync",
+    response_model=OfflineSyncResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Đồng bộ idempotent các lô đo BLE offline từ Mobile App (tối đa 20 lô/request)",
+)
+def sync_offline_telemetry(
+    payload: OfflineSyncRequest,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return sync_offline_batches(
+        db=db,
+        payload=payload,
+        current_user=current_user,
+        background_tasks=background_tasks,
     )

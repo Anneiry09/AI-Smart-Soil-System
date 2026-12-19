@@ -1,6 +1,7 @@
-from datetime import datetime
-from typing import Any, Dict, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Literal, Optional
+import uuid
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class TelemetryCreate(BaseModel):
@@ -319,3 +320,85 @@ class RawDeleteResponse(BaseModel):
     deleted_count: int
     remaining_in_batch: int
     scope: str
+
+
+class OfflineRawSampleItem(BaseModel):
+    moisture: float = Field(..., description="Độ ẩm đất (%)")
+    temperature: float = Field(..., description="Nhiệt độ đất (°C)")
+    ec: float = Field(..., description="Độ dẫn điện EC (us/cm)")
+    ph: float = Field(..., description="Độ pH")
+    nitrogen: Optional[float] = Field(None, description="Hàm lượng Nitơ (mg/kg)")
+    phosphorus: Optional[float] = Field(None, description="Hàm lượng Photpho (mg/kg)")
+    potassium: Optional[float] = Field(None, description="Hàm lượng Kali (mg/kg)")
+    captured_at: Optional[datetime] = None
+
+
+class OfflineBatchSyncItem(BaseModel):
+    client_batch_uuid: str
+    device_id: str = Field(..., min_length=1, max_length=50)
+    farm_id: Optional[int] = None
+    zone_id: Optional[int] = None
+    measured_at: datetime
+    latitude: Optional[float] = Field(None, ge=-90.0, le=90.0)
+    longitude: Optional[float] = Field(None, ge=-180.0, le=180.0)
+    accuracy_m: Optional[float] = Field(None, ge=0.0)
+    coord_source: Optional[Literal["gps_filtered", "manual_pin"]] = None
+    point_label: Optional[str] = Field(None, max_length=60)
+    environment_label: Optional[str] = Field(None, max_length=120)
+    raw_samples: List[OfflineRawSampleItem] = Field(..., min_length=1, max_length=50)
+
+    @field_validator("client_batch_uuid")
+    @classmethod
+    def _validate_client_batch_uuid(cls, value: str) -> str:
+        try:
+            return str(uuid.UUID(value.strip())).lower()
+        except (ValueError, AttributeError) as exc:
+            raise ValueError("client_batch_uuid phải là chuỗi UUID hợp lệ.") from exc
+
+    @field_validator("measured_at")
+    @classmethod
+    def _validate_measured_at(cls, value: datetime) -> datetime:
+        normalized = (
+            value.replace(tzinfo=timezone.utc)
+            if value.tzinfo is None
+            else value.astimezone(timezone.utc)
+        )
+        max_allowed = datetime.now(timezone.utc) + timedelta(minutes=10)
+        if normalized > max_allowed:
+            raise ValueError("measured_at không được vượt quá thời gian hiện tại hơn 10 phút.")
+        return normalized
+
+    @model_validator(mode="after")
+    def _validate_coordinates_pair(self) -> "OfflineBatchSyncItem":
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Phải cung cấp đồng thời cả latitude và longitude.")
+        return self
+
+
+class OfflineSyncRequest(BaseModel):
+    batches: List[OfflineBatchSyncItem] = Field(..., min_length=1, max_length=20)
+
+
+class OfflineSyncItemResult(BaseModel):
+    client_batch_uuid: str
+    status: Literal[
+        "SYNCED",
+        "DUPLICATE_IGNORED",
+        "REJECTED_OWNERSHIP",
+        "REJECTED_ZONE",
+        "FAILED",
+    ]
+    batch_id: Optional[int] = None
+    telemetry_record_id: Optional[int] = None
+    data_quality: Optional[str] = None
+    location_status: Optional[str] = None
+    message: Optional[str] = None
+
+
+class OfflineSyncResponse(BaseModel):
+    total: int
+    synced: int
+    duplicates: int
+    rejected: int
+    failed: int
+    results: List[OfflineSyncItemResult]
