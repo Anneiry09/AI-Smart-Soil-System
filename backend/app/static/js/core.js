@@ -2,6 +2,7 @@
   'use strict';
 
   const VALID_TABS = ['overview', 'analytics', 'map', 'system', 'admin'];
+  const STAFF_ROLES = ['SUPER_ADMIN', 'ADMIN', 'TECHNICIAN'];
   const ACCESS_KEY = 'smartsoil_access_token';
   const REFRESH_KEY = 'smartsoil_refresh_token';
   const ACTIVE_DEVICE_KEY = 'smartsoil_active_device';
@@ -183,8 +184,16 @@
     currentUser = user || null;
   }
 
+  function getUserRole() {
+    return currentUser && currentUser.role ? String(currentUser.role).toUpperCase() : '';
+  }
+
+  function hasRole(roles) {
+    return Array.isArray(roles) && roles.includes(getUserRole());
+  }
+
   function isAdmin() {
-    return Boolean(currentUser && currentUser.role === 'ADMIN');
+    return hasRole(STAFF_ROLES);
   }
 
   function getActiveDeviceId() {
@@ -496,8 +505,11 @@
     clearSession,
     getAccessToken,
     getRefreshToken,
+    STAFF_ROLES,
     getCurrentUser,
     setCurrentUser,
+    getUserRole,
+    hasRole,
     isAdmin,
     getActiveDeviceId,
     getDeviceSummary,

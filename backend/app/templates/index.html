@@ -22,7 +22,7 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
   <!-- Daylight Botanical Theme -->
-  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261218e">
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261219a">
 </head>
 <body>
 
@@ -1452,19 +1452,122 @@
     </div>
   </div>
 
+  <!-- SLIDE-OVER DETAIL DRAWER QUẢN TRỊ (Desktop trượt phải, Mobile toàn màn hình) -->
+  <div id="admin-detail-drawer-backdrop" class="admin-drawer-backdrop" hidden>
+    <aside
+      id="admin-detail-drawer"
+      class="admin-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="admin-drawer-title"
+    >
+      <div class="admin-drawer-head">
+        <div class="admin-drawer-head-text">
+          <h3 class="admin-drawer-title" id="admin-drawer-title"></h3>
+          <p class="admin-drawer-subtitle" id="admin-drawer-subtitle" hidden></p>
+          <div class="admin-drawer-badges" id="admin-drawer-badges" hidden></div>
+        </div>
+        <button
+          type="button"
+          class="btn btn-secondary btn-icon btn-touch-48"
+          id="btn-admin-drawer-close"
+          aria-label="Đóng bảng chi tiết"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="admin-drawer-body" id="admin-drawer-body"></div>
+      <div class="admin-drawer-footer" id="admin-drawer-footer" hidden></div>
+    </aside>
+  </div>
+
+  <!-- MODAL XÁC NHẬN THAO TÁC QUẢN TRỊ 2 CẤP ĐỘ (Tier 1 & Tier 2) -->
+  <div
+    id="admin-danger-modal"
+    class="pin-modal-backdrop admin-danger-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="admin-danger-title"
+    hidden
+  >
+    <div class="pin-modal-card admin-danger-modal" id="admin-danger-card">
+      <div class="pin-modal-head">
+        <h3 class="pin-modal-title" id="admin-danger-title">Xác nhận thao tác</h3>
+        <button
+          type="button"
+          class="btn btn-secondary btn-icon btn-touch-48"
+          id="btn-admin-danger-close"
+          aria-label="Đóng hộp thoại xác nhận"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+
+      <div class="admin-danger-banner" id="admin-danger-banner" role="alert" hidden>
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <span>Thao tác có tác động cao. Vui lòng kiểm tra kỹ và nhập chính xác mã/email xác nhận bên dưới.</span>
+      </div>
+
+      <p class="admin-danger-message" id="admin-danger-message" hidden></p>
+
+      <ul class="admin-impact-list" id="admin-danger-impact-list" hidden></ul>
+
+      <div class="admin-danger-field" id="admin-danger-duration-wrap" hidden>
+        <label class="field-label" for="admin-danger-duration">Thời hạn tạm khóa</label>
+        <select id="admin-danger-duration" class="geo-input">
+          <option value="24">24 giờ</option>
+          <option value="168">7 ngày</option>
+          <option value="720">30 ngày</option>
+          <option value="">Cho đến khi mở khóa thủ công</option>
+        </select>
+      </div>
+
+      <div class="admin-danger-field" id="admin-danger-reason-wrap" hidden>
+        <label class="field-label" id="admin-danger-reason-label" for="admin-danger-reason-input">Lý do thực hiện</label>
+        <textarea
+          id="admin-danger-reason-input"
+          class="geo-input admin-danger-textarea"
+          rows="3"
+          maxlength="500"
+          placeholder="Nhập lý do cụ thể (tối thiểu 3 ký tự)"
+        ></textarea>
+      </div>
+
+      <div class="admin-danger-field admin-danger-match-box" id="admin-danger-match-wrap" hidden>
+        <label class="field-label" id="admin-danger-match-label" for="admin-danger-match-input">
+          Nhập chính xác để xác nhận
+        </label>
+        <code class="mono-code admin-danger-match-code" id="admin-danger-match-target"></code>
+        <input
+          type="text"
+          id="admin-danger-match-input"
+          class="geo-input mono-code"
+          autocomplete="off"
+          spellcheck="false"
+        />
+      </div>
+
+      <div class="pin-modal-footer">
+        <button type="button" class="btn btn-secondary btn-touch-48" id="btn-admin-danger-cancel">Hủy</button>
+        <button type="button" class="btn btn-danger btn-touch-48" id="btn-admin-danger-confirm" disabled>Xác nhận</button>
+      </div>
+    </div>
+  </div>
+
   <footer class="app-footer" id="app-footer" hidden>
     <span>Hệ thống IOT phân tích tình hình của đất và gợi ý hướng chăm sóc cho cây trồng</span>
     <span>FastAPI, PostgreSQL 16 và cảm biến Modbus RTU</span>
   </footer>
 
-  <script src="/static/js/core.js?v=20261218e"></script>
-  <script src="/static/js/farmer_labels.js?v=20261218e"></script>
-  <script src="/static/js/telemetry.js?v=20261218e"></script>
-  <script src="/static/js/ai.js?v=20261218e"></script>
-  <script src="/static/js/map.js?v=20261218e"></script>
-  <script src="/static/js/wifi.js?v=20261218e"></script>
-  <script src="/static/js/landing.js?v=20261218e"></script>
-  <script src="/static/js/auth.js?v=20261218e"></script>
-  <script src="/static/js/admin.js?v=20261218e"></script>
+  <script src="/static/js/core.js?v=20261219a"></script>
+  <script src="/static/js/farmer_labels.js?v=20261219a"></script>
+  <script src="/static/js/telemetry.js?v=20261219a"></script>
+  <script src="/static/js/ai.js?v=20261219a"></script>
+  <script src="/static/js/map.js?v=20261219a"></script>
+  <script src="/static/js/wifi.js?v=20261219a"></script>
+  <script src="/static/js/landing.js?v=20261219a"></script>
+  <script src="/static/js/auth.js?v=20261219a"></script>
+  <script src="/static/js/admin_confirm.js?v=20261219a"></script>
+  <script src="/static/js/admin.js?v=20261219a"></script>
 </body>
 </html>

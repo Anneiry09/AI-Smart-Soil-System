@@ -63,6 +63,7 @@ def test_index_html_has_four_tabs_and_clean_structure(client):
         "wifi.js",
         "landing.js",
         "auth.js",
+        "admin_confirm.js",
         "admin.js",
     ):
         assert f"/static/js/{script}" in html
@@ -372,6 +373,7 @@ def test_all_dashboard_js_files_have_valid_syntax():
         "wifi.js",
         "landing.js",
         "auth.js",
+        "admin_confirm.js",
         "admin.js",
     ):
         proc = subprocess.run(
@@ -631,7 +633,7 @@ def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
 
 def test_web_auth_otp_forgot_password_and_google_contracts(client):
     html = client.get("/").text
-    assert "/static/css/dashboard.css?v=20261218e" in html
+    assert "/static/css/dashboard.css?v=20261219a" in html
     for script in (
         "core.js",
         "farmer_labels.js",
@@ -641,9 +643,10 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         "wifi.js",
         "landing.js",
         "auth.js",
+        "admin_confirm.js",
         "admin.js",
     ):
-        assert f"/static/js/{script}?v=20261218e" in html, f"Chưa bump cache-busting cho {script}"
+        assert f"/static/js/{script}?v=20261219a" in html, f"Chưa bump cache-busting cho {script}"
 
     assert 'id="auth-tab-register"' in html
     assert ">Tạo tài khoản<" in html[html.index('id="auth-tab-register"'):html.index('id="auth-tab-register"') + 120]
@@ -735,3 +738,82 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         ".google-signin-wrap",
     ):
         assert selector in css, f"Thiếu CSS auth mới: {selector}"
+
+
+def test_web_rbac_reset_deeplink_drawer_and_danger_confirm_contracts(client):
+    core_js = client.get("/static/js/core.js").text
+    for symbol in (
+        "STAFF_ROLES",
+        "SUPER_ADMIN",
+        "ADMIN",
+        "TECHNICIAN",
+        "getUserRole",
+        "hasRole",
+        "isAdmin",
+    ):
+        assert symbol in core_js, f"Thiếu RBAC helper trong core.js: {symbol}"
+
+    auth_js = client.get("/static/js/auth.js").text
+    assert "user.role === 'ADMIN'" not in auth_js, "auth.js không được hardcode user.role === 'ADMIN'"
+    for symbol in (
+        "SD.isAdmin()",
+        "Siêu quản trị",
+        "Quản trị",
+        "Kỹ thuật viên",
+        "handleResetDeepLinkIfPresent",
+        "URLSearchParams",
+        "auth === 'reset'",
+        "replaceState",
+    ):
+        assert symbol in auth_js, f"Thiếu RBAC/deep-link trong auth.js: {symbol}"
+
+    html = client.get("/").text
+    for token in (
+        'id="admin-detail-drawer-backdrop"',
+        'id="admin-detail-drawer"',
+        'id="admin-drawer-title"',
+        'id="admin-drawer-subtitle"',
+        'id="admin-drawer-badges"',
+        'id="admin-drawer-body"',
+        'id="admin-drawer-footer"',
+        'id="btn-admin-drawer-close"',
+        'id="admin-danger-modal"',
+        'id="admin-danger-title"',
+        'id="admin-danger-banner"',
+        'id="admin-danger-message"',
+        'id="admin-danger-impact-list"',
+        'id="admin-danger-duration"',
+        'id="admin-danger-reason-input"',
+        'id="admin-danger-match-input"',
+        'id="btn-admin-danger-cancel"',
+        'id="btn-admin-danger-confirm"',
+    ):
+        assert token in html, f"Thiếu markup drawer/danger modal trong index.html: {token}"
+
+    assert re.search(r'id="admin-detail-drawer-backdrop"[^>]*\bhidden\b', html)
+    assert re.search(r'id="admin-danger-modal"[^>]*\bhidden\b', html)
+    assert html.index("/static/js/admin_confirm.js?v=20261219a") < html.index("/static/js/admin.js?v=20261219a")
+
+    confirm_res = client.get("/static/js/admin_confirm.js")
+    assert confirm_res.status_code == 200
+    confirm_js = confirm_res.text
+    for symbol in (
+        "SD.adminUi",
+        "openDrawer",
+        "closeDrawer",
+        "confirmDanger",
+        "SD.escapeHtml",
+    ):
+        assert symbol in confirm_js, f"Thiếu symbol trong admin_confirm.js: {symbol}"
+    assert "window.confirm" not in confirm_js, "admin_confirm.js không được dùng window.confirm"
+    assert "window.prompt" not in confirm_js, "admin_confirm.js không được dùng window.prompt"
+
+    css = client.get("/static/css/dashboard.css").text
+    for selector in (
+        ".admin-drawer-backdrop",
+        ".admin-drawer",
+        ".admin-danger-modal",
+        ".admin-danger-banner",
+        ".admin-impact-list",
+    ):
+        assert selector in css, f"Thiếu CSS drawer/danger modal: {selector}"

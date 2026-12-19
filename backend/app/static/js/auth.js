@@ -26,6 +26,11 @@
     'google-error',
   ];
   const AUTH_NOTICE_IDS = ['login-notice', 'otp-notice', 'reset-notice'];
+  const ROLE_LABELS = {
+    SUPER_ADMIN: 'Siêu quản trị',
+    ADMIN: 'Quản trị',
+    TECHNICIAN: 'Kỹ thuật viên',
+  };
 
   let initialized = false;
   let isAuthSubmitting = false;
@@ -382,6 +387,9 @@
     if (SD.admin && typeof SD.admin.resetState === 'function') {
       SD.admin.resetState();
     }
+    if (SD.adminUi && typeof SD.adminUi.closeDrawer === 'function') {
+      SD.adminUi.closeDrawer();
+    }
   }
 
   function showAuthScreen(noticeMessage) {
@@ -443,12 +451,14 @@
     if (appMain) appMain.hidden = false;
     if (appFooter) appFooter.hidden = false;
 
-    const isAdmin = Boolean(user && user.role === 'ADMIN');
+    const isAdmin = SD.isAdmin();
     if (adminTab) adminTab.hidden = !isAdmin;
     if (userChip) userChip.hidden = false;
     if (userNameEl) {
       const displayName = (user && (user.full_name || user.email)) || 'Tài khoản';
-      userNameEl.textContent = isAdmin ? `${displayName} (Quản trị)` : displayName;
+      const role = typeof SD.getUserRole === 'function' ? SD.getUserRole() : String((user && user.role) || '').toUpperCase();
+      const roleLabel = ROLE_LABELS[role] || '';
+      userNameEl.textContent = roleLabel ? `${displayName} (${roleLabel})` : displayName;
     }
   }
 
@@ -1259,12 +1269,56 @@
     });
   }
 
+  function handleResetDeepLinkIfPresent() {
+    const params = new URLSearchParams(window.location.search || '');
+    const auth = (params.get('auth') || '').trim().toLowerCase();
+    if (auth === 'reset') {
+      const identifier = (params.get('identifier') || '').trim();
+      if (SD.landing && typeof SD.landing.openAuthModal === 'function') {
+        SD.landing.openAuthModal('login');
+      } else {
+        const authScreen = document.getElementById('auth-screen');
+        if (authScreen) authScreen.hidden = false;
+        document.body.classList.add('modal-open');
+      }
+
+      pendingOtp = {
+        identifier,
+        channel: 'email',
+        purpose: 'RESET_PASSWORD',
+        returnMode: 'login',
+      };
+      switchAuthMode('reset');
+
+      const hint = document.getElementById('reset-hint');
+      if (hint) {
+        hint.textContent = identifier
+          ? `Nhập mã OTP 6 số đã gửi tới ${identifier} và tạo mật khẩu mới để hoàn tất đặt lại mật khẩu.`
+          : 'Nhập mã OTP 6 số đã nhận qua email và tạo mật khẩu mới để hoàn tất đặt lại mật khẩu.';
+      }
+      const codeInput = document.getElementById('reset-code-input');
+      const newPwInput = document.getElementById('reset-new-password');
+      if (newPwInput) newPwInput.value = '';
+      if (codeInput) {
+        codeInput.value = '';
+        window.setTimeout(() => codeInput.focus(), 60);
+      }
+
+      if (window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState({}, '', window.location.pathname + window.location.hash);
+      }
+      return true;
+    }
+    return false;
+  }
+
   async function bootstrapAuth() {
     bindEvents();
     applyAuthConfigToUi();
     await loadAuthConfig();
     if (!SD.getAccessToken() && !SD.getRefreshToken()) {
       showAuthScreen('');
+      handleResetDeepLinkIfPresent();
       return;
     }
 
@@ -1273,6 +1327,7 @@
       if (!res.ok) {
         SD.clearSession();
         showAuthScreen('');
+        handleResetDeepLinkIfPresent();
         return;
       }
       const user = await res.json();
@@ -1288,6 +1343,7 @@
     closeClaimModal,
     switchAuthMode,
     renderDeviceOwnershipState,
+    handleResetDeepLinkIfPresent,
   };
 
   SD.auth = api;
