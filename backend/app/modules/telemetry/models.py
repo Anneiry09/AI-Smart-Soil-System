@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint, desc, false, func, text, true
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint, desc, false, func, text, true
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JSONVariant
 
@@ -119,6 +119,10 @@ class SoilBatch(Base):
     )
     control_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
     batch_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    client_batch_uuid: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    ingestion_source: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="ONLINE_WIFI", server_default="ONLINE_WIFI"
+    )
     mode: Mapped[str] = mapped_column(String(20), nullable=False, default="SINGLE_BATCH", server_default="SINGLE_BATCH")
     zone_id: Mapped[Optional[int]] = mapped_column(
         Integer,
@@ -174,6 +178,11 @@ class SoilBatch(Base):
             postgresql_where=text("sample_status = 'COLLECTING'"),
         ),
         Index("idx_soil_batch_owner_created", "owner_user_id", desc("created_at")),
+        Index("uq_soil_batches_client_batch_uuid", "client_batch_uuid", unique=True),
+        CheckConstraint(
+            "ingestion_source IN ('ONLINE_WIFI', 'OFFLINE_BLE')",
+            name="ck_soil_batches_ingestion_source",
+        ),
     )
 
 

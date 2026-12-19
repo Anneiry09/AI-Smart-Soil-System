@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,6 +25,7 @@ class OwnedDeviceResponse(BaseModel):
     is_online: bool = False
     last_seen_at: Optional[datetime] = None
     claimed_at: Optional[datetime] = None
+    calibration_config: Dict[str, Any] = Field(default_factory=dict)
 
 
 class MyDevicesSummaryResponse(BaseModel):

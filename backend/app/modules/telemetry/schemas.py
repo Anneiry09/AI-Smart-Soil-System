@@ -296,6 +296,8 @@ class SoilBatchResponse(BaseModel):
     device_id: str
     control_epoch: int
     batch_seq: int
+    client_batch_uuid: Optional[str] = None
+    ingestion_source: str = "ONLINE_WIFI"
     mode: str
     zone_id: Optional[int] = None
     session_id: Optional[int] = None

@@ -47,6 +47,7 @@ def serialize_owned_device(device: Device, now: Optional[datetime] = None) -> Ow
         is_online=is_device_online(device.last_seen_at, now=now),
         last_seen_at=device.last_seen_at,
         claimed_at=device.claimed_at,
+        calibration_config=dict(device.calibration_config or {}),
     )
 
 
