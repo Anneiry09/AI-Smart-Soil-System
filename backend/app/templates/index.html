@@ -22,7 +22,7 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
   <!-- Daylight Botanical Theme -->
-  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261219b">
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261219c">
 </head>
 <body>
 
@@ -468,10 +468,10 @@
       </nav>
 
       <div class="header-actions">
-        <span class="user-chip" id="user-chip" hidden>
+        <button type="button" class="user-chip user-chip-btn" id="user-chip" title="Hồ sơ cá nhân &amp; Quyền riêng tư" hidden>
           <i class="fa-solid fa-circle-user" aria-hidden="true"></i>
           <span id="user-chip-name">Tài khoản</span>
-        </span>
+        </button>
         <div class="status-pill pill-offline" id="device-pill">
           <span class="status-dot dot-red" id="pill-dot"></span>
           <span id="pill-text">Đang kiểm tra kết nối</span>
@@ -1538,6 +1538,7 @@
                 <option value="SUSPENDED">Tạm khóa</option>
                 <option value="BANNED">Khóa vĩnh viễn</option>
                 <option value="UNVERIFIED">Chưa xác thực</option>
+                <option value="DELETED">Đã xóa (ẩn danh)</option>
               </select>
             </div>
             <div class="admin-filter-field">
@@ -1662,6 +1663,91 @@
           <i class="fa-solid fa-link" aria-hidden="true"></i> Kết nối
         </button>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL HỒ SƠ CÁ NHÂN & QUYỀN RIÊNG TƯ (Nghị định 13/2023/NĐ-CP) -->
+  <div id="profile-privacy-modal" class="pin-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title" hidden>
+    <div class="pin-modal-card profile-privacy-card">
+      <div class="pin-modal-head">
+        <div>
+          <h3 class="pin-modal-title" id="profile-modal-title">Hồ sơ &amp; Quyền riêng tư</h3>
+          <p class="pin-modal-sub">Thông tin tài khoản và quyền dữ liệu cá nhân theo Nghị định 13/2023/NĐ-CP.</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-icon btn-touch-48" id="btn-profile-modal-close" aria-label="Đóng hộp thoại hồ sơ">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+
+      <!-- Phần 1: Thông tin tài khoản -->
+      <section class="profile-privacy-section" aria-label="Thông tin tài khoản">
+        <div class="admin-drawer-section-title">
+          <i class="fa-solid fa-id-card" aria-hidden="true"></i> Thông tin tài khoản
+        </div>
+        <div class="admin-drawer-meta-grid profile-meta-grid" id="profile-meta-grid"></div>
+      </section>
+
+      <!-- Phần 2: Quyền dữ liệu cá nhân (Nghị định 13/2023/NĐ-CP) -->
+      <section class="profile-privacy-section" aria-label="Quyền dữ liệu cá nhân">
+        <div class="admin-drawer-section-title">
+          <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Quyền dữ liệu cá nhân (Nghị định 13/2023/NĐ-CP)
+        </div>
+        <div class="profile-policy-box">
+          <p>Hệ thống chỉ thu thập thông tin tài khoản, tọa độ vườn và số đo đất phục vụ giám sát &amp; chẩn đoán AI nông nghiệp.</p>
+          <p>Chúng tôi không bán hay chia sẻ dữ liệu cá nhân của bạn cho bên thứ ba. Bạn có quyền tải bản sao dữ liệu hoặc yêu cầu xóa vĩnh viễn tài khoản bất cứ lúc nào.</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-block btn-touch-48" id="btn-profile-export-data">
+          <i class="fa-solid fa-file-arrow-down" aria-hidden="true"></i> Tải bản sao dữ liệu cá nhân (.json)
+        </button>
+        <div class="admin-feedback" id="profile-privacy-feedback" role="status"></div>
+      </section>
+
+      <!-- Phần 3: Vùng nguy hiểm - Xóa tài khoản vĩnh viễn -->
+      <section class="profile-danger-zone" id="profile-delete-section" aria-label="Vùng nguy hiểm: Xóa tài khoản vĩnh viễn">
+        <div class="profile-danger-title">
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+          <span>Vùng nguy hiểm: Xóa tài khoản vĩnh viễn</span>
+        </div>
+        <ul class="profile-danger-list">
+          <li>Xóa sạch thông tin cá nhân (họ tên, email, SĐT, mật khẩu, liên kết Google) và giải phóng email/SĐT/Google để đăng ký mới.</li>
+          <li>Xóa toàn bộ vườn/lô canh tác, tọa độ GPS và chẩn đoán AI; tự động gỡ kết nối các máy ESP32 đang gắn về kho.</li>
+          <li>Thu hồi toàn bộ phiên đăng nhập trên Web và Mobile. Hành động này không thể khôi phục.</li>
+        </ul>
+
+        <label class="admin-checkbox-row profile-anon-optin">
+          <input type="checkbox" id="profile-delete-keep-anon" />
+          <span>Tôi tự nguyện cho phép ẩn danh 7 chỉ số cảm biến đất (sau khi xóa sạch tên, vườn và toàn bộ tọa độ GPS) để đóng góp cải thiện AI nông nghiệp.</span>
+        </label>
+
+        <div id="profile-delete-password-wrap">
+          <label class="field-label" for="profile-delete-password">Mật khẩu hiện tại</label>
+          <input type="password" id="profile-delete-password" class="geo-input" autocomplete="current-password" placeholder="Nhập mật khẩu hiện tại để xác nhận" />
+        </div>
+
+        <div id="profile-delete-otp-wrap" hidden>
+          <div class="profile-otp-row">
+            <button type="button" class="btn btn-secondary btn-block btn-touch-48" id="btn-profile-delete-send-otp">
+              <i class="fa-solid fa-envelope" aria-hidden="true"></i> Gửi mã OTP xác nhận tới email
+            </button>
+          </div>
+          <p class="auth-hint" id="profile-delete-otp-hint">Tài khoản đăng nhập qua Google cần mã OTP 6 chữ số gửi về email để xác nhận xóa.</p>
+          <div>
+            <label class="field-label" for="profile-delete-otp-input">Mã OTP 6 chữ số</label>
+            <input type="text" id="profile-delete-otp-input" class="geo-input auth-otp-input mono-code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" />
+          </div>
+        </div>
+
+        <div>
+          <label class="field-label" for="profile-delete-confirm-input">Nhập cụm từ <code>XOA TAI KHOAN</code> để xác nhận</label>
+          <input type="text" id="profile-delete-confirm-input" class="geo-input mono-code" autocomplete="off" spellcheck="false" placeholder="Nhập XOA TAI KHOAN" />
+        </div>
+
+        <div class="pin-modal-error" id="profile-delete-error" role="alert"></div>
+
+        <button type="button" class="btn btn-danger btn-block btn-touch-48" id="btn-profile-delete-submit" disabled>
+          <i class="fa-solid fa-trash-can" aria-hidden="true"></i> Xóa vĩnh viễn tài khoản
+        </button>
+      </section>
     </div>
   </div>
 
@@ -1877,15 +1963,15 @@
     <span>FastAPI, PostgreSQL 16 và cảm biến Modbus RTU</span>
   </footer>
 
-  <script src="/static/js/core.js?v=20261219b"></script>
-  <script src="/static/js/farmer_labels.js?v=20261219b"></script>
-  <script src="/static/js/telemetry.js?v=20261219b"></script>
-  <script src="/static/js/ai.js?v=20261219b"></script>
-  <script src="/static/js/map.js?v=20261219b"></script>
-  <script src="/static/js/wifi.js?v=20261219b"></script>
-  <script src="/static/js/landing.js?v=20261219b"></script>
-  <script src="/static/js/auth.js?v=20261219b"></script>
-  <script src="/static/js/admin_confirm.js?v=20261219b"></script>
-  <script src="/static/js/admin.js?v=20261219b"></script>
+  <script src="/static/js/core.js?v=20261219c"></script>
+  <script src="/static/js/farmer_labels.js?v=20261219c"></script>
+  <script src="/static/js/telemetry.js?v=20261219c"></script>
+  <script src="/static/js/ai.js?v=20261219c"></script>
+  <script src="/static/js/map.js?v=20261219c"></script>
+  <script src="/static/js/wifi.js?v=20261219c"></script>
+  <script src="/static/js/landing.js?v=20261219c"></script>
+  <script src="/static/js/auth.js?v=20261219c"></script>
+  <script src="/static/js/admin_confirm.js?v=20261219c"></script>
+  <script src="/static/js/admin.js?v=20261219c"></script>
 </body>
 </html>

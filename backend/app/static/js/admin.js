@@ -124,6 +124,9 @@
 
   function renderAccountStatusBadge(user) {
     const status = String((user && user.account_status) || (user && user.is_active === false ? 'SUSPENDED' : 'ACTIVE')).toUpperCase();
+    if (status === 'DELETED') {
+      return '<span class="metric-badge badge-neutral">Đã xóa</span>';
+    }
     if (status === 'BANNED') {
       return '<span class="metric-badge badge-danger">Khóa vĩnh viễn</span>';
     }
@@ -1019,7 +1022,8 @@
       const isSelf = Boolean(me && me.id === user.id);
       const isProtectedTarget = myRole === 'ADMIN' && (user.role === 'ADMIN' || user.role === 'SUPER_ADMIN');
       const status = String(user.account_status || (user.is_active === false ? 'SUSPENDED' : 'ACTIVE')).toUpperCase();
-      const isLocked = status === 'SUSPENDED' || status === 'BANNED' || !user.is_active;
+      const isDeleted = status === 'DELETED';
+      const isLocked = !isDeleted && (status === 'SUSPENDED' || status === 'BANNED' || !user.is_active);
 
       const badgesHtml = [
         renderRoleBadge(user.role),
@@ -1073,7 +1077,18 @@
           : '<p class="admin-empty">Chưa sở hữu thiết bị nào.</p>';
 
       let actionsSectionHtml = '';
-      if (isProtectedTarget) {
+      if (isDeleted) {
+        const deletedAtNote = user.deleted_at
+          ? ` Thời điểm xóa: <strong>${SD.escapeHtml(formatDateTime(user.deleted_at))}</strong>.`
+          : '';
+        actionsSectionHtml = `
+          <section class="admin-drawer-section">
+            <div class="admin-drawer-alert">
+              Tài khoản này đã được xóa và ẩn danh hóa PII.${deletedAtNote}
+            </div>
+          </section>
+        `;
+      } else if (isProtectedTarget) {
         actionsSectionHtml = `
           <section class="admin-drawer-section">
             <div class="admin-drawer-alert is-warning">
@@ -1122,6 +1137,11 @@
           ? '<button type="button" class="btn btn-secondary btn-sm" id="btn-drawer-force-logout"><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i> Buộc đăng xuất</button>'
           : '';
 
+        const deleteUserBtn =
+          myRole === 'SUPER_ADMIN' && !isSelf && status !== 'DELETED'
+            ? '<button type="button" class="btn btn-danger btn-sm" id="btn-drawer-delete-user"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Xóa tài khoản</button>'
+            : '';
+
         actionsSectionHtml = `
           <section class="admin-drawer-section">
             <div class="admin-drawer-section-title">
@@ -1134,6 +1154,7 @@
               ${promoteBtn}
               ${forceLogoutBtn}
               ${lockButtons.join('')}
+              ${deleteUserBtn}
             </div>
 
             <div class="admin-drawer-inline-control">
@@ -1250,6 +1271,9 @@
           });
           drawerEl.querySelector('#btn-drawer-unlock-user')?.addEventListener('click', () => {
             handleUnlockUser(user);
+          });
+          drawerEl.querySelector('#btn-drawer-delete-user')?.addEventListener('click', () => {
+            handleDeleteUser(user);
           });
           drawerEl.querySelectorAll('button[data-drawer-open-device]').forEach((btn) => {
             btn.addEventListener('click', () => {
@@ -1521,6 +1545,57 @@
       setFeedback('admin-drawer-feedback', 'Đã mở khóa tài khoản thành công.', 'ok');
     } catch (_) {
       setFeedback('admin-drawer-feedback', 'Lỗi kết nối khi mở khóa tài khoản.', 'err');
+    }
+  }
+
+  async function handleDeleteUser(user) {
+    const confirmed = await SD.adminUi.confirmDanger({
+      tier: 2,
+      title: 'Xóa vĩnh viễn & ẩn danh hóa tài khoản',
+      message: `Bạn sắp xóa vĩnh viễn và ẩn danh hóa toàn bộ dữ liệu cá nhân của tài khoản ${user.email}.`,
+      impactLines: [
+        'Tự động gỡ kết nối toàn bộ thiết bị ESP32 đang gắn về kho.',
+        'Xóa sạch PII (email, SĐT, họ tên, mật khẩu, liên kết Google) và giải phóng để đăng ký lại.',
+        'Xóa sạch toàn bộ vườn, lô, tọa độ GPS, bản ghi đo và chẩn đoán AI của tài khoản.',
+        'Hành động không thể hoàn tác.',
+      ],
+      confirmLabel: 'Xóa vĩnh viễn tài khoản',
+      confirmTone: 'danger',
+      requireReason: true,
+      reasonLabel: 'Lý do xóa tài khoản (bắt buộc)',
+      reasonPlaceholder: 'Ví dụ: Xóa theo yêu cầu của khách hàng theo Nghị định 13/2023/NĐ-CP',
+      expectedMatchText: user.email,
+      matchLabel: 'Nhập chính xác email tài khoản để xác nhận xóa',
+    });
+    if (!confirmed.confirmed) return;
+
+    try {
+      const res = await SD.authFetch(`/api/v1/admin/users/${encodeURIComponent(user.id)}/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reason: confirmed.reason,
+          keep_anonymized_soil_data: false,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setFeedback('admin-drawer-feedback', parseError(data, 'Không thể xóa tài khoản.'), 'err');
+        return;
+      }
+      SD.adminUi.closeDrawer();
+      const tasks = [fetchOverviewAndActivity(), fetchUsersList()];
+      if (SD.hasRole(['SUPER_ADMIN'])) {
+        tasks.push(fetchAdminsList());
+      }
+      await Promise.all(tasks);
+      setFeedback(
+        'admin-users-feedback',
+        (data && data.message) || `Đã xóa vĩnh viễn và ẩn danh hóa tài khoản ${user.email}.`,
+        'ok'
+      );
+    } catch (_) {
+      setFeedback('admin-drawer-feedback', 'Lỗi kết nối khi xóa tài khoản.', 'err');
     }
   }
 

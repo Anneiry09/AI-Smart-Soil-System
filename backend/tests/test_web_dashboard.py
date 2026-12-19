@@ -633,7 +633,7 @@ def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
 
 def test_web_auth_otp_forgot_password_and_google_contracts(client):
     html = client.get("/").text
-    assert "/static/css/dashboard.css?v=20261219b" in html
+    assert "/static/css/dashboard.css?v=20261219c" in html
     for script in (
         "core.js",
         "farmer_labels.js",
@@ -646,7 +646,7 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         "admin_confirm.js",
         "admin.js",
     ):
-        assert f"/static/js/{script}?v=20261219b" in html, f"Chưa bump cache-busting cho {script}"
+        assert f"/static/js/{script}?v=20261219c" in html, f"Chưa bump cache-busting cho {script}"
 
     assert 'id="auth-tab-register"' in html
     assert ">Tạo tài khoản<" in html[html.index('id="auth-tab-register"'):html.index('id="auth-tab-register"') + 120]
@@ -792,7 +792,7 @@ def test_web_rbac_reset_deeplink_drawer_and_danger_confirm_contracts(client):
 
     assert re.search(r'id="admin-detail-drawer-backdrop"[^>]*\bhidden\b', html)
     assert re.search(r'id="admin-danger-modal"[^>]*\bhidden\b', html)
-    assert html.index("/static/js/admin_confirm.js?v=20261219b") < html.index("/static/js/admin.js?v=20261219b")
+    assert html.index("/static/js/admin_confirm.js?v=20261219c") < html.index("/static/js/admin.js?v=20261219c")
 
     confirm_res = client.get("/static/js/admin_confirm.js")
     assert confirm_res.status_code == 200
@@ -911,4 +911,134 @@ def test_web_admin_five_subtabs_filters_activity_and_no_native_dialogs(client):
         ".admin-user-modal-card",
     ):
         assert selector in css, f"Thiếu CSS Admin 5 sub-tab: {selector}"
+
+
+def test_web_profile_privacy_modal_and_super_admin_delete_contracts(client):
+    html = client.get("/").text
+
+    # #user-chip là button tương tác mở modal Hồ sơ & Quyền riêng tư
+    assert re.search(
+        r'<button[^>]+class="user-chip user-chip-btn"[^>]+id="user-chip"[^>]*\bhidden\b',
+        html,
+    ), "#user-chip phải là <button class='user-chip user-chip-btn' hidden>"
+    assert 'id="user-chip-name"' in html
+
+    # Bộ lọc trạng thái Admin có tùy chọn DELETED
+    assert '<option value="DELETED">' in html
+
+    # Tất cả ID mới của #profile-privacy-modal
+    for token in (
+        'id="profile-privacy-modal"',
+        'id="btn-profile-modal-close"',
+        'id="profile-meta-grid"',
+        'id="btn-profile-export-data"',
+        'id="profile-privacy-feedback"',
+        'id="profile-delete-section"',
+        'id="profile-delete-keep-anon"',
+        'id="profile-delete-password-wrap"',
+        'id="profile-delete-password"',
+        'id="profile-delete-otp-wrap"',
+        'id="btn-profile-delete-send-otp"',
+        'id="profile-delete-otp-input"',
+        'id="profile-delete-otp-hint"',
+        'id="profile-delete-confirm-input"',
+        'id="profile-delete-error"',
+        'id="btn-profile-delete-submit"',
+        "XOA TAI KHOAN",
+        "13/2023/NĐ-CP",
+    ):
+        assert token in html, f"Thiếu phần tử hồ sơ/quyền riêng tư trong index.html: {token}"
+
+    assert re.search(r'id="profile-privacy-modal"[^>]*\brole="dialog"', html)
+    assert re.search(r'id="profile-privacy-modal"[^>]*\baria-modal="true"', html)
+    assert re.search(r'id="profile-privacy-modal"[^>]*\bhidden\b', html)
+    assert re.search(r'id="profile-delete-otp-wrap"[^>]*\bhidden\b', html)
+    assert re.search(r'id="btn-profile-delete-submit"[^>]*\bdisabled\b', html)
+
+    # Checkbox opt-in ẩn danh dữ liệu đất TUYỆT ĐỐI KHÔNG được tick sẵn
+    anon_input_match = re.search(r'<input[^>]*id="profile-delete-keep-anon"[^>]*>', html)
+    assert anon_input_match is not None
+    assert "checked" not in anon_input_match.group(0).lower(), (
+        "#profile-delete-keep-anon không được có thuộc tính checked mặc định"
+    )
+
+    auth_js = client.get("/static/js/auth.js").text
+    for symbol in (
+        "/api/v1/auth/me/export-data",
+        "/api/v1/auth/me/delete-otp",
+        "/api/v1/auth/me/delete",
+        "smartsoil-personal-data.json",
+        "XOA TAI KHOAN",
+        "keep_anonymized_soil_data",
+        "openProfileModal",
+        "closeProfileModal",
+        "SD.escapeHtml",
+        "SD.stopDashboard()",
+        "SD.clearSession()",
+        "resetClientUiState()",
+    ):
+        assert symbol in auth_js, f"Thiếu symbol profile/delete trong auth.js: {symbol}"
+
+    reset_fn_pos = auth_js.index("function resetClientUiState()")
+    reset_fn_end = auth_js.index("function showAuthScreen", reset_fn_pos)
+    assert "closeProfileModal()" in auth_js[reset_fn_pos:reset_fn_end], (
+        "resetClientUiState() phải gọi closeProfileModal()"
+    )
+
+    # Không dùng native dialog trong luồng hồ sơ/xóa tài khoản của auth.js
+    profile_block_start = auth_js.index("function setProfileFeedback")
+    profile_block_end = auth_js.index("async function handleClaimSubmit", profile_block_start)
+    profile_block = auth_js[profile_block_start:profile_block_end]
+    for native_dialog in ("window.confirm", "window.prompt", "window.alert"):
+        assert native_dialog not in profile_block, (
+            f"Luồng hồ sơ/xóa tài khoản trong auth.js không được dùng {native_dialog}"
+        )
+
+    admin_js = client.get("/static/js/admin.js").text
+    for symbol in (
+        "status === 'DELETED'",
+        "Đã xóa",
+        "Tài khoản này đã được xóa và ẩn danh hóa PII.",
+        "btn-drawer-delete-user",
+        "handleDeleteUser",
+        "/delete",
+        "keep_anonymized_soil_data: false",
+        "SD.adminUi.confirmDanger",
+        "SD.adminUi.closeDrawer()",
+    ):
+        assert symbol in admin_js, f"Thiếu symbol xóa user / DELETED trong admin.js: {symbol}"
+
+    for native_dialog in ("window.confirm", "window.prompt", "window.alert"):
+        assert native_dialog not in admin_js, f"admin.js không được dùng {native_dialog}"
+
+    css = client.get("/static/css/dashboard.css").text
+    for selector in (
+        ".user-chip-btn",
+        ".profile-privacy-card",
+        ".profile-policy-box",
+        ".profile-danger-zone",
+    ):
+        assert selector in css, f"Thiếu CSS hồ sơ/quyền riêng tư: {selector}"
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        js_dir = STATIC_DIR / "js"
+        for name in (
+            "core.js",
+            "farmer_labels.js",
+            "telemetry.js",
+            "ai.js",
+            "map.js",
+            "wifi.js",
+            "landing.js",
+            "auth.js",
+            "admin_confirm.js",
+            "admin.js",
+        ):
+            proc = subprocess.run(
+                [node_bin, "--check", str(js_dir / name)],
+                capture_output=True,
+                text=True,
+            )
+            assert proc.returncode == 0, f"Lỗi cú pháp JS ở {name}: {proc.stderr}"
 

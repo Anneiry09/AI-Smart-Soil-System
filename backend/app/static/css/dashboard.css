@@ -5028,3 +5028,110 @@ body.admin-overlay-open {
   }
 }
 
+/* ==========================================================================
+   USER PROFILE & PRIVACY MODAL (Decree 13/2023/ND-CP)
+   ========================================================================== */
+
+.user-chip-btn {
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.user-chip-btn:hover {
+  background: var(--surface-elevated);
+  border-color: var(--accent-botanical);
+  color: var(--accent-botanical);
+}
+
+.user-chip-btn:focus-visible {
+  outline: 2px solid var(--accent-botanical);
+  outline-offset: 2px;
+}
+
+.profile-privacy-card {
+  max-width: 600px;
+  max-height: 90vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.profile-privacy-section {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.profile-policy-box {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.profile-policy-box p {
+  margin: 0;
+}
+
+.profile-danger-zone {
+  background: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.profile-danger-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--status-danger-ink);
+}
+
+.profile-danger-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--status-danger-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.profile-anon-optin {
+  align-items: flex-start;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+.profile-anon-optin input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.profile-otp-row {
+  margin-bottom: 6px;
+}
+
+

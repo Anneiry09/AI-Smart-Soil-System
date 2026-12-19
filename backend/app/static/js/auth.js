@@ -35,6 +35,10 @@
   let initialized = false;
   let isAuthSubmitting = false;
   let isClaimSubmitting = false;
+  let isProfileExporting = false;
+  let isProfileDeleting = false;
+  let isProfileOtpSending = false;
+  let profileDeleteOtpTimerId = null;
   let authConfig = { ...DEFAULT_AUTH_CONFIG };
   let authConfigLoaded = false;
   let currentAuthMode = 'login';
@@ -378,6 +382,7 @@
     clearResendCountdown();
     pendingOtp = null;
     closeClaimModal();
+    closeProfileModal();
     if (SD.telemetry && typeof SD.telemetry.resetState === 'function') {
       SD.telemetry.resetState();
     }
@@ -392,7 +397,7 @@
     }
   }
 
-  function showAuthScreen(noticeMessage) {
+  function showAuthScreen(noticeMessage, isSuccessNotice) {
     const authScreen = document.getElementById('auth-screen');
     const appHeader = document.getElementById('app-header');
     const appMain = document.getElementById('app-main');
@@ -412,11 +417,13 @@
     if (adminPanel) adminPanel.hidden = true;
     if (userChip) userChip.hidden = true;
 
+    const targetFeedbackId = isSuccessNotice ? 'login-notice' : 'login-error';
+
     if (SD.landing && typeof SD.landing.showLanding === 'function') {
       SD.landing.showLanding({ isAuthed: false });
       if (noticeMessage) {
         SD.landing.openAuthModal('login');
-        setErrorText('login-error', noticeMessage);
+        setErrorText(targetFeedbackId, noticeMessage);
       } else {
         SD.landing.closeAuthModal();
       }
@@ -426,7 +433,7 @@
     if (authScreen) authScreen.hidden = false;
     switchAuthMode('login');
     if (noticeMessage) {
-      setErrorText('login-error', noticeMessage);
+      setErrorText(targetFeedbackId, noticeMessage);
     }
   }
 
@@ -1055,6 +1062,313 @@
     setErrorText('claim-error', '');
   }
 
+  function setProfileFeedback(message, tone) {
+    const el = document.getElementById('profile-privacy-feedback');
+    if (!el) return;
+    el.textContent = message || '';
+    el.className = 'admin-feedback';
+    if (tone === 'ok') el.classList.add('is-ok');
+    else if (tone === 'err') el.classList.add('is-err');
+    else if (tone === 'warn') el.classList.add('is-warn');
+  }
+
+  function clearProfileDeleteOtpCountdown() {
+    if (profileDeleteOtpTimerId !== null) {
+      window.clearInterval(profileDeleteOtpTimerId);
+      profileDeleteOtpTimerId = null;
+    }
+    const btn = document.getElementById('btn-profile-delete-send-otp');
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="fa-solid fa-envelope" aria-hidden="true"></i> Gửi mã OTP xác nhận tới email';
+    }
+  }
+
+  function startProfileDeleteOtpCountdown(seconds) {
+    clearProfileDeleteOtpCountdown();
+    const btn = document.getElementById('btn-profile-delete-send-otp');
+    let remaining = Math.ceil(Number(seconds) || 0);
+    if (!btn || remaining <= 0) return;
+
+    btn.disabled = true;
+    btn.textContent = `Gửi lại mã OTP (${remaining}s)`;
+    profileDeleteOtpTimerId = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearProfileDeleteOtpCountdown();
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = `Gửi lại mã OTP (${remaining}s)`;
+    }, 1000);
+  }
+
+  function isProfilePasswordMode() {
+    const user = SD.getCurrentUser();
+    return !(user && user.has_password === false);
+  }
+
+  function renderProfileMetadata() {
+    const grid = document.getElementById('profile-meta-grid');
+    const user = SD.getCurrentUser();
+    if (!grid || !user) return;
+
+    const role = typeof SD.getUserRole === 'function' ? SD.getUserRole() : String(user.role || 'USER').toUpperCase();
+    const roleLabel = ROLE_LABELS[role] || 'Người dùng';
+    const verifyParts = [user.email_verified ? 'Email đã xác thực' : 'Email chưa xác thực'];
+    if (user.phone) {
+      verifyParts.push(user.phone_verified ? 'SĐT đã xác thực' : 'SĐT chưa xác thực');
+    }
+    const googleStatus =
+      user.has_google === true || user.has_password === false ? 'Đã liên kết Google' : 'Chưa liên kết';
+    const summary = typeof SD.getDeviceSummary === 'function' ? SD.getDeviceSummary() : null;
+    const deviceCount = Array.isArray(summary && summary.devices) ? summary.devices.length : 0;
+
+    grid.innerHTML = `
+      <div class="admin-drawer-meta-item">
+        <span class="admin-drawer-meta-label">Họ và tên</span>
+        <span class="admin-drawer-meta-value">${SD.escapeHtml(user.full_name || '---')}</span>
+      </div>
+      <div class="admin-drawer-meta-item">
+        <span class="admin-drawer-meta-label">Vai trò</span>
+        <span class="admin-drawer-meta-value">${SD.escapeHtml(roleLabel)}</span>
+      </div>
+      <div class="admin-drawer-meta-item admin-drawer-meta-item-full">
+        <span class="admin-drawer-meta-label">Email</span>
+        <span class="admin-drawer-meta-value">${SD.escapeHtml(user.email || '---')}</span>
+      </div>
+      <div class="admin-drawer-meta-item">
+        <span class="admin-drawer-meta-label">Số điện thoại</span>
+        <span class="admin-drawer-meta-value mono-code">${SD.escapeHtml(user.phone || 'Chưa cập nhật')}</span>
+      </div>
+      <div class="admin-drawer-meta-item">
+        <span class="admin-drawer-meta-label">Thiết bị đang sở hữu</span>
+        <span class="admin-drawer-meta-value tabular-nums">${SD.escapeHtml(deviceCount)}</span>
+      </div>
+      <div class="admin-drawer-meta-item">
+        <span class="admin-drawer-meta-label">Trạng thái xác thực</span>
+        <span class="admin-drawer-meta-value">${SD.escapeHtml(verifyParts.join(' · '))}</span>
+      </div>
+      <div class="admin-drawer-meta-item">
+        <span class="admin-drawer-meta-label">Liên kết Google</span>
+        <span class="admin-drawer-meta-value">${SD.escapeHtml(googleStatus)}</span>
+      </div>
+    `;
+  }
+
+  function syncProfileDeleteSubmitState() {
+    const submitBtn = document.getElementById('btn-profile-delete-submit');
+    if (!submitBtn) return;
+
+    const confirmVal = (document.getElementById('profile-delete-confirm-input')?.value || '').trim().toUpperCase();
+    const confirmOk = confirmVal === 'XOA TAI KHOAN';
+
+    let authOk = false;
+    if (isProfilePasswordMode()) {
+      const password = document.getElementById('profile-delete-password')?.value || '';
+      authOk = password.length >= 1;
+    } else {
+      const otpCode = (document.getElementById('profile-delete-otp-input')?.value || '').trim();
+      authOk = /^\d{6}$/.test(otpCode);
+    }
+
+    submitBtn.disabled = !(confirmOk && authOk) || isProfileDeleting;
+  }
+
+  function openProfileModal() {
+    const user = SD.getCurrentUser();
+    const modal = document.getElementById('profile-privacy-modal');
+    if (!user || !modal) return;
+
+    renderProfileMetadata();
+    setProfileFeedback('', '');
+    setErrorText('profile-delete-error', '');
+
+    const keepAnonEl = document.getElementById('profile-delete-keep-anon');
+    const pwEl = document.getElementById('profile-delete-password');
+    const otpEl = document.getElementById('profile-delete-otp-input');
+    const confirmEl = document.getElementById('profile-delete-confirm-input');
+    const pwWrap = document.getElementById('profile-delete-password-wrap');
+    const otpWrap = document.getElementById('profile-delete-otp-wrap');
+    const otpHint = document.getElementById('profile-delete-otp-hint');
+
+    if (keepAnonEl) keepAnonEl.checked = false;
+    if (pwEl) pwEl.value = '';
+    if (otpEl) otpEl.value = '';
+    if (confirmEl) confirmEl.value = '';
+    if (otpHint) {
+      otpHint.textContent = 'Tài khoản đăng nhập qua Google cần mã OTP 6 chữ số gửi về email để xác nhận xóa.';
+    }
+
+    const passwordMode = isProfilePasswordMode();
+    if (pwWrap) pwWrap.hidden = !passwordMode;
+    if (otpWrap) otpWrap.hidden = passwordMode;
+
+    syncProfileDeleteSubmitState();
+    modal.hidden = false;
+    const closeBtn = document.getElementById('btn-profile-modal-close');
+    if (closeBtn) {
+      window.setTimeout(() => closeBtn.focus(), 40);
+    }
+  }
+
+  function closeProfileModal() {
+    clearProfileDeleteOtpCountdown();
+    const modal = document.getElementById('profile-privacy-modal');
+    if (modal) modal.hidden = true;
+    const keepAnonEl = document.getElementById('profile-delete-keep-anon');
+    const pwEl = document.getElementById('profile-delete-password');
+    const otpEl = document.getElementById('profile-delete-otp-input');
+    const confirmEl = document.getElementById('profile-delete-confirm-input');
+    if (keepAnonEl) keepAnonEl.checked = false;
+    if (pwEl) pwEl.value = '';
+    if (otpEl) otpEl.value = '';
+    if (confirmEl) confirmEl.value = '';
+    setProfileFeedback('', '');
+    setErrorText('profile-delete-error', '');
+    syncProfileDeleteSubmitState();
+  }
+
+  async function handleProfileExportData() {
+    if (isProfileExporting) return;
+    isProfileExporting = true;
+    const btn = document.getElementById('btn-profile-export-data');
+    if (btn) btn.disabled = true;
+    setProfileFeedback('Đang tạo bản sao dữ liệu cá nhân…', '');
+
+    try {
+      const res = await SD.authFetch('/api/v1/auth/me/export-data');
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        setProfileFeedback(parseErrorMessage(errData, 'Không thể tải bản sao dữ liệu cá nhân.'), 'err');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'smartsoil-personal-data.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setProfileFeedback('Đã tải xuống bản sao dữ liệu cá nhân (smartsoil-personal-data.json).', 'ok');
+    } catch (_) {
+      setProfileFeedback('Không thể kết nối máy chủ để tải dữ liệu cá nhân.', 'err');
+    } finally {
+      isProfileExporting = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleProfileSendDeleteOtp() {
+    if (isProfileOtpSending) return;
+    isProfileOtpSending = true;
+    setErrorText('profile-delete-error', '');
+    const btn = document.getElementById('btn-profile-delete-send-otp');
+    if (btn) btn.disabled = true;
+    let countdownStarted = false;
+
+    try {
+      const res = await SD.authFetch('/api/v1/auth/me/delete-otp', {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 429) {
+        const retryAfter = Number.parseInt(res.headers.get('Retry-After') || '0', 10);
+        startProfileDeleteOtpCountdown(retryAfter > 0 ? retryAfter : 60);
+        countdownStarted = true;
+        setErrorText('profile-delete-error', parseErrorMessage(data, 'Vui lòng đợi trước khi gửi lại mã OTP.'));
+        return;
+      }
+      if (!res.ok) {
+        setErrorText('profile-delete-error', parseErrorMessage(data, 'Không thể gửi mã OTP xác nhận xóa tài khoản.'));
+        return;
+      }
+      const hint = document.getElementById('profile-delete-otp-hint');
+      if (hint) {
+        const expireMinutes = Math.max(1, Math.round((Number(data && data.expires_in_seconds) || 300) / 60));
+        hint.textContent =
+          (data && data.message) ||
+          `Mã OTP 6 chữ số đã được gửi tới ${(data && data.masked_destination) || 'email của bạn'} (hiệu lực ${expireMinutes} phút).`;
+      }
+      startProfileDeleteOtpCountdown((data && data.resend_after_seconds) || 60);
+      countdownStarted = true;
+      const otpInput = document.getElementById('profile-delete-otp-input');
+      if (otpInput) {
+        window.setTimeout(() => otpInput.focus(), 40);
+      }
+    } catch (_) {
+      setErrorText('profile-delete-error', 'Không thể kết nối máy chủ để gửi mã OTP.');
+    } finally {
+      isProfileOtpSending = false;
+      if (btn && !countdownStarted) btn.disabled = false;
+    }
+  }
+
+  async function handleProfileDeleteSubmit() {
+    if (isProfileDeleting) return;
+
+    const confirmVal = (document.getElementById('profile-delete-confirm-input')?.value || '').trim();
+    if (confirmVal.toUpperCase() !== 'XOA TAI KHOAN') {
+      setErrorText('profile-delete-error', 'Vui lòng nhập chính xác cụm từ XOA TAI KHOAN để xác nhận.');
+      return;
+    }
+
+    const passwordMode = isProfilePasswordMode();
+    const password = document.getElementById('profile-delete-password')?.value || '';
+    const otpCode = (document.getElementById('profile-delete-otp-input')?.value || '').trim();
+    if (passwordMode && password.length < 1) {
+      setErrorText('profile-delete-error', 'Vui lòng nhập mật khẩu hiện tại để xác nhận.');
+      return;
+    }
+    if (!passwordMode && !/^\d{6}$/.test(otpCode)) {
+      setErrorText('profile-delete-error', 'Vui lòng nhập đúng mã OTP gồm 6 chữ số.');
+      return;
+    }
+
+    isProfileDeleting = true;
+    setErrorText('profile-delete-error', '');
+    syncProfileDeleteSubmitState();
+
+    const payload = {
+      confirmation_text: confirmVal,
+      keep_anonymized_soil_data: Boolean(document.getElementById('profile-delete-keep-anon')?.checked),
+    };
+    if (passwordMode) {
+      payload.password = password;
+    } else {
+      payload.otp_code = otpCode;
+    }
+
+    try {
+      const res = await SD.authFetch('/api/v1/auth/me/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setErrorText('profile-delete-error', parseErrorMessage(data, 'Không thể xóa tài khoản. Vui lòng thử lại.'));
+        return;
+      }
+
+      closeProfileModal();
+      if (typeof SD.stopDashboard === 'function') {
+        SD.stopDashboard();
+      }
+      SD.clearSession();
+      SD.setDeviceSummary({ devices: [], has_historical_data: false });
+      resetClientUiState();
+      showAuthScreen('Tài khoản và dữ liệu cá nhân đã được xóa vĩnh viễn.', true);
+    } catch (_) {
+      setErrorText('profile-delete-error', 'Không thể kết nối máy chủ để xóa tài khoản.');
+    } finally {
+      isProfileDeleting = false;
+      syncProfileDeleteSubmitState();
+    }
+  }
+
   async function handleClaimSubmit() {
     if (isClaimSubmitting) return;
     const input = document.getElementById('claim-code-input');
@@ -1252,8 +1566,31 @@
         closeClaimModal();
       }
     });
+
+    document.getElementById('user-chip')?.addEventListener('click', openProfileModal);
+    document.getElementById('btn-profile-modal-close')?.addEventListener('click', closeProfileModal);
+    document.getElementById('profile-privacy-modal')?.addEventListener('click', (e) => {
+      if (e.target && e.target.id === 'profile-privacy-modal') {
+        closeProfileModal();
+      }
+    });
+    document.getElementById('btn-profile-export-data')?.addEventListener('click', handleProfileExportData);
+    document.getElementById('btn-profile-delete-send-otp')?.addEventListener('click', handleProfileSendDeleteOtp);
+    document.getElementById('profile-delete-otp-input')?.addEventListener('input', (e) => {
+      sanitizeOtpInput(e);
+      syncProfileDeleteSubmitState();
+    });
+    document.getElementById('profile-delete-password')?.addEventListener('input', syncProfileDeleteSubmitState);
+    document.getElementById('profile-delete-confirm-input')?.addEventListener('input', syncProfileDeleteSubmitState);
+    document.getElementById('btn-profile-delete-submit')?.addEventListener('click', handleProfileDeleteSubmit);
+
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        const profileModal = document.getElementById('profile-privacy-modal');
+        if (profileModal && !profileModal.hidden) {
+          closeProfileModal();
+          return;
+        }
         const modal = document.getElementById('claim-modal');
         if (modal && !modal.hidden) closeClaimModal();
       }
@@ -1341,6 +1678,8 @@
     loadMyDevices,
     openClaimModal,
     closeClaimModal,
+    openProfileModal,
+    closeProfileModal,
     switchAuthMode,
     renderDeviceOwnershipState,
     handleResetDeepLinkIfPresent,
