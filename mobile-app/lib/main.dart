@@ -100,11 +100,14 @@ class _AuthGateState extends State<_AuthGate> {
       }
     } catch (_) {
       final cachedUser = await ApiService.storage.readUser();
-      final stillHasToken = await ApiService.storage.readAccessToken();
+      final stillHasAccess = await ApiService.storage.readAccessToken();
+      final stillHasRefresh = await ApiService.storage.readRefreshToken();
+      final hasOfflineSession =
+          (stillHasAccess != null && stillHasAccess.isNotEmpty) ||
+              (stillHasRefresh != null && stillHasRefresh.isNotEmpty);
       if (mounted) {
         setState(() {
-          _currentUser =
-              (stillHasToken != null && stillHasToken.isNotEmpty) ? cachedUser : null;
+          _currentUser = hasOfflineSession ? cachedUser : null;
           _checkingSession = false;
         });
       }

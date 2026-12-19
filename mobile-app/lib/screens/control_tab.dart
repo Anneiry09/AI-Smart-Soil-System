@@ -41,6 +41,11 @@ class ControlTab extends StatelessWidget {
     bool confirmDisconnect,
   )? onWifiCommand;
   final Future<void> Function() onRefresh;
+  final bool isOfflineMode;
+  final int offlinePendingCount;
+  final int offlineRejectedCount;
+  final VoidCallback? onMeasureOfflineBle;
+  final VoidCallback? onOpenOfflineQueue;
 
   const ControlTab({
     super.key,
@@ -67,6 +72,11 @@ class ControlTab extends StatelessWidget {
     required this.onDeviceCommand,
     this.onWifiCommand,
     required this.onRefresh,
+    this.isOfflineMode = false,
+    this.offlinePendingCount = 0,
+    this.offlineRejectedCount = 0,
+    this.onMeasureOfflineBle,
+    this.onOpenOfflineQueue,
   });
 
   Widget _buildDeviceOwnershipCard(BuildContext context) {
@@ -212,6 +222,79 @@ class ControlTab extends StatelessWidget {
     );
   }
 
+  Widget _buildOfflineBleCard(BuildContext context) {
+    final totalQueueCount = offlinePendingCount + offlineRejectedCount;
+    return SurfaceCard(
+      padding: const EdgeInsets.all(14),
+      backgroundColor: isOfflineMode ? AppColors.warningBg : AppColors.surface,
+      accentBorderLeft: isOfflineMode ? AppColors.warningDot : AppColors.water,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.bluetooth_audio_rounded,
+                color: isOfflineMode ? AppColors.warningDot : AppColors.water,
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Đo ngoài rẫy không cần mạng (BLE)',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.inkPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Kết nối trực tiếp máy đo qua Bluetooth, lưu tạm trên điện thoại và tự động đồng bộ khi có sóng 4G/Wi-Fi.',
+            style: TextStyle(
+              fontSize: 13,
+              color: AppColors.inkSecondary,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 12),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              minimumSize: const Size(double.infinity, 48),
+              backgroundColor: AppColors.botanical,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: onMeasureOfflineBle,
+            icon: const Icon(Icons.bluetooth_searching_rounded, size: 20),
+            label: const Text('Đo 1 điểm (Offline BLE)'),
+          ),
+          if (totalQueueCount > 0 && onOpenOfflineQueue != null) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 44),
+                foregroundColor: offlineRejectedCount > 0
+                    ? AppColors.dangerInk
+                    : AppColors.inkPrimary,
+                side: BorderSide(
+                  color: offlineRejectedCount > 0
+                      ? AppColors.dangerBorder
+                      : AppColors.borderStrong,
+                ),
+              ),
+              onPressed: onOpenOfflineQueue,
+              icon: const Icon(Icons.cloud_sync_rounded, size: 18),
+              label: Text('Hàng đợi đồng bộ ($totalQueueCount)'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return RefreshIndicator(
@@ -223,6 +306,10 @@ class ControlTab extends StatelessWidget {
         children: [
           if (!hasActiveDevice || ownedDevices.isNotEmpty || onPairDevice != null || onUnbindDevice != null) ...[
             _buildDeviceOwnershipCard(context),
+            const SizedBox(height: 16),
+          ],
+          if (hasActiveDevice) ...[
+            _buildOfflineBleCard(context),
             const SizedBox(height: 16),
           ],
           Esp32ControlCard(

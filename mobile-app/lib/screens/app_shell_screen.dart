@@ -4,15 +4,21 @@ import 'package:flutter/services.dart';
 import '../models/ai_recommendation.dart';
 import '../models/auth_models.dart';
 import '../models/device_control.dart';
+import '../models/offline_models.dart';
 import '../models/soil_data.dart';
 import '../models/survey_map.dart';
 import '../models/wifi_management.dart';
 import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
+import '../services/ble_soil_service.dart';
 import '../services/gps_session_collector.dart';
+import '../services/offline_local_store.dart';
+import '../services/offline_sync_manager.dart';
 import '../theme/app_theme.dart';
 import '../utils/farmer_labels.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/offline_ble_sheet.dart';
+import '../widgets/offline_queue_sheet.dart';
 import '../widgets/pin_confirmation_sheet.dart';
 import 'control_tab.dart';
 import 'device_claim_screen.dart';
@@ -33,6 +39,9 @@ class AppShellScreen extends StatefulWidget {
   final WifiOverview? initialWifiOverview;
   final List<SoilData>? initialHistory;
   final List<RawSoilData>? initialRawHistory;
+  final OfflineLocalStore? offlineStore;
+  final OfflineSyncManager? syncManager;
+  final BleSoilService? bleService;
 
   const AppShellScreen({
     super.key,
@@ -47,6 +56,9 @@ class AppShellScreen extends StatefulWidget {
     this.initialWifiOverview,
     this.initialHistory,
     this.initialRawHistory,
+    this.offlineStore,
+    this.syncManager,
+    this.bleService,
   });
 
   @override
@@ -97,6 +109,36 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   bool _gpsAvailable = true;
   bool _isAutoRefresh = true;
   final Set<String> _completedActionKeys = {};
+  late final OfflineLocalStore _offlineStore;
+  OfflineSyncManager? _syncManager;
+  bool _ownsSyncManager = false;
+  bool _isOfflineMode = false;
+  List<OfflineBatchRecord> _offlineQueue = [];
+
+  int get _offlinePendingCount => _offlineQueue
+      .where(
+        (b) =>
+            b.status == OfflineBatchStatus.pending ||
+            b.status == OfflineBatchStatus.syncing ||
+            b.status == OfflineBatchStatus.failed,
+      )
+      .length;
+
+  int get _offlineRejectedCount => _offlineQueue
+      .where((b) => b.status == OfflineBatchStatus.rejectedOwnership)
+      .length;
+
+  int get _offlineAttentionCount =>
+      _offlinePendingCount + _offlineRejectedCount;
+
+  OfflineBatchRecord? get _latestUnsyncedOfflineBatch {
+    final unsynced = _offlineQueue
+        .where((b) => b.status != OfflineBatchStatus.synced)
+        .toList();
+    if (unsynced.isEmpty) return null;
+    unsynced.sort((a, b) => b.measuredAtUtc.compareTo(a.measuredAtUtc));
+    return unsynced.first;
+  }
 
   bool get _hasActiveDevice =>
       _activeDeviceId != null && _activeDeviceId!.isNotEmpty;
@@ -113,6 +155,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _offlineStore = widget.offlineStore ?? OfflineLocalStore();
     _ownedDevices = List<OwnedDevice>.from(widget.initialOwnedDevices ?? const []);
     _hasHistoricalData = widget.initialHasHistoricalData ||
         widget.initialLatest != null ||
@@ -128,7 +171,22 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     _rawHistory = List<RawSoilData>.from(widget.initialRawHistory ?? const []);
     _isLoading = widget.enableAutoFetch && _latestData == null;
 
-    if (widget.enableAutoFetch) {
+    if (widget.syncManager != null) {
+      _syncManager = widget.syncManager;
+      _ownsSyncManager = false;
+      _syncManager!.state.addListener(_onSyncStateChanged);
+    } else if (widget.enableAutoFetch && widget.currentUser != null) {
+      _syncManager = OfflineSyncManager(
+        store: _offlineStore,
+        onSyncCompletedWithNewData: _handleSyncCompletedWithNewData,
+      );
+      _ownsSyncManager = true;
+      _syncManager!.state.addListener(_onSyncStateChanged);
+    }
+
+    if (widget.currentUser != null) {
+      unawaited(_bootstrapOfflineAndFetch());
+    } else if (widget.enableAutoFetch) {
       _loadData();
     }
   }
@@ -136,12 +194,173 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _syncManager?.state.removeListener(_onSyncStateChanged);
+    if (_ownsSyncManager) {
+      _syncManager?.dispose();
+    }
     _draftFallbackTimer?.cancel();
     _draftFallbackTimer = null;
     _gpsCollector.dispose();
     _autoRefreshTimer?.cancel();
     _autoRefreshTimer = null;
     super.dispose();
+  }
+
+  void _onSyncStateChanged() {
+    if (!mounted) return;
+    unawaited(_reloadOfflineQueue());
+  }
+
+  void _handleSyncCompletedWithNewData() {
+    if (!mounted) return;
+    setState(() {
+      _isOfflineMode = false;
+      if (_hasOpenedMapTab) {
+        _mapRefreshToken++;
+      }
+    });
+    unawaited(_reloadOfflineQueue());
+    if (widget.enableAutoFetch) {
+      unawaited(_loadData(silent: true));
+    }
+  }
+
+  Future<void> _bootstrapOfflineAndFetch() async {
+    final user = widget.currentUser;
+    if (user != null) {
+      await _hydrateOfflineState(user.id);
+      if (_syncManager != null) {
+        unawaited(_syncManager!.initialize(user.id));
+      }
+    }
+    if (widget.enableAutoFetch && mounted) {
+      await _loadData();
+    }
+  }
+
+  Future<void> _hydrateOfflineState(int userId) async {
+    try {
+      final cache = await _offlineStore.loadCache(userId);
+      final queue = await _offlineStore.loadQueue(userId);
+      if (!mounted) return;
+      setState(() {
+        _offlineQueue = queue;
+        if (cache != null) {
+          if (_ownedDevices.isEmpty && cache.ownedDevices.isNotEmpty) {
+            _ownedDevices = List<OwnedDevice>.from(cache.ownedDevices);
+            _activeDeviceId ??= _ownedDevices.first.deviceId;
+          }
+          if (_zones.isEmpty && cache.zones.isNotEmpty) {
+            _zones = List<FarmZoneItem>.from(cache.zones);
+            if (!_hasUserSelectedZone && _selectedZoneId == null) {
+              _selectedZoneId = _zones.first.id;
+            }
+          }
+          if (_latestData == null && cache.latestSoilData != null) {
+            _latestData = cache.latestSoilData;
+            _lastMedianRecordId ??= cache.latestSoilData?.id;
+            _hasHistoricalData = true;
+          }
+          if (_latestData != null ||
+              _ownedDevices.isNotEmpty ||
+              _offlineQueue.isNotEmpty) {
+            _isLoading = false;
+          }
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _reloadOfflineQueue() async {
+    final user = widget.currentUser;
+    if (user == null) return;
+    try {
+      final queue = await _offlineStore.loadQueue(user.id);
+      if (!mounted) return;
+      setState(() {
+        _offlineQueue = queue;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _persistOfflineCache({
+    required List<OwnedDevice> ownedDevices,
+    required List<FarmZoneItem> zones,
+    required SoilData? latestData,
+  }) async {
+    final user = widget.currentUser;
+    if (user == null) return;
+    try {
+      final existing = await _offlineStore.loadCache(user.id);
+      await _offlineStore.saveCache(
+        OfflineUserCache(
+          userId: user.id,
+          ownedDevices: ownedDevices,
+          zones: zones,
+          cachedSurveyPoints: existing?.cachedSurveyPoints ?? const [],
+          latestSoilData: latestData ?? existing?.latestSoilData,
+          cachedAtUtc: DateTime.now().toUtc(),
+        ),
+      );
+    } catch (_) {}
+  }
+
+  OfflineSyncManager _ensureSyncManager() {
+    final existing = _syncManager;
+    if (existing != null) return existing;
+    final created = OfflineSyncManager(
+      store: _offlineStore,
+      onSyncCompletedWithNewData: _handleSyncCompletedWithNewData,
+    );
+    _syncManager = created;
+    _ownsSyncManager = true;
+    created.state.addListener(_onSyncStateChanged);
+    final user = widget.currentUser;
+    if (user != null) {
+      unawaited(created.initialize(user.id));
+    }
+    return created;
+  }
+
+  Future<void> _openOfflineBleMeasure() async {
+    final userId = widget.currentUser?.id ?? 0;
+    final saved = await showOfflineBleMeasureSheet(
+      context,
+      userId: userId,
+      ownedDevices: _ownedDevices,
+      zones: _zones,
+      initialZoneId: _selectedZoneId,
+      store: _offlineStore,
+      bleService: widget.bleService,
+      onBatchSaved: (_) {
+        unawaited(_reloadOfflineQueue());
+        unawaited(_syncManager?.refreshCounts());
+      },
+    );
+    await _reloadOfflineQueue();
+    await _syncManager?.refreshCounts();
+    if (saved != null && mounted) {
+      AppToast.show(
+        context,
+        'Đã lưu điểm đo ngoại tuyến vào hàng đợi đồng bộ.',
+        tone: AppToastTone.success,
+      );
+    }
+  }
+
+  Future<void> _openOfflineQueue() async {
+    final userId = widget.currentUser?.id ?? 0;
+    final manager = _ensureSyncManager();
+    await showOfflineQueueSheet(
+      context,
+      userId: userId,
+      store: _offlineStore,
+      syncManager: manager,
+      onQueueChanged: () {
+        unawaited(_reloadOfflineQueue());
+      },
+    );
+    await _reloadOfflineQueue();
   }
 
   @override
@@ -456,14 +675,6 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     );
   }
 
-  Future<T?> _safeFetch<T>(Future<T> Function() fn, T? fallback) async {
-    try {
-      return await fn();
-    } catch (_) {
-      return fallback;
-    }
-  }
-
   Future<void> _loadData({bool silent = false}) async {
     if (_isFetching) return;
     _isFetching = true;
@@ -478,6 +689,21 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     }
 
     final bool isFullLoad = !silent || _latestData == null;
+    bool sawOfflineError = false;
+    bool anyNetworkSuccess = false;
+
+    Future<T?> safeFetch<T>(Future<T> Function() fn, T? fallback) async {
+      try {
+        final value = await fn();
+        anyNetworkSuccess = true;
+        return value;
+      } catch (e) {
+        if (ApiService.isNetworkOfflineError(e)) {
+          sawOfflineError = true;
+        }
+        return fallback;
+      }
+    }
 
     try {
       List<OwnedDevice> ownedDevices = _ownedDevices;
@@ -485,7 +711,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       String? activeId = _activeDeviceId;
 
       if (isFullLoad || _ownedDevices.isEmpty) {
-        final summary = await _safeFetch(() => ApiService.fetchMyDevices(), null);
+        final summary = await safeFetch(() => ApiService.fetchMyDevices(), null);
         if (summary != null) {
           ownedDevices = summary.devices;
           hasHistorical = summary.hasHistoricalData;
@@ -512,30 +738,33 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
 
       if (isFullLoad) {
         final results = await Future.wait<dynamic>([
-          ApiService.fetchLatestTelemetry(deviceId: activeId),
-          _safeFetch(
+          ApiService.fetchLatestTelemetry(deviceId: activeId).then((v) {
+            anyNetworkSuccess = true;
+            return v;
+          }),
+          safeFetch(
             () => ApiService.fetchTelemetryHistory(deviceId: activeId, limit: 12),
             _history,
           ),
           if (activeId != null)
-            _safeFetch(
+            safeFetch(
               () => ApiService.fetchDeviceControl(deviceId: activeId!),
               _controlState,
             )
           else
             Future<DeviceControlState?>.value(null),
-          _safeFetch(
+          safeFetch(
             () => ApiService.fetchRawTelemetryHistory(deviceId: activeId, limit: 25),
             _rawHistory,
           ),
           if (activeId != null)
-            _safeFetch(
+            safeFetch(
               () => ApiService.fetchDeviceWifiOverview(deviceId: activeId!),
               _wifiOverview,
             )
           else
             Future<WifiOverview?>.value(null),
-          _safeFetch(() => ApiService.fetchAllZones(), _zones),
+          safeFetch(() => ApiService.fetchAllZones(), _zones),
         ]);
         latest = results[0] as SoilData?;
         history = (results[1] as List<SoilData>?) ?? _history;
@@ -546,7 +775,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
 
         final aiTargetDevice = activeId ?? latest?.deviceId;
         if (aiTargetDevice != null && aiTargetDevice.isNotEmpty) {
-          aiRec = await _safeFetch<AiRecommendation?>(
+          aiRec = await safeFetch<AiRecommendation?>(
             () => ApiService.fetchAiRecommendation(deviceId: aiTargetDevice),
             _aiRecommendation,
           );
@@ -558,7 +787,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         final futures = <Future<void>>[];
         if (activeId != null) {
           futures.add(
-            _safeFetch(
+            safeFetch(
               () => ApiService.fetchDeviceControl(deviceId: activeId!),
               _controlState,
             ).then((v) => ctrlState = v),
@@ -570,13 +799,15 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
 
         if (_selectedTabIndex == 0) {
           futures.add(
-            ApiService.fetchLatestTelemetry(deviceId: activeId)
-                .then((v) => latest = v),
+            ApiService.fetchLatestTelemetry(deviceId: activeId).then((v) {
+              anyNetworkSuccess = true;
+              latest = v;
+            }),
           );
         } else {
           if (shouldFetchLatest) {
             futures.add(
-              _safeFetch<SoilData?>(
+              safeFetch<SoilData?>(
                 () => ApiService.fetchLatestTelemetry(deviceId: activeId),
                 _latestData,
               ).then((v) => latest = v),
@@ -584,21 +815,21 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           }
           if (_selectedTabIndex == 1 && activeId != null) {
             futures.add(
-              _safeFetch(
+              safeFetch(
                 () => ApiService.fetchDeviceWifiOverview(deviceId: activeId!),
                 _wifiOverview,
               ).then((v) => wifiOver = v),
             );
           } else if (_selectedTabIndex == 3) {
             futures.addAll([
-              _safeFetch(
+              safeFetch(
                 () => ApiService.fetchTelemetryHistory(
                   deviceId: activeId,
                   limit: 12,
                 ),
                 _history,
               ).then((v) => history = v ?? _history),
-              _safeFetch(
+              safeFetch(
                 () => ApiService.fetchRawTelemetryHistory(
                   deviceId: activeId,
                   limit: 25,
@@ -612,7 +843,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         await Future.wait(futures);
 
         if (wasMeasuring && ctrlState?.isMeasuring == false) {
-          latest = await _safeFetch<SoilData?>(
+          latest = await safeFetch<SoilData?>(
             () => ApiService.fetchLatestTelemetry(deviceId: activeId),
             latest,
           );
@@ -621,7 +852,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         if (_selectedTabIndex == 0) {
           final aiTargetDevice = activeId ?? latest?.deviceId;
           if (aiTargetDevice != null && aiTargetDevice.isNotEmpty) {
-            aiRec = await _safeFetch<AiRecommendation?>(
+            aiRec = await safeFetch<AiRecommendation?>(
               () => ApiService.fetchAiRecommendation(deviceId: aiTargetDevice),
               _aiRecommendation,
             );
@@ -736,12 +967,23 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _controlState = ctrlState;
           _aiRecommendation = aiRec;
           _wifiOverview = wifiOver;
+          _isOfflineMode = !anyNetworkSuccess && sawOfflineError;
           if (hasNewMedian && _hasOpenedMapTab) {
             _mapRefreshToken++;
           }
           _isLoading = false;
           _errorMessage = null;
         });
+
+        if (anyNetworkSuccess) {
+          unawaited(
+            _persistOfflineCache(
+              ownedDevices: ownedDevices,
+              zones: zones,
+              latestData: latest,
+            ),
+          );
+        }
 
         if (batchToConfirm != null) {
           final int confirmId = batchToConfirm;
@@ -760,9 +1002,19 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       }
     } catch (e) {
       if (mounted) {
+        final isOfflineErr = ApiService.isNetworkOfflineError(e);
+        final hasCachedUi = _latestData != null ||
+            _ownedDevices.isNotEmpty ||
+            _zones.isNotEmpty ||
+            _offlineQueue.isNotEmpty;
         setState(() {
-          if (_latestData == null) {
+          if (isOfflineErr) {
+            _isOfflineMode = true;
+          }
+          if (_latestData == null && !(isOfflineErr && hasCachedUi)) {
             _errorMessage = e.toString().replaceAll('Exception: ', '');
+          } else if (isOfflineErr && hasCachedUi) {
+            _errorMessage = null;
           }
           _isLoading = false;
         });
@@ -1097,6 +1349,88 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     );
   }
 
+  Widget _buildOfflineStatusBanner() {
+    final attentionCount = _offlineAttentionCount;
+    final hasRejected = _offlineRejectedCount > 0;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: _isOfflineMode
+            ? AppColors.warningBg
+            : (hasRejected ? AppColors.dangerBg : AppColors.infoBg),
+        border: Border(
+          bottom: BorderSide(
+            color: _isOfflineMode
+                ? AppColors.warningBorder
+                : (hasRejected ? AppColors.dangerBorder : AppColors.infoBorder),
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            _isOfflineMode
+                ? Icons.cloud_off_rounded
+                : (hasRejected
+                    ? Icons.warning_amber_rounded
+                    : Icons.cloud_sync_rounded),
+            size: 16,
+            color: _isOfflineMode
+                ? AppColors.warningDot
+                : (hasRejected ? AppColors.dangerDot : AppColors.water),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _isOfflineMode
+                  ? 'Chế độ Ngoại tuyến (Offline)'
+                  : 'Còn $attentionCount điểm đo ngoại tuyến chờ đồng bộ',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: _isOfflineMode
+                    ? AppColors.warningInk
+                    : (hasRejected ? AppColors.dangerInk : AppColors.infoInk),
+              ),
+            ),
+          ),
+          if (attentionCount > 0 || widget.currentUser != null) ...[
+            const SizedBox(width: 8),
+            InkWell(
+              onTap: _openOfflineQueue,
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: hasRejected
+                        ? AppColors.dangerBorder
+                        : AppColors.warningBorder,
+                  ),
+                ),
+                child: Text(
+                  attentionCount > 0 ? 'Hàng đợi ($attentionCount)' : 'Hàng đợi',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: hasRejected
+                        ? AppColors.dangerInk
+                        : AppColors.inkPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isOnline = _controlState?.isOnline ?? _activeDevice?.isOnline ?? (_latestData?.isOnline ?? false);
@@ -1260,74 +1594,90 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           ),
         ),
       ),
-      body: IndexedStack(
-        index: _selectedTabIndex,
+      body: Column(
         children: [
-          OverviewTab(
-            latestData: _latestData,
-            aiRecommendation: _aiRecommendation,
-            isLoading: _isLoading,
-            errorMessage: _errorMessage,
-            isAutoRefresh: _isAutoRefresh,
-            hasActiveDevice: hasDevice,
-            hasHistoricalData: _hasHistoricalData,
-            onPairDevice: _openClaimScreen,
-            completedActionKeys: _completedActionKeys,
-            onToggleActionStep: _toggleActionStep,
-            onRefresh: () => _loadData(),
-          ),
-          ControlTab(
-            hasActiveDevice: hasDevice,
-            hasHistoricalData: _hasHistoricalData,
-            ownedDevices: _ownedDevices,
-            activeDevice: _activeDevice,
-            onSelectDevice: _selectActiveDevice,
-            onPairDevice: _openClaimScreen,
-            onUnbindDevice: hasDevice ? _confirmUnbindActiveDevice : null,
-            controlState: _controlState,
-            isControlBusy: _isControlBusy,
-            zones: _zones,
-            selectedZoneId: _selectedZoneId,
-            onZoneChanged: (val) {
-              setState(() {
-                _hasUserSelectedZone = true;
-                _selectedZoneId = val;
-              });
-            },
-            gpsStatusText: _gpsStatusText,
-            gpsLowConfidence: _gpsLowConfidence,
-            gpsWarningText: _gpsWarningText,
-            gpsAccuracyM: _gpsAccuracyM,
-            gpsReducedAccuracy: _gpsReducedAccuracy,
-            gpsAvailable: _gpsAvailable,
-            wifiOverview: _wifiOverview,
-            isWifiBusy: _isWifiBusy,
-            onDeviceCommand: _handleDeviceCommand,
-            onWifiCommand: _handleWifiCommand,
-            onRefresh: () => _loadData(),
-          ),
-          _hasOpenedMapTab
-              ? SoilMapScreen(
-                  deviceId: _activeDeviceId,
-                  embeddedInTab: true,
-                  autoLoadOnInit: widget.enableAutoFetch,
-                  refreshToken: _mapRefreshToken,
+          if (_isOfflineMode || _offlineAttentionCount > 0)
+            _buildOfflineStatusBanner(),
+          Expanded(
+            child: IndexedStack(
+              index: _selectedTabIndex,
+              children: [
+                OverviewTab(
+                  latestData: _latestData,
+                  aiRecommendation: _aiRecommendation,
+                  isLoading: _isLoading,
+                  errorMessage: _errorMessage,
+                  isAutoRefresh: _isAutoRefresh,
+                  hasActiveDevice: hasDevice,
+                  hasHistoricalData: _hasHistoricalData,
+                  onPairDevice: _openClaimScreen,
+                  completedActionKeys: _completedActionKeys,
+                  onToggleActionStep: _toggleActionStep,
+                  onRefresh: () => _loadData(),
+                  latestOfflineBatch: _latestUnsyncedOfflineBatch,
+                  isOfflineMode: _isOfflineMode,
+                  onOpenOfflineQueue: _openOfflineQueue,
+                ),
+                ControlTab(
+                  hasActiveDevice: hasDevice,
+                  hasHistoricalData: _hasHistoricalData,
+                  ownedDevices: _ownedDevices,
+                  activeDevice: _activeDevice,
+                  onSelectDevice: _selectActiveDevice,
+                  onPairDevice: _openClaimScreen,
+                  onUnbindDevice: hasDevice ? _confirmUnbindActiveDevice : null,
+                  controlState: _controlState,
+                  isControlBusy: _isControlBusy,
+                  zones: _zones,
                   selectedZoneId: _selectedZoneId,
-                  isTabVisible: _selectedTabIndex == 2,
                   onZoneChanged: (val) {
                     setState(() {
                       _hasUserSelectedZone = true;
                       _selectedZoneId = val;
                     });
                   },
-                )
-              : const SizedBox.shrink(),
-          HistoryTab(
-            medianHistory: _history,
-            rawHistory: _rawHistory,
-            onRefresh: () => _loadData(),
-            onDeleteSingleRaw: _confirmDeleteSingleRaw,
-            onDeleteBulkRaw: _confirmDeleteBulkRaw,
+                  gpsStatusText: _gpsStatusText,
+                  gpsLowConfidence: _gpsLowConfidence,
+                  gpsWarningText: _gpsWarningText,
+                  gpsAccuracyM: _gpsAccuracyM,
+                  gpsReducedAccuracy: _gpsReducedAccuracy,
+                  gpsAvailable: _gpsAvailable,
+                  wifiOverview: _wifiOverview,
+                  isWifiBusy: _isWifiBusy,
+                  onDeviceCommand: _handleDeviceCommand,
+                  onWifiCommand: _handleWifiCommand,
+                  onRefresh: () => _loadData(),
+                  isOfflineMode: _isOfflineMode,
+                  offlinePendingCount: _offlinePendingCount,
+                  offlineRejectedCount: _offlineRejectedCount,
+                  onMeasureOfflineBle: _openOfflineBleMeasure,
+                  onOpenOfflineQueue: _openOfflineQueue,
+                ),
+                _hasOpenedMapTab
+                    ? SoilMapScreen(
+                        deviceId: _activeDeviceId,
+                        embeddedInTab: true,
+                        autoLoadOnInit: widget.enableAutoFetch,
+                        refreshToken: _mapRefreshToken,
+                        selectedZoneId: _selectedZoneId,
+                        isTabVisible: _selectedTabIndex == 2,
+                        onZoneChanged: (val) {
+                          setState(() {
+                            _hasUserSelectedZone = true;
+                            _selectedZoneId = val;
+                          });
+                        },
+                      )
+                    : const SizedBox.shrink(),
+                HistoryTab(
+                  medianHistory: _history,
+                  rawHistory: _rawHistory,
+                  onRefresh: () => _loadData(),
+                  onDeleteSingleRaw: _confirmDeleteSingleRaw,
+                  onDeleteBulkRaw: _confirmDeleteBulkRaw,
+                ),
+              ],
+            ),
           ),
         ],
       ),

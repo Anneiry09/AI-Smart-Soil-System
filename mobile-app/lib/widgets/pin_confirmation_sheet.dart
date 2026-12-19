@@ -8,6 +8,23 @@ import '../services/gps_session_collector.dart';
 import '../theme/app_theme.dart';
 import '../utils/farmer_labels.dart';
 
+/// Kết quả xác nhận vị trí cục bộ khi đo ngoại tuyến (không gọi API máy chủ).
+class OfflinePinResult {
+  final double lat;
+  final double lon;
+  final double? accuracyM;
+  final String coordSource;
+  final String? pointLabel;
+
+  const OfflinePinResult({
+    required this.lat,
+    required this.lon,
+    this.accuracyM,
+    required this.coordSource,
+    this.pointLabel,
+  });
+}
+
 /// Bottom sheet xác nhận ghim vị trí hoặc kéo chỉnh chấm đỏ trên ảnh vệ tinh.
 Future<SoilBatchItem?> showPinConfirmationSheet(
   BuildContext context, {
@@ -21,6 +38,7 @@ Future<SoilBatchItem?> showPinConfirmationSheet(
   int? zoneId,
   bool startLiveGps = false,
   bool enableTileLayer = true,
+  List<List<LatLng>> cachedZonePolygons = const [],
 }) {
   return showModalBottomSheet<SoilBatchItem>(
     context: context,
@@ -31,6 +49,7 @@ Future<SoilBatchItem?> showPinConfirmationSheet(
     ),
     builder: (ctx) => _PinConfirmationSheetBody(
       batchId: batchId,
+      offlineMode: false,
       title: title.trim().isEmpty ? FarmerLabels.pinSheetTitle : title,
       initialLat: initialLat,
       initialLon: initialLon,
@@ -40,12 +59,49 @@ Future<SoilBatchItem?> showPinConfirmationSheet(
       zoneId: zoneId,
       startLiveGps: startLiveGps,
       enableTileLayer: enableTileLayer,
+      cachedZonePolygons: cachedZonePolygons,
+    ),
+  );
+}
+
+/// Bottom sheet xác nhận ghim vị trí cục bộ ngoại tuyến trên nền lưới tọa độ + ranh giới lô đã lưu cache.
+Future<OfflinePinResult?> showOfflinePinConfirmationSheet(
+  BuildContext context, {
+  String title = FarmerLabels.pinSheetTitle,
+  double? initialLat,
+  double? initialLon,
+  double? initialAccuracyM,
+  String? initialCoordSource,
+  String? initialPointLabel,
+  List<List<LatLng>> cachedZonePolygons = const [],
+  bool startLiveGps = false,
+}) {
+  return showModalBottomSheet<OfflinePinResult>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: AppColors.surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (ctx) => _PinConfirmationSheetBody(
+      batchId: null,
+      offlineMode: true,
+      title: title.trim().isEmpty ? FarmerLabels.pinSheetTitle : title,
+      initialLat: initialLat,
+      initialLon: initialLon,
+      initialAccuracyM: initialAccuracyM,
+      initialCoordSource: initialCoordSource,
+      initialPointLabel: initialPointLabel,
+      startLiveGps: startLiveGps,
+      enableTileLayer: false,
+      cachedZonePolygons: cachedZonePolygons,
     ),
   );
 }
 
 class _PinConfirmationSheetBody extends StatefulWidget {
-  final int batchId;
+  final int? batchId;
+  final bool offlineMode;
   final String title;
   final double? initialLat;
   final double? initialLon;
@@ -55,9 +111,11 @@ class _PinConfirmationSheetBody extends StatefulWidget {
   final int? zoneId;
   final bool startLiveGps;
   final bool enableTileLayer;
+  final List<List<LatLng>> cachedZonePolygons;
 
   const _PinConfirmationSheetBody({
-    required this.batchId,
+    this.batchId,
+    this.offlineMode = false,
     required this.title,
     this.initialLat,
     this.initialLon,
@@ -67,6 +125,7 @@ class _PinConfirmationSheetBody extends StatefulWidget {
     this.zoneId,
     this.startLiveGps = false,
     this.enableTileLayer = true,
+    this.cachedZonePolygons = const [],
   });
 
   @override
@@ -109,7 +168,8 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
           widget.initialAccuracyM != null &&
           widget.initialAccuracyM! <= 25.0;
     } else {
-      _pinCenter = const LatLng(10.8231, 106.6297);
+      final fallbackCenter = _centroidOfPolygons(widget.cachedZonePolygons);
+      _pinCenter = fallbackCenter ?? const LatLng(10.8231, 106.6297);
       _isManuallyMoved = !widget.startLiveGps;
     }
 
@@ -245,6 +305,20 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
     });
   }
 
+  LatLng? _centroidOfPolygons(List<List<LatLng>> polygons) {
+    for (final poly in polygons) {
+      if (poly.isEmpty) continue;
+      double sumLat = 0;
+      double sumLon = 0;
+      for (final p in poly) {
+        sumLat += p.latitude;
+        sumLon += p.longitude;
+      }
+      return LatLng(sumLat / poly.length, sumLon / poly.length);
+    }
+    return null;
+  }
+
   Future<void> _submit({required bool asManualPin}) async {
     if (_isSaving) return;
     setState(() {
@@ -255,10 +329,24 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
     _autoStopTimer?.cancel();
     await _gpsCollector.stop();
 
+    final label = _labelCtrl.text.trim();
+    if (widget.offlineMode) {
+      final result = OfflinePinResult(
+        lat: _pinCenter.latitude,
+        lon: _pinCenter.longitude,
+        accuracyM: asManualPin ? null : _accuracyM,
+        coordSource: asManualPin ? 'manual_pin' : 'gps_filtered',
+        pointLabel: label.isEmpty ? null : label,
+      );
+      if (mounted) {
+        Navigator.of(context).pop(result);
+      }
+      return;
+    }
+
     try {
-      final label = _labelCtrl.text.trim();
       final updated = await ApiService.patchBatchLocation(
-        batchId: widget.batchId,
+        batchId: widget.batchId!,
         locationStatus: 'CONFIRMED',
         lat: _pinCenter.latitude,
         lon: _pinCenter.longitude,
@@ -482,9 +570,18 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                 borderRadius: BorderRadius.circular(14),
                 child: Stack(
                   children: [
+                    if (widget.offlineMode)
+                      const Positioned.fill(
+                        child: CustomPaint(
+                          painter: _OfflineGridBackdropPainter(),
+                        ),
+                      ),
                     FlutterMap(
                       mapController: _mapController,
                       options: MapOptions(
+                        backgroundColor: widget.offlineMode
+                            ? Colors.transparent
+                            : const Color(0xFFE0E0E0),
                         initialCenter: _pinCenter,
                         initialZoom: 19.0,
                         minZoom: 5.0,
@@ -499,12 +596,27 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                         },
                       ),
                       children: [
-                        if (widget.enableTileLayer)
+                        if (!widget.offlineMode && widget.enableTileLayer)
                           TileLayer(
                             urlTemplate: _esriSatelliteUrl,
                             userAgentPackageName: _userAgent,
                             maxNativeZoom: 17,
                             maxZoom: 22,
+                          ),
+                        if (widget.cachedZonePolygons.isNotEmpty)
+                          PolygonLayer(
+                            polygons: widget.cachedZonePolygons
+                                .where((pts) => pts.length >= 3)
+                                .map(
+                                  (pts) => Polygon(
+                                    points: pts,
+                                    color: AppColors.botanical
+                                        .withValues(alpha: 0.14),
+                                    borderColor: AppColors.botanical,
+                                    borderStrokeWidth: 2.0,
+                                  ),
+                                )
+                                .toList(),
                           ),
                         if (_gpsAnchorCenter != null &&
                             _accuracyM != null &&
@@ -524,6 +636,41 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                           ),
                       ],
                     ),
+                    if (widget.offlineMode)
+                      Positioned(
+                        top: 8,
+                        left: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.surface.withValues(alpha: 0.92),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.grid_4x4_rounded,
+                                size: 14,
+                                color: AppColors.botanical,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                'Lưới tọa độ ngoại tuyến',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.inkPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     IgnorePointer(
                       child: Center(
                         child: Container(
@@ -656,4 +803,44 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
       ),
     );
   }
+}
+
+class _OfflineGridBackdropPainter extends CustomPainter {
+  const _OfflineGridBackdropPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bgPaint = Paint()..color = AppColors.subtle;
+    canvas.drawRect(Offset.zero & size, bgPaint);
+
+    final minorPaint = Paint()
+      ..color = AppColors.border
+      ..strokeWidth = 1.0;
+    final majorPaint = Paint()
+      ..color = AppColors.borderStrong.withValues(alpha: 0.75)
+      ..strokeWidth = 1.2;
+
+    const double step = 28.0;
+    int col = 0;
+    for (double x = 0; x <= size.width; x += step) {
+      canvas.drawLine(
+        Offset(x, 0),
+        Offset(x, size.height),
+        col % 4 == 0 ? majorPaint : minorPaint,
+      );
+      col++;
+    }
+    int row = 0;
+    for (double y = 0; y <= size.height; y += step) {
+      canvas.drawLine(
+        Offset(0, y),
+        Offset(size.width, y),
+        row % 4 == 0 ? majorPaint : minorPaint,
+      );
+      row++;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
