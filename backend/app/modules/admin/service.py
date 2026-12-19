@@ -4,7 +4,7 @@ from typing import Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import asc, desc, func
+from sqlalchemy import asc, desc, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -14,9 +14,12 @@ from app.core.security import (
     generate_device_api_key,
     hash_api_key,
 )
+from app.modules.admin.audit import record_audit_log
 from app.modules.admin.schemas import (
+    AdminActivityItemResponse,
     AdminCalibrationUpdate,
     AdminDeviceCreateRequest,
+    AdminDeviceDetailResponse,
     AdminDeviceItemResponse,
     AdminDeviceProvisionResponse,
     AdminDeviceResetKeyRequest,
@@ -28,7 +31,7 @@ from app.modules.admin.schemas import (
     AdminUserItemResponse,
     AdminUserStatusUpdate,
 )
-from app.modules.auth.models import DeviceOwnershipLog, User
+from app.modules.auth.models import AdminAuditLog, DeviceOwnershipLog, User
 from app.modules.devices.service import is_device_online, unbind_device
 from app.modules.farms.models import Device
 from app.modules.telemetry.control_service import (
@@ -107,6 +110,7 @@ def _get_owner_for_device(db: Session, device: Device) -> Optional[User]:
 def provision_device(
     db: Session,
     payload: AdminDeviceCreateRequest,
+    current_admin: Optional[User] = None,
 ) -> AdminDeviceProvisionResponse:
     existing = db.query(Device.id).filter(Device.device_id == payload.device_id).first()
     if existing is not None:
@@ -140,6 +144,20 @@ def provision_device(
     )
     db.add(device)
     try:
+        db.flush()
+        record_audit_log(
+            db,
+            actor_user_id=current_admin.id if current_admin is not None else None,
+            target_type="DEVICE",
+            target_id=device.device_id,
+            action="ADMIN_PROVISIONED_DEVICE",
+            summary=f"Cấp phát thiết bị mới {device.device_id} ({device.name})",
+            metadata={
+                "device_id": device.device_id,
+                "name": device.name,
+                "issue_api_key": bool(payload.issue_api_key),
+            },
+        )
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -160,6 +178,7 @@ def reset_device_hardware_key(
     db: Session,
     device_id: str,
     payload: AdminDeviceResetKeyRequest,
+    current_admin: Optional[User] = None,
 ) -> AdminDeviceProvisionResponse:
     device = db.query(Device).filter(Device.device_id == device_id).with_for_update().first()
     if device is None:
@@ -178,6 +197,18 @@ def reset_device_hardware_key(
                 device.claim_code = new_code
                 break
 
+    record_audit_log(
+        db,
+        actor_user_id=current_admin.id if current_admin is not None else None,
+        target_type="DEVICE",
+        target_id=device.device_id,
+        action="ADMIN_RESET_DEVICE_KEY",
+        summary=f"Cấp lại khóa phần cứng cho thiết bị {device.device_id}",
+        metadata={
+            "device_id": device.device_id,
+            "regenerate_claim_code": bool(payload.regenerate_claim_code),
+        },
+    )
     db.commit()
     db.refresh(device)
     owner = _get_owner_for_device(db, device)
@@ -192,6 +223,7 @@ def update_device_calibration(
     db: Session,
     device_id: str,
     payload: AdminCalibrationUpdate,
+    current_admin: Optional[User] = None,
 ) -> AdminDeviceItemResponse:
     device = db.query(Device).filter(Device.device_id == device_id).with_for_update().first()
     if device is None:
@@ -206,6 +238,15 @@ def update_device_calibration(
         merged_cfg[key] = float(val)
     device.calibration_config = merged_cfg
 
+    record_audit_log(
+        db,
+        actor_user_id=current_admin.id if current_admin is not None else None,
+        target_type="DEVICE",
+        target_id=device.device_id,
+        action="ADMIN_UPDATED_CALIBRATION",
+        summary=f"Cập nhật hệ số hiệu chuẩn cho thiết bị {device.device_id}",
+        metadata={"device_id": device.device_id, "updated_fields": updates},
+    )
     db.commit()
     db.refresh(device)
     owner = _get_owner_for_device(db, device)
@@ -371,6 +412,27 @@ def configure_device_test_mode(
                 enforce_field_only=False,
             )
 
+    record_audit_log(
+        db,
+        actor_user_id=current_admin.id,
+        target_type="DEVICE",
+        target_id=device_id,
+        action="ADMIN_TOGGLED_TEST_MODE",
+        summary=(
+            f"Bật chế độ hiệu chuẩn thử nghiệm cho {device_id}"
+            if payload.enabled
+            else f"Tắt chế độ hiệu chuẩn thử nghiệm cho {device_id}"
+        ),
+        metadata={
+            "device_id": device_id,
+            "enabled": bool(payload.enabled),
+            "action": payload.action,
+            "environment_type": payload.environment_type,
+            "release_device": bool(payload.release_device),
+        },
+    )
+    db.commit()
+
     fresh_device = db.query(Device).filter(Device.device_id == device_id).first()
     return AdminTestModeResponse(
         device_id=fresh_device.device_id,
@@ -393,6 +455,13 @@ def force_unbind_device_by_admin(
     current_admin: User,
 ) -> AdminDeviceItemResponse:
     note = (payload.note or "").strip() or "Admin force unbind"
+    prev_row = (
+        db.query(Device.owner_user_id)
+        .filter(Device.device_id == device_id)
+        .first()
+    )
+    prev_owner_id = int(prev_row[0]) if prev_row and prev_row[0] is not None else None
+
     device = unbind_device(
         db=db,
         device_id=device_id,
@@ -400,6 +469,22 @@ def force_unbind_device_by_admin(
         force_by_admin=True,
         note=note,
     )
+    record_audit_log(
+        db,
+        actor_user_id=current_admin.id,
+        target_type="DEVICE",
+        target_id=device.device_id,
+        target_user_id=prev_owner_id,
+        action="ADMIN_FORCE_UNBOUND_DEVICE",
+        summary=f"Cưỡng chế gỡ chủ sở hữu khỏi thiết bị {device.device_id}",
+        reason=note,
+        metadata={
+            "device_id": device.device_id,
+            "previous_owner_user_id": prev_owner_id,
+        },
+    )
+    db.commit()
+    db.refresh(device)
     return _serialize_admin_device_item(device, owner=None)
 
 
@@ -447,11 +532,101 @@ def list_device_ownership_logs(
     ]
 
 
+def _list_device_audit_activities(
+    db: Session,
+    device_id: str,
+    limit: int = 30,
+) -> List[AdminActivityItemResponse]:
+    ActorUser = aliased(User)
+    rows = (
+        db.query(
+            AdminAuditLog,
+            ActorUser.email.label("actor_email"),
+            ActorUser.full_name.label("actor_name"),
+        )
+        .outerjoin(ActorUser, AdminAuditLog.actor_user_id == ActorUser.id)
+        .filter(
+            AdminAuditLog.target_type == "DEVICE",
+            AdminAuditLog.target_id == device_id,
+        )
+        .order_by(desc(AdminAuditLog.created_at), desc(AdminAuditLog.id))
+        .limit(limit)
+        .all()
+    )
+    return [
+        AdminActivityItemResponse(
+            id=f"audit:{log.id}",
+            source="audit",
+            category="devices",
+            action=log.action,
+            summary=log.summary,
+            reason=log.reason,
+            actor_user_id=log.actor_user_id,
+            actor_email=actor_email,
+            actor_name=actor_name,
+            target_type=log.target_type,
+            target_id=log.target_id,
+            target_user_id=log.target_user_id,
+            metadata=dict(log.metadata_json) if log.metadata_json is not None else {},
+            created_at=log.created_at,
+        )
+        for log, actor_email, actor_name in rows
+    ]
+
+
+def get_admin_device_detail(
+    db: Session,
+    device_id: str,
+) -> AdminDeviceDetailResponse:
+    device = db.query(Device).filter(Device.device_id == device_id).first()
+    if device is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Không tìm thấy thiết bị '{device_id}'.",
+        )
+
+    owner = _get_owner_for_device(db, device)
+    base_item = _serialize_admin_device_item(device, owner=owner)
+    ownership_logs = list_device_ownership_logs(db, device_id, limit=50)
+    recent_activities = _list_device_audit_activities(db, device_id=device_id, limit=30)
+    return AdminDeviceDetailResponse(
+        **base_item.model_dump(),
+        ownership_logs=ownership_logs,
+        recent_activities=recent_activities,
+    )
+
+
 def get_admin_overview(db: Session) -> AdminOverviewResponse:
     now = datetime.now(timezone.utc)
     total_users = int(db.query(func.count(User.id)).scalar() or 0)
     active_users = int(
         db.query(func.count(User.id)).filter(User.is_active.is_(True)).scalar() or 0
+    )
+    locked_users = int(
+        db.query(func.count(User.id))
+        .filter(
+            or_(
+                User.is_active.is_(False),
+                User.account_status.in_(("SUSPENDED", "BANNED")),
+            )
+        )
+        .scalar()
+        or 0
+    )
+    unverified_users = int(
+        db.query(func.count(User.id))
+        .filter(
+            User.email_verified.is_(False),
+            User.phone_verified.is_(False),
+        )
+        .scalar()
+        or 0
+    )
+    staff_users = int(
+        db.query(func.count(User.id))
+        .filter(User.role.in_(("SUPER_ADMIN", "ADMIN", "TECHNICIAN")))
+        .scalar()
+        or 0
     )
 
     devices: List[Tuple[Optional[int], Optional[datetime]]] = (
@@ -465,6 +640,9 @@ def get_admin_overview(db: Session) -> AdminOverviewResponse:
     return AdminOverviewResponse(
         total_users=total_users,
         active_users=active_users,
+        locked_users=locked_users,
+        unverified_users=unverified_users,
+        staff_users=staff_users,
         total_devices=total_devices,
         online_devices=online_devices,
         claimed_devices=claimed_devices,

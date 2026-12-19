@@ -4,7 +4,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Dict, List, Optional, Union
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, exists, func, or_
+from sqlalchemy import and_, case, exists, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,9 @@ from app.modules.admin.schemas import (
     AdminActivityItemResponse,
     AdminForceLogoutRequest,
     AdminForceLogoutResponse,
+    AdminRoleMatrixItem,
+    AdminRoleUpdateRequest,
+    AdminStaffCreateRequest,
     AdminUserBanRequest,
     AdminUserCreateRequest,
     AdminUserDetailResponse,
@@ -45,6 +48,17 @@ ADMIN_PROTECTED_TARGET_DETAIL = (
 LAST_SUPER_ADMIN_LOCK_DETAIL = (
     "Không thể khóa Siêu quản trị viên hoạt động cuối cùng của hệ thống."
 )
+SELF_ROLE_CHANGE_DETAIL = "Không thể tự thay đổi vai trò của tài khoản đang đăng nhập."
+LAST_SUPER_ADMIN_DEMOTE_DETAIL = (
+    "Không thể hạ quyền Siêu quản trị viên hoạt động cuối cùng của hệ thống."
+)
+
+_ROLE_RANK = {
+    "USER": 0,
+    "TECHNICIAN": 1,
+    "ADMIN": 2,
+    "SUPER_ADMIN": 3,
+}
 
 
 def _assert_can_manage_target_user(
@@ -818,3 +832,239 @@ def update_admin_user_status(
     db.commit()
     db.refresh(target)
     return _serialize_admin_user_item(target, owned_device_count=_owned_device_count(db, target.id))
+
+
+# ---------------------------------------------------------------------------
+# Admins & Roles Management (SUPER_ADMIN only) + Canonical Role Matrix
+# ---------------------------------------------------------------------------
+def list_admin_staff(db: Session) -> List[AdminUserItemResponse]:
+    """Liệt kê toàn bộ tài khoản nhân sự quản trị theo thứ tự SUPER_ADMIN -> ADMIN -> TECHNICIAN."""
+    role_order = case(
+        (User.role == "SUPER_ADMIN", 0),
+        (User.role == "ADMIN", 1),
+        (User.role == "TECHNICIAN", 2),
+        else_=3,
+    )
+    users = (
+        db.query(User)
+        .filter(User.role.in_(("SUPER_ADMIN", "ADMIN", "TECHNICIAN")))
+        .order_by(role_order.asc(), User.id.asc())
+        .all()
+    )
+    if not users:
+        return []
+
+    user_ids = [u.id for u in users]
+    counts_rows = (
+        db.query(Device.owner_user_id, func.count(Device.id))
+        .filter(Device.owner_user_id.in_(user_ids))
+        .group_by(Device.owner_user_id)
+        .all()
+    )
+    device_counts: Dict[int, int] = {
+        int(uid): int(cnt) for uid, cnt in counts_rows if uid is not None
+    }
+    return [
+        _serialize_admin_user_item(u, owned_device_count=device_counts.get(u.id, 0))
+        for u in users
+    ]
+
+
+def create_admin_staff(
+    db: Session,
+    *,
+    payload: AdminStaffCreateRequest,
+    current_admin: User,
+) -> AdminUserItemResponse:
+    """Tạo tài khoản nhân sự quản trị mới (SUPER_ADMIN / ADMIN / TECHNICIAN) đã xác thực sẵn."""
+    normalized_email = payload.email.strip().lower()
+    existing_email = (
+        db.query(User.id).filter(func.lower(User.email) == normalized_email).first()
+    )
+    if existing_email is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email này đã được đăng ký sử dụng.",
+        )
+
+    normalized_phone = payload.phone
+    if normalized_phone is not None:
+        existing_phone = (
+            db.query(User.id).filter(User.phone == normalized_phone).first()
+        )
+        if existing_phone is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Số điện thoại này đã được đăng ký sử dụng.",
+            )
+
+    user = User(
+        email=normalized_email,
+        password_hash=hash_password(payload.password),
+        full_name=payload.full_name.strip(),
+        phone=normalized_phone,
+        role=payload.role,
+        is_active=True,
+        account_status="ACTIVE",
+        email_verified=True,
+        phone_verified=False,
+        preferred_otp_channel="email",
+        token_version=1,
+    )
+    db.add(user)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email hoặc số điện thoại này đã được đăng ký sử dụng.",
+        )
+
+    record_audit_log(
+        db,
+        actor_user_id=current_admin.id,
+        target_type="USER",
+        target_id=str(user.id),
+        target_user_id=user.id,
+        action="ADMIN_CREATED_STAFF",
+        summary=f"Tạo tài khoản nhân sự {user.email} ({user.role})",
+        metadata={"role": user.role, "phone": user.phone},
+    )
+    db.commit()
+    db.refresh(user)
+    return _serialize_admin_user_item(user, owned_device_count=0)
+
+
+def update_user_role(
+    db: Session,
+    *,
+    user_id: int,
+    payload: AdminRoleUpdateRequest,
+    current_admin: User,
+) -> AdminUserItemResponse:
+    """Thăng hoặc hạ quyền tài khoản giữa 4 vai trò; chặn tự đổi vai trò và bảo vệ SUPER_ADMIN cuối cùng."""
+    target = db.query(User).filter(User.id == user_id).with_for_update().first()
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy tài khoản người dùng.",
+        )
+
+    if target.id == current_admin.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=SELF_ROLE_CHANGE_DETAIL,
+        )
+
+    old_role = target.role
+    new_role = payload.role
+
+    if old_role == "SUPER_ADMIN" and new_role != "SUPER_ADMIN":
+        active_supers = (
+            db.query(User.id)
+            .filter(
+                User.role == "SUPER_ADMIN",
+                User.is_active.is_(True),
+                User.account_status == "ACTIVE",
+            )
+            .with_for_update()
+            .all()
+        )
+        remaining = sum(1 for (uid,) in active_supers if uid != target.id)
+        if remaining < 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=LAST_SUPER_ADMIN_DEMOTE_DETAIL,
+            )
+
+    target.role = new_role
+    if _ROLE_RANK.get(new_role, 0) < _ROLE_RANK.get(old_role, 0):
+        target.token_version = int(target.token_version or 1) + 1
+
+    cleaned_reason = payload.reason.strip()
+    db.add(target)
+    record_audit_log(
+        db,
+        actor_user_id=current_admin.id,
+        target_type="USER",
+        target_id=str(target.id),
+        target_user_id=target.id,
+        action="ADMIN_CHANGED_ROLE",
+        summary=f"Thay đổi vai trò của {target.email}: {old_role} -> {new_role}",
+        reason=cleaned_reason,
+        metadata={"old_role": old_role, "new_role": new_role},
+    )
+    db.commit()
+    db.refresh(target)
+    return _serialize_admin_user_item(target, owned_device_count=_owned_device_count(db, target.id))
+
+
+def get_roles_matrix() -> List[AdminRoleMatrixItem]:
+    """Trả về ma trận phân quyền chuẩn hóa 4 vai trò để hiển thị trong Tab Quản trị & Phân quyền."""
+    return [
+        AdminRoleMatrixItem(
+            role="SUPER_ADMIN",
+            label="Siêu quản trị viên",
+            description=(
+                "Toàn quyền vận hành hệ thống: tổng quan, thiết bị, hiệu chuẩn, "
+                "xuất dữ liệu AI, quản lý người dùng và phân quyền đội ngũ quản trị."
+            ),
+            permissions={
+                "overview": True,
+                "devices": True,
+                "calibration": True,
+                "ai_export": True,
+                "users": True,
+                "admins_roles": True,
+            },
+        ),
+        AdminRoleMatrixItem(
+            role="ADMIN",
+            label="Quản trị viên",
+            description=(
+                "Quản lý tổng quan, đội thiết bị, hiệu chuẩn, xuất dữ liệu AI và "
+                "tài khoản người dùng thường (không thao tác lên quản trị viên khác)."
+            ),
+            permissions={
+                "overview": True,
+                "devices": True,
+                "calibration": True,
+                "ai_export": True,
+                "users": True,
+                "admins_roles": False,
+            },
+        ),
+        AdminRoleMatrixItem(
+            role="TECHNICIAN",
+            label="Kỹ thuật viên",
+            description=(
+                "Vận hành kỹ thuật: xem tổng quan, cấp phát & theo dõi thiết bị, "
+                "hiệu chuẩn cảm biến, chế độ thử nghiệm và xuất dữ liệu AI."
+            ),
+            permissions={
+                "overview": True,
+                "devices": True,
+                "calibration": True,
+                "ai_export": True,
+                "users": False,
+                "admins_roles": False,
+            },
+        ),
+        AdminRoleMatrixItem(
+            role="USER",
+            label="Người dùng",
+            description=(
+                "Nông dân / chủ vườn: sử dụng ứng dụng đo đất, quản lý nông trại "
+                "và thiết bị cá nhân, không truy cập cổng quản trị."
+            ),
+            permissions={
+                "overview": False,
+                "devices": False,
+                "calibration": False,
+                "ai_export": False,
+                "users": False,
+                "admins_roles": False,
+            },
+        ),
+    ]

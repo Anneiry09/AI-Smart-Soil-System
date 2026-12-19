@@ -128,6 +128,9 @@ class AdminOwnershipLogItemResponse(BaseModel):
 class AdminOverviewResponse(BaseModel):
     total_users: int
     active_users: int
+    locked_users: int = 0
+    unverified_users: int = 0
+    staff_users: int = 0
     total_devices: int
     online_devices: int
     claimed_devices: int
@@ -305,3 +308,63 @@ class AdminForceLogoutResponse(BaseModel):
 
 class AdminUserStatusUpdate(BaseModel):
     is_active: bool
+
+
+class AdminDeviceDetailResponse(AdminDeviceItemResponse):
+    ownership_logs: List[AdminOwnershipLogItemResponse]
+    recent_activities: List[AdminActivityItemResponse]
+
+
+class AdminStaffCreateRequest(BaseModel):
+    email: str = Field(..., max_length=255)
+    password: str = Field(..., min_length=8, max_length=128)
+    full_name: str = Field(..., min_length=1, max_length=120)
+    phone: Optional[str] = Field(default=None, max_length=30)
+    role: Literal["SUPER_ADMIN", "ADMIN", "TECHNICIAN"]
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _strip_email(cls, v: object) -> object:
+        return v.strip().lower() if isinstance(v, str) else v
+
+    @field_validator("email")
+    @classmethod
+    def _validate_email(cls, v: str) -> str:
+        return _validate_email_value(v)
+
+    @field_validator("password")
+    @classmethod
+    def _validate_password_bytes(cls, v: str) -> str:
+        if len(v.encode("utf-8")) > 72:
+            raise ValueError("Mật khẩu không được vượt quá 72 byte UTF-8.")
+        return v
+
+    @field_validator("full_name")
+    @classmethod
+    def _validate_full_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Họ và tên không được để trống.")
+        return cleaned
+
+    @field_validator("phone")
+    @classmethod
+    def _normalize_phone(cls, v: Optional[str]) -> Optional[str]:
+        return _normalize_optional_phone(v)
+
+
+class AdminRoleUpdateRequest(BaseModel):
+    role: Literal["USER", "TECHNICIAN", "ADMIN", "SUPER_ADMIN"]
+    reason: str = Field(..., min_length=3, max_length=500)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _strip_reason(cls, v: object) -> object:
+        return v.strip() if isinstance(v, str) else v
+
+
+class AdminRoleMatrixItem(BaseModel):
+    role: str
+    label: str
+    description: str
+    permissions: Dict[str, bool]

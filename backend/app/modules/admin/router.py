@@ -1,13 +1,16 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.modules.admin.audit import list_recent_activity
 from app.modules.admin.schemas import (
+    AdminActivityItemResponse,
     AdminCalibrationUpdate,
     AdminDeviceCreateRequest,
+    AdminDeviceDetailResponse,
     AdminDeviceItemResponse,
     AdminDeviceProvisionResponse,
     AdminDeviceResetKeyRequest,
@@ -16,6 +19,9 @@ from app.modules.admin.schemas import (
     AdminForceUnbindRequest,
     AdminOverviewResponse,
     AdminOwnershipLogItemResponse,
+    AdminRoleMatrixItem,
+    AdminRoleUpdateRequest,
+    AdminStaffCreateRequest,
     AdminTestModeRequest,
     AdminTestModeResponse,
     AdminUserBanRequest,
@@ -34,6 +40,7 @@ from app.modules.admin.service import (
     export_admin_telemetry_csv,
     export_admin_telemetry_xlsx,
     force_unbind_device_by_admin,
+    get_admin_device_detail,
     get_admin_overview,
     list_admin_devices,
     list_device_ownership_logs,
@@ -43,18 +50,26 @@ from app.modules.admin.service import (
 )
 from app.modules.admin.user_service import (
     ban_admin_user,
+    create_admin_staff,
     create_admin_user,
     force_logout_admin_user,
     get_admin_user_detail,
+    get_roles_matrix,
+    list_admin_staff,
     list_admin_users_filtered,
     send_admin_reset_password,
     suspend_admin_user,
     unlock_admin_user,
     update_admin_user,
     update_admin_user_status,
+    update_user_role,
     verify_admin_user,
 )
-from app.modules.auth.dependencies import require_admin
+from app.modules.auth.dependencies import (
+    require_admin,
+    require_staff,
+    require_super_admin,
+)
 from app.modules.auth.models import User
 from app.modules.auth.schemas import OtpChallengeResponse
 
@@ -72,10 +87,10 @@ router = APIRouter(prefix="/admin", tags=["Admin Management"])
 )
 def admin_provision_device(
     payload: AdminDeviceCreateRequest,
-    current_admin: User = Depends(require_admin),
+    current_admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
-    return provision_device(db=db, payload=payload)
+    return provision_device(db=db, payload=payload, current_admin=current_admin)
 
 
 @router.post(
@@ -86,11 +101,16 @@ def admin_provision_device(
 def admin_reset_device_key(
     device_id: str,
     payload: Optional[AdminDeviceResetKeyRequest] = Body(default=None),
-    current_admin: User = Depends(require_admin),
+    current_admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
     req = payload or AdminDeviceResetKeyRequest()
-    return reset_device_hardware_key(db=db, device_id=device_id, payload=req)
+    return reset_device_hardware_key(
+        db=db,
+        device_id=device_id,
+        payload=req,
+        current_admin=current_admin,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -104,10 +124,15 @@ def admin_reset_device_key(
 def admin_update_calibration(
     device_id: str,
     payload: AdminCalibrationUpdate,
-    current_admin: User = Depends(require_admin),
+    current_admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
-    return update_device_calibration(db=db, device_id=device_id, payload=payload)
+    return update_device_calibration(
+        db=db,
+        device_id=device_id,
+        payload=payload,
+        current_admin=current_admin,
+    )
 
 
 @router.post(
@@ -118,7 +143,7 @@ def admin_update_calibration(
 def admin_toggle_device_test_mode(
     device_id: str,
     payload: AdminTestModeRequest,
-    current_admin: User = Depends(require_admin),
+    current_admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
     return configure_device_test_mode(
@@ -142,7 +167,7 @@ def admin_export_csv(
     start_at: Optional[datetime] = Query(None, description="Từ thời điểm UTC (ISO-8601)"),
     end_at: Optional[datetime] = Query(None, description="Đến thời điểm UTC (ISO-8601)"),
     limit: int = Query(10000, ge=1, le=50000, description="Số bản ghi tối đa"),
-    current_admin: User = Depends(require_admin),
+    current_admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
     return export_admin_telemetry_csv(
@@ -172,7 +197,7 @@ def admin_export_xlsx(
     end_at: Optional[datetime] = Query(None, description="Đến thời điểm UTC (ISO-8601)"),
     limit: int = Query(10000, ge=1, le=50000, description="Số bản ghi trung vị tối đa"),
     raw_limit: int = Query(50000, ge=1, le=200000, description="Số bản ghi thô tối đa"),
-    current_admin: User = Depends(require_admin),
+    current_admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
     return export_admin_telemetry_xlsx(
@@ -200,7 +225,7 @@ def admin_export_xlsx(
 def admin_force_unbind_device(
     device_id: str,
     payload: Optional[AdminForceUnbindRequest] = Body(default=None),
-    current_admin: User = Depends(require_admin),
+    current_admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
     req = payload or AdminForceUnbindRequest()
@@ -220,14 +245,14 @@ def admin_force_unbind_device(
 def admin_get_device_ownership_logs(
     device_id: str,
     limit: int = Query(100, ge=1, le=500),
-    current_admin: User = Depends(require_admin),
+    current_admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
     return list_device_ownership_logs(db=db, device_id=device_id, limit=limit)
 
 
 # ---------------------------------------------------------------------------
-# Pillar 4: System Overview, User Management & Fleet Status
+# Pillar 4: System Overview, Activity Feed, User Management & Fleet Status
 # ---------------------------------------------------------------------------
 @router.get(
     "/overview",
@@ -235,10 +260,27 @@ def admin_get_device_ownership_logs(
     summary="Thống kê tổng quan số lượng tài khoản và trạng thái đội thiết bị",
 )
 def admin_read_overview(
-    current_admin: User = Depends(require_admin),
+    current_admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
     return get_admin_overview(db=db)
+
+
+@router.get(
+    "/activity",
+    response_model=List[AdminActivityItemResponse],
+    summary="Luồng hoạt động gần đây toàn hệ thống (hợp nhất audit logs và ownership logs)",
+)
+def admin_read_activity(
+    category: Literal["all", "users", "devices", "admin"] = Query(
+        "all", description="Nhóm sự kiện: all, users, devices, admin"
+    ),
+    limit: int = Query(30, ge=1, le=100, description="Số sự kiện tối đa"),
+    current_admin: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+):
+    items = list_recent_activity(db=db, category=category, limit=limit)
+    return [AdminActivityItemResponse(**item) for item in items]
 
 
 @router.get(
@@ -465,7 +507,79 @@ def admin_patch_user_status(
     summary="Danh sách toàn bộ thiết bị trong hệ thống kèm trạng thái Online/Offline và chủ sở hữu",
 )
 def admin_read_devices(
-    current_admin: User = Depends(require_admin),
+    current_admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
     return list_admin_devices(db=db)
+
+
+@router.get(
+    "/devices/{device_id}",
+    response_model=AdminDeviceDetailResponse,
+    summary="Xem chi tiết thiết bị kèm nhật ký sở hữu và nhật ký kiểm toán quản trị",
+)
+def admin_read_device_detail(
+    device_id: str,
+    current_admin: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+):
+    return get_admin_device_detail(db=db, device_id=device_id)
+
+
+# ---------------------------------------------------------------------------
+# Pillar 5: Admins & Roles Management (SUPER_ADMIN) + Roles Matrix (Staff)
+# ---------------------------------------------------------------------------
+@router.get(
+    "/admins",
+    response_model=List[AdminUserItemResponse],
+    summary="Danh sách tài khoản nhân sự quản trị (SUPER_ADMIN, ADMIN, TECHNICIAN)",
+)
+def admin_read_staff(
+    current_admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+):
+    return list_admin_staff(db=db)
+
+
+@router.post(
+    "/admins",
+    response_model=AdminUserItemResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Tạo tài khoản nhân sự quản trị mới với vai trò SUPER_ADMIN, ADMIN hoặc TECHNICIAN",
+)
+def admin_create_staff(
+    payload: AdminStaffCreateRequest,
+    current_admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+):
+    return create_admin_staff(db=db, payload=payload, current_admin=current_admin)
+
+
+@router.patch(
+    "/admins/{user_id}/role",
+    response_model=AdminUserItemResponse,
+    summary="Thay đổi vai trò người dùng giữa 4 cấp (USER / TECHNICIAN / ADMIN / SUPER_ADMIN)",
+)
+def admin_patch_user_role(
+    user_id: int,
+    payload: AdminRoleUpdateRequest,
+    current_admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+):
+    return update_user_role(
+        db=db,
+        user_id=user_id,
+        payload=payload,
+        current_admin=current_admin,
+    )
+
+
+@router.get(
+    "/roles-matrix",
+    response_model=List[AdminRoleMatrixItem],
+    summary="Ma trận phân quyền chuẩn hóa 4 vai trò (SUPER_ADMIN, ADMIN, TECHNICIAN, USER)",
+)
+def admin_read_roles_matrix(
+    current_admin: User = Depends(require_staff),
+):
+    return get_roles_matrix()

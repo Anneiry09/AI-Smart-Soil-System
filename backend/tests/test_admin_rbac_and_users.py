@@ -1555,3 +1555,587 @@ def test_role_boundaries_block_technician_and_prevent_admin_mutating_admin_or_se
     assert super_susp_admin.status_code == 200, super_susp_admin.text
     assert super_susp_admin.json()["account_status"] == "SUSPENDED"
 
+
+# ===========================================================================
+# Task 4 Tests: Admins & Roles RBAC API, Overview Extended Stats,
+#               Recent Activity Feed & Device Detail / Audit Hooks
+# ===========================================================================
+
+
+def test_super_admin_manages_staff_roles_and_blocks_last_super_admin_demotion(
+    client, db_session
+):
+    from fastapi import HTTPException
+
+    from app.core.security import hash_password
+    from app.modules.admin.schemas import AdminRoleUpdateRequest, AdminUserBanRequest
+    from app.modules.admin.user_service import ban_admin_user, update_user_role
+    from tests.conftest import create_auth_user
+
+    super_admin, super_headers = create_auth_user(
+        db_session,
+        email="super-root@smartsoil.vn",
+        role="SUPER_ADMIN",
+        full_name="Siêu quản trị gốc",
+    )
+    admin_user, admin_headers = create_auth_user(
+        db_session,
+        email="admin-staff@smartsoil.vn",
+        role="ADMIN",
+        full_name="Quản trị viên A",
+    )
+    farmer_pw = "FarmerRole#2026"
+    farmer = User(
+        email="farmer-promo@smartsoil.vn",
+        password_hash=hash_password(farmer_pw),
+        full_name="Nông dân Thăng Quyền",
+        role="USER",
+        is_active=True,
+        account_status="ACTIVE",
+        email_verified=True,
+        token_version=1,
+    )
+    db_session.add(farmer)
+    db_session.commit()
+    db_session.refresh(farmer)
+
+    # 1. SUPER_ADMIN tạo mới nhân sự TECHNICIAN qua POST /api/v1/admin/admins
+    create_tech_resp = client.post(
+        "/api/v1/admin/admins",
+        json={
+            "email": "Tech.New@SmartSoil.VN",
+            "password": "TechPassword#2026",
+            "full_name": "Kỹ thuật viên Mới",
+            "phone": "+84 912-345-678",
+            "role": "TECHNICIAN",
+        },
+        headers=super_headers,
+    )
+    assert create_tech_resp.status_code == 201, create_tech_resp.text
+    tech_data = create_tech_resp.json()
+    assert tech_data["email"] == "tech.new@smartsoil.vn"
+    assert tech_data["phone"] == "84912345678"
+    assert tech_data["role"] == "TECHNICIAN"
+    assert tech_data["email_verified"] is True
+    assert tech_data["account_status"] == "ACTIVE"
+    assert tech_data["is_active"] is True
+
+    # Trùng email / SĐT trả 409 Conflict
+    dup_email = client.post(
+        "/api/v1/admin/admins",
+        json={
+            "email": "tech.new@smartsoil.vn",
+            "password": "TechPassword#2026",
+            "full_name": "Trùng Email",
+            "role": "ADMIN",
+        },
+        headers=super_headers,
+    )
+    assert dup_email.status_code == 409
+
+    dup_phone = client.post(
+        "/api/v1/admin/admins",
+        json={
+            "email": "tech.other@smartsoil.vn",
+            "password": "TechPassword#2026",
+            "full_name": "Trùng SĐT",
+            "phone": "0912345678",
+            "role": "ADMIN",
+        },
+        headers=super_headers,
+    )
+    assert dup_phone.status_code == 409
+
+    # Đăng nhập với tài khoản TECHNICIAN vừa tạo để lấy headers
+    tech_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "tech.new@smartsoil.vn", "password": "TechPassword#2026"},
+    )
+    assert tech_login.status_code == 200, tech_login.text
+    tech_headers = {"Authorization": f"Bearer {tech_login.json()['access_token']}"}
+
+    # 2. GET /api/v1/admin/admins trả đúng thứ tự rank: SUPER_ADMIN -> ADMIN -> TECHNICIAN (không có USER)
+    staff_list_resp = client.get("/api/v1/admin/admins", headers=super_headers)
+    assert staff_list_resp.status_code == 200, staff_list_resp.text
+    staff_list = staff_list_resp.json()
+    assert [item["role"] for item in staff_list] == ["SUPER_ADMIN", "ADMIN", "TECHNICIAN"]
+    assert all(item["email"] != farmer.email for item in staff_list)
+
+    # 3. ADMIN và TECHNICIAN bị chặn 403 trên mọi route /api/v1/admin/admins*
+    for low_headers in (admin_headers, tech_headers):
+        assert client.get("/api/v1/admin/admins", headers=low_headers).status_code == 403
+        assert (
+            client.post(
+                "/api/v1/admin/admins",
+                json={
+                    "email": "unauth-staff@smartsoil.vn",
+                    "password": "StrongPassword#2026",
+                    "full_name": "Unauth",
+                    "role": "TECHNICIAN",
+                },
+                headers=low_headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.patch(
+                f"/api/v1/admin/admins/{farmer.id}/role",
+                json={"role": "ADMIN", "reason": "Thử leo thang quyền"},
+                headers=low_headers,
+            ).status_code
+            == 403
+        )
+
+    # 4. Thăng quyền USER -> ADMIN, đăng nhập lấy token ADMIN, sau đó hạ quyền ADMIN -> USER
+    promote_resp = client.patch(
+        f"/api/v1/admin/admins/{farmer.id}/role",
+        json={"role": "ADMIN", "reason": "Bổ nhiệm phụ trách vận hành vùng"},
+        headers=super_headers,
+    )
+    assert promote_resp.status_code == 200, promote_resp.text
+    assert promote_resp.json()["role"] == "ADMIN"
+
+    promoted_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": farmer.email, "password": farmer_pw},
+    )
+    assert promoted_login.status_code == 200, promoted_login.text
+    old_promoted_headers = {
+        "Authorization": f"Bearer {promoted_login.json()['access_token']}"
+    }
+    assert client.get("/api/v1/admin/users", headers=old_promoted_headers).status_code == 200
+
+    db_session.expire_all()
+    ver_before = int(db_session.get(User, farmer.id).token_version)
+
+    demote_resp = client.patch(
+        f"/api/v1/admin/admins/{farmer.id}/role",
+        json={"role": "USER", "reason": "Kết thúc nhiệm kỳ quản trị"},
+        headers=super_headers,
+    )
+    assert demote_resp.status_code == 200, demote_resp.text
+    assert demote_resp.json()["role"] == "USER"
+
+    db_session.expire_all()
+    ver_after = int(db_session.get(User, farmer.id).token_version)
+    assert ver_after == ver_before + 1
+
+    # Token cũ mang quyền ADMIN bị thu hồi tức thì -> 401
+    assert client.get("/api/v1/auth/me", headers=old_promoted_headers).status_code == 401
+    assert client.get("/api/v1/admin/users", headers=old_promoted_headers).status_code == 401
+
+    # Đăng nhập lại nhận vai trò USER và bị chặn 403 trên admin
+    relogin = client.post(
+        "/api/v1/auth/login",
+        json={"email": farmer.email, "password": farmer_pw},
+    )
+    assert relogin.status_code == 200
+    assert relogin.json()["user"]["role"] == "USER"
+    new_user_headers = {"Authorization": f"Bearer {relogin.json()['access_token']}"}
+    assert client.get("/api/v1/admin/overview", headers=new_user_headers).status_code == 403
+
+    # 5. Chặn tự thay đổi vai trò của chính mình -> 400
+    self_demote = client.patch(
+        f"/api/v1/admin/admins/{super_admin.id}/role",
+        json={"role": "ADMIN", "reason": "Tự hạ quyền chính mình"},
+        headers=super_headers,
+    )
+    assert self_demote.status_code == 400
+    assert "tự thay đổi vai trò" in self_demote.json()["detail"].lower()
+
+    # 6. Chặn hạ quyền / khóa vĩnh viễn SUPER_ADMIN hoạt động cuối cùng -> 400
+    # Tạo SUPER_ADMIN thứ 2 ở trạng thái SUSPENDED để kiểm tra kịch bản chỉ còn 1 SUPER_ADMIN hoạt động
+    suspended_super, _ = create_auth_user(
+        db_session,
+        email="super-suspended@smartsoil.vn",
+        role="SUPER_ADMIN",
+        full_name="Siêu quản trị bị khóa",
+        is_active=False,
+    )
+    suspended_super.account_status = "SUSPENDED"
+    db_session.commit()
+
+    # Nếu một actor khác cố hạ quyền hoặc ban super_admin (là SUPER_ADMIN hoạt động cuối cùng) -> 400
+    with pytest.raises(HTTPException) as exc_demote_last:
+        update_user_role(
+            db_session,
+            user_id=super_admin.id,
+            payload=AdminRoleUpdateRequest(role="ADMIN", reason="Thử hạ quyền cuối cùng"),
+            current_admin=suspended_super,
+        )
+    assert exc_demote_last.value.status_code == 400
+    assert "cuối cùng" in exc_demote_last.value.detail.lower()
+
+    with pytest.raises(HTTPException) as exc_ban_last:
+        ban_admin_user(
+            db_session,
+            user_id=super_admin.id,
+            payload=AdminUserBanRequest(reason="Thử khóa cuối cùng"),
+            current_admin=suspended_super,
+        )
+    assert exc_ban_last.value.status_code == 400
+    assert "cuối cùng" in exc_ban_last.value.detail.lower()
+
+    # Khi có 2 SUPER_ADMIN hoạt động, cho phép hạ quyền SUPER_ADMIN thứ 2 xuống ADMIN
+    second_super, second_super_headers = create_auth_user(
+        db_session,
+        email="super-second@smartsoil.vn",
+        role="SUPER_ADMIN",
+        full_name="Siêu quản trị 2",
+    )
+    demote_second = client.patch(
+        f"/api/v1/admin/admins/{second_super.id}/role",
+        json={"role": "ADMIN", "reason": "Chuyển sang vai trò Quản trị viên"},
+        headers=super_headers,
+    )
+    assert demote_second.status_code == 200, demote_second.text
+    assert demote_second.json()["role"] == "ADMIN"
+    # Token SUPER_ADMIN cũ của second_super bị thu hồi 401
+    assert client.get("/api/v1/admin/admins", headers=second_super_headers).status_code == 401
+
+    # 7. Kiểm tra audit logs đã ghi nhận ADMIN_CREATED_STAFF và ADMIN_CHANGED_ROLE
+    db_session.expire_all()
+    staff_logs = (
+        db_session.query(AdminAuditLog)
+        .filter(AdminAuditLog.action.in_(("ADMIN_CREATED_STAFF", "ADMIN_CHANGED_ROLE")))
+        .order_by(AdminAuditLog.id.asc())
+        .all()
+    )
+    assert any(l.action == "ADMIN_CREATED_STAFF" and l.target_user_id == tech_data["id"] for l in staff_logs)
+    role_change_logs = [l for l in staff_logs if l.action == "ADMIN_CHANGED_ROLE" and l.target_user_id == farmer.id]
+    assert len(role_change_logs) == 2
+    assert role_change_logs[0].metadata_json == {"old_role": "USER", "new_role": "ADMIN"}
+    assert role_change_logs[1].metadata_json == {"old_role": "ADMIN", "new_role": "USER"}
+    assert role_change_logs[1].reason == "Kết thúc nhiệm kỳ quản trị"
+
+    # 8. Kiểm tra GET /api/v1/admin/roles-matrix
+    matrix_resp = client.get("/api/v1/admin/roles-matrix", headers=super_headers)
+    assert matrix_resp.status_code == 200, matrix_resp.text
+    matrix = {item["role"]: item for item in matrix_resp.json()}
+    assert set(matrix.keys()) == {"SUPER_ADMIN", "ADMIN", "TECHNICIAN", "USER"}
+    assert matrix["SUPER_ADMIN"]["permissions"]["admins_roles"] is True
+    assert matrix["ADMIN"]["permissions"]["users"] is True
+    assert matrix["ADMIN"]["permissions"]["admins_roles"] is False
+    assert matrix["TECHNICIAN"]["permissions"]["devices"] is True
+    assert matrix["TECHNICIAN"]["permissions"]["calibration"] is True
+    assert matrix["TECHNICIAN"]["permissions"]["ai_export"] is True
+    assert matrix["TECHNICIAN"]["permissions"]["users"] is False
+    assert matrix["USER"]["permissions"]["overview"] is False
+
+
+def test_overview_stats_and_recent_activity_feed_merge_device_and_admin_events(
+    client, db_session
+):
+    from tests.conftest import create_auth_user
+
+    super_admin, super_headers = create_auth_user(
+        db_session,
+        email="super-ov@smartsoil.vn",
+        role="SUPER_ADMIN",
+        full_name="Siêu quản trị Overview",
+    )
+    _, _ = create_auth_user(
+        db_session,
+        email="tech-ov@smartsoil.vn",
+        role="TECHNICIAN",
+        full_name="Kỹ thuật viên Overview",
+    )
+    farmer_active, farmer_headers = create_auth_user(
+        db_session,
+        email="farmer-active-ov@smartsoil.vn",
+        role="USER",
+        full_name="Nông dân Hoạt động",
+    )
+    farmer_unverified, _ = create_auth_user(
+        db_session,
+        email="farmer-unver-ov@smartsoil.vn",
+        role="USER",
+        full_name="Nông dân Chưa Xác Thực",
+        email_verified=False,
+    )
+    farmer_banned, _ = create_auth_user(
+        db_session,
+        email="farmer-banned-ov@smartsoil.vn",
+        role="USER",
+        full_name="Nông dân Bị Khóa",
+        is_active=False,
+    )
+    farmer_banned.account_status = "BANNED"
+    db_session.commit()
+
+    # 1. Cấp phát thiết bị -> ADMIN_PROVISIONED_DEVICE
+    prov_resp = client.post(
+        "/api/v1/admin/devices",
+        json={
+            "device_id": "ESP32_AUDIT_FLOW_01",
+            "name": "Trạm Đo Audit 01",
+            "issue_api_key": True,
+        },
+        headers=super_headers,
+    )
+    assert prov_resp.status_code == 201, prov_resp.text
+    claim_code = prov_resp.json()["claim_code"]
+
+    # 2. Cấp lại key -> ADMIN_RESET_DEVICE_KEY
+    reset_resp = client.post(
+        "/api/v1/admin/devices/ESP32_AUDIT_FLOW_01/reset-key",
+        json={"regenerate_claim_code": False},
+        headers=super_headers,
+    )
+    assert reset_resp.status_code == 200, reset_resp.text
+
+    # 3. Hiệu chuẩn -> ADMIN_UPDATED_CALIBRATION
+    cal_resp = client.patch(
+        "/api/v1/admin/devices/ESP32_AUDIT_FLOW_01/calibration",
+        json={"ph_offset": 0.15, "ph_scale": 1.05},
+        headers=super_headers,
+    )
+    assert cal_resp.status_code == 200, cal_resp.text
+
+    # 4. Bật rồi tắt test-mode kèm nhả thiết bị -> ADMIN_TOGGLED_TEST_MODE
+    tm_on = client.post(
+        "/api/v1/admin/devices/ESP32_AUDIT_FLOW_01/test-mode",
+        json={"enabled": True, "action": "set_environment", "environment_type": "other_test"},
+        headers=super_headers,
+    )
+    assert tm_on.status_code == 200, tm_on.text
+    tm_off = client.post(
+        "/api/v1/admin/devices/ESP32_AUDIT_FLOW_01/test-mode",
+        json={"enabled": False, "release_device": True},
+        headers=super_headers,
+    )
+    assert tm_off.status_code == 200, tm_off.text
+
+    # 5. Nông dân claim thiết bị -> Admin cưỡng chế gỡ chủ -> ADMIN_FORCE_UNBOUND_DEVICE
+    claim_resp = client.post(
+        "/api/v1/devices/claim",
+        json={"device_id": "ESP32_AUDIT_FLOW_01", "claim_code": claim_code},
+        headers=farmer_headers,
+    )
+    assert claim_resp.status_code == 200, claim_resp.text
+
+    unbind_resp = client.post(
+        "/api/v1/admin/devices/ESP32_AUDIT_FLOW_01/force-unbind",
+        json={"note": "Thu hồi máy để bảo trì định kỳ"},
+        headers=super_headers,
+    )
+    assert unbind_resp.status_code == 200, unbind_resp.text
+
+    # 6. Tạm khóa 1 người dùng -> ADMIN_SUSPENDED_USER
+    susp_resp = client.post(
+        f"/api/v1/admin/users/{farmer_active.id}/suspend",
+        json={"reason": "Kiểm tra nhật ký tạm khóa", "duration_hours": 12},
+        headers=super_headers,
+    )
+    assert susp_resp.status_code == 200, susp_resp.text
+
+    # 7. Kiểm tra GET /api/v1/admin/overview với đủ 9 trường thống kê
+    # Tổng: 5 user (super_admin, tech, farmer_active [SUSPENDED], farmer_unverified [ACTIVE, unverified], farmer_banned [BANNED])
+    ov_resp = client.get("/api/v1/admin/overview", headers=super_headers)
+    assert ov_resp.status_code == 200, ov_resp.text
+    ov = ov_resp.json()
+    assert ov["total_users"] == 5
+    assert ov["active_users"] == 3
+    assert ov["locked_users"] == 2
+    assert ov["unverified_users"] == 1
+    assert ov["staff_users"] == 2
+    assert ov["total_devices"] == 1
+    assert ov["claimed_devices"] == 0
+    assert ov["unclaimed_devices"] == 1
+
+    # 8. Kiểm tra GET /api/v1/admin/activity với đủ 4 bộ lọc category
+    act_all = client.get("/api/v1/admin/activity?category=all&limit=50", headers=super_headers)
+    assert act_all.status_code == 200, act_all.text
+    all_actions = {item["action"] for item in act_all.json()}
+    assert {
+        "ADMIN_PROVISIONED_DEVICE",
+        "ADMIN_RESET_DEVICE_KEY",
+        "ADMIN_UPDATED_CALIBRATION",
+        "ADMIN_TOGGLED_TEST_MODE",
+        "ADMIN_FORCE_UNBOUND_DEVICE",
+        "ADMIN_SUSPENDED_USER",
+        "CLAIMED",
+        "FORCE_UNBOUND",
+    }.issubset(all_actions)
+
+    act_users = client.get("/api/v1/admin/activity?category=users&limit=50", headers=super_headers)
+    assert act_users.status_code == 200
+    assert "ADMIN_SUSPENDED_USER" in {i["action"] for i in act_users.json()}
+    assert all(i["target_type"] == "USER" for i in act_users.json())
+
+    act_devices = client.get("/api/v1/admin/activity?category=devices&limit=50", headers=super_headers)
+    assert act_devices.status_code == 200
+    dev_actions = {i["action"] for i in act_devices.json()}
+    assert {
+        "ADMIN_PROVISIONED_DEVICE",
+        "ADMIN_RESET_DEVICE_KEY",
+        "ADMIN_UPDATED_CALIBRATION",
+        "ADMIN_TOGGLED_TEST_MODE",
+        "ADMIN_FORCE_UNBOUND_DEVICE",
+        "CLAIMED",
+        "FORCE_UNBOUND",
+    }.issubset(dev_actions)
+
+    act_admin = client.get("/api/v1/admin/activity?category=admin&limit=50", headers=super_headers)
+    assert act_admin.status_code == 200
+    admin_actions = {i["action"] for i in act_admin.json()}
+    assert "ADMIN_SUSPENDED_USER" in admin_actions
+    assert "ADMIN_PROVISIONED_DEVICE" in admin_actions
+
+    # 9. Kiểm tra GET /api/v1/admin/devices/{device_id} trả về chi tiết thiết bị + ownership_logs + recent_activities
+    detail_resp = client.get("/api/v1/admin/devices/ESP32_AUDIT_FLOW_01", headers=super_headers)
+    assert detail_resp.status_code == 200, detail_resp.text
+    detail = detail_resp.json()
+    assert detail["device_id"] == "ESP32_AUDIT_FLOW_01"
+    assert detail["name"] == "Trạm Đo Audit 01"
+    assert detail["calibration_config"]["ph_scale"] == 1.05
+    assert len(detail["ownership_logs"]) >= 2
+    assert {"CLAIMED", "FORCE_UNBOUND"}.issubset({l["action"] for l in detail["ownership_logs"]})
+    detail_audit_actions = {a["action"] for a in detail["recent_activities"]}
+    assert {
+        "ADMIN_PROVISIONED_DEVICE",
+        "ADMIN_RESET_DEVICE_KEY",
+        "ADMIN_UPDATED_CALIBRATION",
+        "ADMIN_TOGGLED_TEST_MODE",
+        "ADMIN_FORCE_UNBOUND_DEVICE",
+    }.issubset(detail_audit_actions)
+    assert detail["recent_activities"][0]["actor_email"] == super_admin.email
+
+    # Thiết bị không tồn tại -> 404
+    assert client.get("/api/v1/admin/devices/ESP32_UNKNOWN_999", headers=super_headers).status_code == 404
+
+
+def test_technician_can_access_overview_devices_calibration_and_device_detail(
+    client, db_session
+):
+    from tests.conftest import create_auth_user
+
+    _, tech_headers = create_auth_user(
+        db_session,
+        email="tech-ops@smartsoil.vn",
+        role="TECHNICIAN",
+        full_name="Kỹ thuật viên Vận hành",
+    )
+    farmer, farmer_headers = create_auth_user(
+        db_session,
+        email="farmer-ops@smartsoil.vn",
+        role="USER",
+        full_name="Nông dân Thường",
+    )
+
+    # 1. TECHNICIAN truy cập thành công các nhóm Overview, Activity, Roles Matrix, Devices, Calibration, Test-Mode, Export
+    assert client.get("/api/v1/admin/overview", headers=tech_headers).status_code == 200
+    assert client.get("/api/v1/admin/activity?category=all&limit=10", headers=tech_headers).status_code == 200
+    assert client.get("/api/v1/admin/roles-matrix", headers=tech_headers).status_code == 200
+
+    prov = client.post(
+        "/api/v1/admin/devices",
+        json={"device_id": "ESP32_TECH_01", "name": "Máy Kỹ Thuật 01", "issue_api_key": True},
+        headers=tech_headers,
+    )
+    assert prov.status_code == 201, prov.text
+
+    assert client.get("/api/v1/admin/devices", headers=tech_headers).status_code == 200
+    detail = client.get("/api/v1/admin/devices/ESP32_TECH_01", headers=tech_headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["device_id"] == "ESP32_TECH_01"
+
+    assert (
+        client.post(
+            "/api/v1/admin/devices/ESP32_TECH_01/reset-key",
+            json={"regenerate_claim_code": False},
+            headers=tech_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            "/api/v1/admin/devices/ESP32_TECH_01/calibration",
+            json={"ec_scale": 1.12, "temp_offset": -0.3},
+            headers=tech_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/admin/devices/ESP32_TECH_01/test-mode",
+            json={"enabled": True, "action": "set_environment"},
+            headers=tech_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/admin/devices/ESP32_TECH_01/test-mode",
+            json={"enabled": False, "release_device": True},
+            headers=tech_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get("/api/v1/admin/devices/ESP32_TECH_01/ownership-logs", headers=tech_headers).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/admin/devices/ESP32_TECH_01/force-unbind",
+            json={"note": "Kiểm tra kỹ thuật"},
+            headers=tech_headers,
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/v1/admin/export-csv", headers=tech_headers).status_code == 200
+    assert client.get("/api/v1/admin/export-xlsx", headers=tech_headers).status_code == 200
+
+    # 2. TECHNICIAN bị chặn 403 trên /users và /admins
+    assert client.get("/api/v1/admin/users", headers=tech_headers).status_code == 403
+    assert client.get(f"/api/v1/admin/users/{farmer.id}", headers=tech_headers).status_code == 403
+    assert client.get("/api/v1/admin/admins", headers=tech_headers).status_code == 403
+    assert (
+        client.post(
+            "/api/v1/admin/admins",
+            json={
+                "email": "tech-cannot@smartsoil.vn",
+                "password": "StrongPassword#2026",
+                "full_name": "Nope",
+                "role": "TECHNICIAN",
+            },
+            headers=tech_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            f"/api/v1/admin/admins/{farmer.id}/role",
+            json={"role": "TECHNICIAN", "reason": "Không đủ quyền"},
+            headers=tech_headers,
+        ).status_code
+        == 403
+    )
+
+    # 3. USER thường bị chặn 403 trên tất cả các endpoint mới
+    for method, path, body in [
+        ("GET", "/api/v1/admin/activity", None),
+        ("GET", "/api/v1/admin/devices/ESP32_TECH_01", None),
+        ("GET", "/api/v1/admin/admins", None),
+        (
+            "POST",
+            "/api/v1/admin/admins",
+            {
+                "email": "u-try@smartsoil.vn",
+                "password": "StrongPassword#2026",
+                "full_name": "Nope",
+                "role": "TECHNICIAN",
+            },
+        ),
+        (
+            "PATCH",
+            f"/api/v1/admin/admins/{farmer.id}/role",
+            {"role": "ADMIN", "reason": "Không đủ quyền"},
+        ),
+        ("GET", "/api/v1/admin/roles-matrix", None),
+    ]:
+        resp = client.request(method, path, json=body, headers=farmer_headers)
+        assert resp.status_code == 403, f"Expected 403 for USER on {method} {path}, got {resp.status_code}"
+
+
