@@ -87,6 +87,7 @@ class UserProfileResponse(BaseModel):
     phone: Optional[str] = None
     role: str
     is_active: bool
+    account_status: str = "ACTIVE"
     email_verified: bool
     phone_verified: bool
     preferred_otp_channel: str

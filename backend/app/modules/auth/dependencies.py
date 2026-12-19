@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import Depends, Header, HTTPException, status
@@ -7,6 +8,72 @@ from app.core.database import get_db
 from app.core.security import decode_jwt_token
 from app.modules.auth.models import User
 from app.modules.farms.models import Device, Farm, Zone
+
+STAFF_ROLES = ("SUPER_ADMIN", "ADMIN", "TECHNICIAN")
+ADMIN_ROLES = ("SUPER_ADMIN", "ADMIN")
+
+
+def ensure_user_active_or_auto_unlock(
+    db: Session,
+    user: User,
+    *,
+    now: Optional[datetime] = None,
+) -> None:
+    """Kiểm tra trạng thái tài khoản; tự động khôi phục ACTIVE nếu SUSPENDED đã quá hạn."""
+    ref_now = now if now is not None else datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+
+    account_status = (getattr(user, "account_status", None) or "ACTIVE").strip().upper()
+    if account_status == "SUSPENDED" and user.suspended_until is not None:
+        suspended_until = user.suspended_until
+        if suspended_until.tzinfo is None:
+            suspended_until = suspended_until.replace(tzinfo=timezone.utc)
+        if suspended_until <= ref_now:
+            user.account_status = "ACTIVE"
+            user.is_active = True
+            user.suspended_until = None
+            user.lock_reason = None
+            user.locked_at = None
+            user.locked_by_user_id = None
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+            return
+
+    reason = (user.lock_reason or "").strip()
+    if account_status == "BANNED":
+        detail = "Tài khoản đã bị khóa vĩnh viễn."
+        if reason:
+            detail = f"{detail} Lý do: {reason}"
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=detail,
+        )
+
+    if account_status == "SUSPENDED":
+        detail = "Tài khoản đang bị tạm khóa"
+        if user.suspended_until is not None:
+            suspended_until = user.suspended_until
+            if suspended_until.tzinfo is None:
+                suspended_until = suspended_until.replace(tzinfo=timezone.utc)
+            detail = (
+                f"{detail} đến "
+                f"{suspended_until.astimezone(timezone.utc).strftime('%d/%m/%Y %H:%M UTC')}"
+            )
+        detail = f"{detail}."
+        if reason:
+            detail = f"{detail} Lý do: {reason}"
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=detail,
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tài khoản đã bị khóa hoặc vô hiệu hóa.",
+        )
 
 
 def extract_bearer_token(authorization: Optional[str] = Header(None)) -> str:
@@ -31,7 +98,7 @@ def get_current_user(
     token: str = Depends(extract_bearer_token),
     db: Session = Depends(get_db),
 ) -> User:
-    """Giải mã Access Token, kiểm tra trạng thái hoạt động và token_version của người dùng."""
+    """Giải mã Access Token, kiểm tra token_version trước rồi mới kiểm tra trạng thái tài khoản."""
     payload = decode_jwt_token(token, expected_type="access")
     user_id = int(payload["sub"])
 
@@ -42,27 +109,43 @@ def get_current_user(
             detail="Tài khoản không tồn tại hoặc phiên đăng nhập không hợp lệ.",
         )
 
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Tài khoản đã bị khóa hoặc vô hiệu hóa.",
-        )
-
     if int(user.token_version) != int(payload["ver"]):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.",
         )
 
+    ensure_user_active_or_auto_unlock(db, user)
+
     return user
 
 
-def require_admin(current_user: User = Depends(get_current_user)) -> User:
-    """Chốt chặn phân quyền chỉ cho phép tài khoản Quản trị viên (ADMIN)."""
-    if current_user.role != "ADMIN":
+def require_staff(current_user: User = Depends(get_current_user)) -> User:
+    """Chốt chặn phân quyền cho nhóm nhân sự vận hành (SUPER_ADMIN, ADMIN, TECHNICIAN)."""
+    if current_user.role not in STAFF_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Yêu cầu quyền Quản trị viên (ADMIN).",
+            detail="Yêu cầu quyền nhân sự vận hành (TECHNICIAN, ADMIN hoặc SUPER_ADMIN).",
+        )
+    return current_user
+
+
+def require_admin(current_user: User = Depends(get_current_user)) -> User:
+    """Chốt chặn phân quyền cho nhóm Quản trị viên (SUPER_ADMIN, ADMIN)."""
+    if current_user.role not in ADMIN_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Yêu cầu quyền Quản trị viên (ADMIN hoặc SUPER_ADMIN).",
+        )
+    return current_user
+
+
+def require_super_admin(current_user: User = Depends(get_current_user)) -> User:
+    """Chốt chặn phân quyền tối cao chỉ cho phép Siêu quản trị viên (SUPER_ADMIN)."""
+    if current_user.role != "SUPER_ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Yêu cầu quyền Siêu quản trị viên (SUPER_ADMIN).",
         )
     return current_user
 

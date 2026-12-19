@@ -355,7 +355,8 @@ class TestRoleDependenciesAndAdminSeeder:
         seeded_1 = seed_default_admin(db_session)
         assert seeded_1 is not None
         assert seeded_1.email == "admin.root@smartsoil.vn"
-        assert seeded_1.role == "ADMIN"
+        assert seeded_1.role == "SUPER_ADMIN"
+        assert seeded_1.account_status == "ACTIVE"
         assert seeded_1.is_active is True
         assert security.verify_password("InitialAdminSecret#2026", seeded_1.password_hash) is True
         assert db_session.query(User).count() == 1
@@ -379,7 +380,8 @@ class TestRoleDependenciesAndAdminSeeder:
 
         seeded_3 = seed_default_admin(db_session)
         assert seeded_3 is not None
-        assert seeded_3.role == "ADMIN"
+        assert seeded_3.role == "SUPER_ADMIN"
+        assert seeded_3.account_status == "ACTIVE"
         assert seeded_3.is_active is True
         assert seeded_3.password_hash == custom_hash
 

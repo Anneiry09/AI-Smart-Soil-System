@@ -61,6 +61,10 @@ class Settings:
             "http://localhost:8000,http://127.0.0.1:8000,http://smartsoil.duckdns.org,https://smartsoil.duckdns.org",
         )
     )
+    PUBLIC_WEB_URL: str = (
+        os.getenv("PUBLIC_WEB_URL", "https://smartsoil.duckdns.org").strip().rstrip("/")
+        or "https://smartsoil.duckdns.org"
+    )
 
     SMTP_HOST: str = os.getenv("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com"
     SMTP_PORT: int = int(os.getenv("SMTP_PORT", "").strip() or "465")

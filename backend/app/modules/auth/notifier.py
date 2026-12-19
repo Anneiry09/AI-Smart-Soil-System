@@ -5,6 +5,7 @@ from email.utils import formataddr
 import html
 import smtplib
 from typing import Any, Dict
+from urllib.parse import quote
 
 import httpx
 
@@ -30,10 +31,26 @@ def send_email_otp(to_email: str, code: str, purpose: str) -> None:
     else:
         raise ValueError(f"Mục đích OTP không hợp lệ: {purpose}")
 
+    reset_link_plain = ""
+    reset_link_html = ""
+    if purpose == "RESET_PASSWORD":
+        base_url = (
+            (settings.PUBLIC_WEB_URL or "https://smartsoil.duckdns.org").strip().rstrip("/")
+            or "https://smartsoil.duckdns.org"
+        )
+        reset_url = f"{base_url}/?auth=reset&identifier={quote(to_email, safe='')}"
+        safe_reset_url = html.escape(reset_url, quote=True)
+        reset_link_plain = f"\nMở nhanh trang đặt lại mật khẩu: {reset_url}\n"
+        reset_link_html = (
+            f"<p>Mở nhanh trang đặt lại mật khẩu: "
+            f"<a href=\"{safe_reset_url}\">{safe_reset_url}</a></p>"
+        )
+
     plain_body = (
         f"Xin chào,\n\n"
         f"Mã OTP {action_label} {brand} của bạn là: {code}\n"
-        f"Mã có hiệu lực trong {ttl_minutes} phút. Vui lòng không chia sẻ mã này cho bất kỳ ai.\n\n"
+        f"Mã có hiệu lực trong {ttl_minutes} phút. Vui lòng không chia sẻ mã này cho bất kỳ ai.\n"
+        f"{reset_link_plain}\n"
         f"Nếu bạn không yêu cầu thao tác này, hãy bỏ qua email này.\n"
         f"Trân trọng,\n{brand}"
     )
@@ -45,6 +62,7 @@ def send_email_otp(to_email: str, code: str, purpose: str) -> None:
         f"<p style=\"font-size:24px;font-weight:700;letter-spacing:4px;\">{safe_code}</p>"
         f"<p>Mã có hiệu lực trong <strong>{ttl_minutes} phút</strong>. "
         f"Vui lòng không chia sẻ mã này cho bất kỳ ai.</p>"
+        f"{reset_link_html}"
         f"<p>Nếu bạn không yêu cầu thao tác này, hãy bỏ qua email này.</p>"
         f"<p>Trân trọng,<br>{safe_brand}</p>"
     )

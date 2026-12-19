@@ -440,3 +440,367 @@ def test_record_and_query_admin_audit_logs(db_session):
     admin_history = list_user_activity_history(db_session, user_id=admin.id, limit=2)
     assert len(admin_history) == 2
     assert [i["action"] for i in admin_history] == ["SYSTEM_CONFIG_UPDATED", "ADMIN_SUSPENDED_USER"]
+
+
+# ===========================================================================
+# Task 2 Tests: 4-Role RBAC, Auto-Unlock Expired Suspensions, Reset Deep-Link
+#               & Auth Lifecycle Audit Logs
+# ===========================================================================
+
+
+def test_expired_suspension_auto_unlocks_on_login_while_old_token_stays_invalid(
+    client, db_session
+):
+    from app.core.security import hash_password
+
+    user = User(
+        email="expired-suspend@smartsoil.vn",
+        password_hash=hash_password("ValidPass#2026"),
+        full_name="Nông dân Hết Hạn Khóa",
+        role="USER",
+        is_active=True,
+        account_status="ACTIVE",
+        email_verified=True,
+        token_version=1,
+    )
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+
+    # Đăng nhập lần đầu để lấy cặp token trước khi bị tạm khóa
+    first_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "expired-suspend@smartsoil.vn", "password": "ValidPass#2026"},
+    )
+    assert first_login.status_code == 200, first_login.text
+    old_tokens = first_login.json()
+    old_headers = {"Authorization": f"Bearer {old_tokens['access_token']}"}
+
+    # Mô phỏng bị tạm khóa đã hết hạn (suspended_until = now - 10s) và đã bump token_version
+    now = datetime.now(timezone.utc)
+    user.account_status = "SUSPENDED"
+    user.is_active = False
+    user.suspended_until = now - timedelta(seconds=10)
+    user.lock_reason = "Tạm khóa kiểm thử tự động mở"
+    user.locked_at = now - timedelta(hours=2)
+    user.token_version = int(user.token_version) + 1
+    db_session.commit()
+
+    # Token cũ bị thu hồi phải luôn trả 401 và KHÔNG tự mở khóa bản ghi DB
+    old_me = client.get("/api/v1/auth/me", headers=old_headers)
+    assert old_me.status_code == 401
+    old_refresh = client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": old_tokens["refresh_token"]},
+    )
+    assert old_refresh.status_code == 401
+
+    db_session.expire_all()
+    still_suspended = db_session.get(User, user.id)
+    assert still_suspended.account_status == "SUSPENDED"
+    assert still_suspended.is_active is False
+
+    # Đăng nhập mới sau khi hết hạn tạm khóa -> tự khôi phục ACTIVE & trả 200
+    fresh_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "expired-suspend@smartsoil.vn", "password": "ValidPass#2026"},
+    )
+    assert fresh_login.status_code == 200, fresh_login.text
+    fresh_data = fresh_login.json()
+    assert fresh_data["user"]["account_status"] == "ACTIVE"
+    assert fresh_data["user"]["is_active"] is True
+
+    db_session.expire_all()
+    restored = db_session.get(User, user.id)
+    assert restored.account_status == "ACTIVE"
+    assert restored.is_active is True
+    assert restored.suspended_until is None
+    assert restored.lock_reason is None
+    assert restored.locked_at is None
+    assert restored.locked_by_user_id is None
+
+    # Token mới hợp lệ, nhưng token trước khi khóa vẫn bị từ chối 401
+    new_me = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {fresh_data['access_token']}"},
+    )
+    assert new_me.status_code == 200
+    assert new_me.json()["account_status"] == "ACTIVE"
+    assert client.get("/api/v1/auth/me", headers=old_headers).status_code == 401
+
+
+def test_active_suspension_and_permanent_ban_block_login_refresh_and_me_with_clear_reason(
+    client, db_session, monkeypatch
+):
+    from app.core.config import settings
+    from app.core.security import hash_password
+    from app.modules.auth import google_oauth
+
+    email = "locked-lifecycle@smartsoil.vn"
+    user = User(
+        email=email,
+        password_hash=hash_password("ValidPass#2026"),
+        full_name="Nông dân Bị Khóa",
+        role="USER",
+        is_active=True,
+        account_status="ACTIVE",
+        email_verified=True,
+        google_sub="google-sub-locked-01",
+        token_version=1,
+    )
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+
+    tokens = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "ValidPass#2026"},
+    ).json()
+    auth_headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", ["test-google-client-id"])
+    monkeypatch.setattr(
+        google_oauth,
+        "verify_google_id_token",
+        lambda _token: {
+            "sub": "google-sub-locked-01",
+            "email": email,
+            "email_verified": True,
+            "name": "Nông dân Bị Khóa",
+        },
+    )
+
+    # 1. Active SUSPENDED (chưa hết hạn) -> 403 kèm thông báo "tạm khóa" + lý do trên /login, /refresh, /me, /google
+    suspend_reason = "Gửi dữ liệu sai lệch liên tục"
+    user.account_status = "SUSPENDED"
+    user.is_active = False
+    user.suspended_until = datetime.now(timezone.utc) + timedelta(hours=24)
+    user.lock_reason = suspend_reason
+    db_session.commit()
+
+    suspend_checks = [
+        client.post("/api/v1/auth/login", json={"email": email, "password": "ValidPass#2026"}),
+        client.post("/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]}),
+        client.get("/api/v1/auth/me", headers=auth_headers),
+        client.post("/api/v1/auth/google", json={"id_token": "fake-google-id-token-123456"}),
+    ]
+    for resp in suspend_checks:
+        assert resp.status_code == 403, resp.text
+        detail = resp.json()["detail"]
+        assert "tạm khóa" in detail.lower()
+        assert suspend_reason in detail
+
+    # 2. Permanent BANNED -> 403 kèm thông báo "khóa vĩnh viễn" + lý do trên /login, /refresh, /me, /google
+    ban_reason = "Vi phạm nghiêm trọng chính sách sử dụng"
+    user.account_status = "BANNED"
+    user.is_active = False
+    user.suspended_until = None
+    user.lock_reason = ban_reason
+    db_session.commit()
+
+    ban_checks = [
+        client.post("/api/v1/auth/login", json={"email": email, "password": "ValidPass#2026"}),
+        client.post("/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]}),
+        client.get("/api/v1/auth/me", headers=auth_headers),
+        client.post("/api/v1/auth/google", json={"id_token": "fake-google-id-token-123456"}),
+    ]
+    for resp in ban_checks:
+        assert resp.status_code == 403, resp.text
+        detail = resp.json()["detail"]
+        assert "khóa vĩnh viễn" in detail.lower()
+        assert ban_reason in detail
+
+
+def test_rbac_dependencies_enforce_staff_admin_and_super_admin_tiers(client, db_session):
+    from fastapi import APIRouter, Depends
+
+    from app.modules.auth.dependencies import (
+        ADMIN_ROLES,
+        STAFF_ROLES,
+        require_admin,
+        require_staff,
+        require_super_admin,
+    )
+    from main import app
+    from tests.conftest import create_auth_user
+
+    assert STAFF_ROLES == ("SUPER_ADMIN", "ADMIN", "TECHNICIAN")
+    assert ADMIN_ROLES == ("SUPER_ADMIN", "ADMIN")
+
+    probe_router = APIRouter()
+
+    @probe_router.get("/api/v1/_test_rbac_staff")
+    def _probe_staff(u: User = Depends(require_staff)):
+        return {"role": u.role}
+
+    @probe_router.get("/api/v1/_test_rbac_admin")
+    def _probe_admin(u: User = Depends(require_admin)):
+        return {"role": u.role}
+
+    @probe_router.get("/api/v1/_test_rbac_super")
+    def _probe_super(u: User = Depends(require_super_admin)):
+        return {"role": u.role}
+
+    probe_paths = {
+        "/api/v1/_test_rbac_staff",
+        "/api/v1/_test_rbac_admin",
+        "/api/v1/_test_rbac_super",
+    }
+    app.include_router(probe_router)
+    try:
+        role_headers = {}
+        for role in ("USER", "TECHNICIAN", "ADMIN", "SUPER_ADMIN"):
+            _, headers = create_auth_user(
+                db_session,
+                email=f"rbac-{role.lower()}@smartsoil.vn",
+                role=role,
+                full_name=f"User {role}",
+            )
+            role_headers[role] = headers
+
+        expected = {
+            "USER": (403, 403, 403),
+            "TECHNICIAN": (200, 403, 403),
+            "ADMIN": (200, 200, 403),
+            "SUPER_ADMIN": (200, 200, 200),
+        }
+        for role, (exp_staff, exp_admin, exp_super) in expected.items():
+            hdrs = role_headers[role]
+            assert client.get("/api/v1/_test_rbac_staff", headers=hdrs).status_code == exp_staff
+            assert client.get("/api/v1/_test_rbac_admin", headers=hdrs).status_code == exp_admin
+            assert client.get("/api/v1/_test_rbac_super", headers=hdrs).status_code == exp_super
+    finally:
+        app.router.routes[:] = [
+            route for route in app.router.routes if getattr(route, "path", "") not in probe_paths
+        ]
+
+
+def test_reset_password_email_includes_web_deep_link(monkeypatch):
+    import html
+    import smtplib
+    from unittest.mock import MagicMock
+
+    from app.core.config import settings
+    from app.modules.auth.notifier import send_email_otp
+
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PORT", 465)
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "noreply@example.com")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "dummy-secret")
+    monkeypatch.setattr(settings, "SMTP_FROM_NAME", "IOT_AI_SOIL")
+    monkeypatch.setattr(settings, "PUBLIC_WEB_URL", "https://smartsoil.duckdns.org/")
+
+    mock_server = MagicMock()
+    mock_ssl_cls = MagicMock()
+    mock_ssl_cls.return_value.__enter__.return_value = mock_server
+    monkeypatch.setattr(smtplib, "SMTP_SSL", mock_ssl_cls)
+
+    send_email_otp("user@example.com", "654321", "RESET_PASSWORD")
+
+    sent_msg = mock_server.send_message.call_args.args[0]
+    plain_content = sent_msg.get_body(preferencelist=("plain",)).get_content()
+    html_content = sent_msg.get_body(preferencelist=("html",)).get_content()
+
+    expected_link = "https://smartsoil.duckdns.org/?auth=reset&identifier=user%40example.com"
+    assert expected_link in plain_content
+    assert "/?auth=reset&identifier=user%40example.com" in plain_content
+    assert expected_link in html.unescape(html_content)
+    assert "/?auth=reset&identifier=user%40example.com" in html.unescape(html_content)
+
+    # REGISTER email không đính kèm deep-link đặt lại mật khẩu
+    mock_server.reset_mock()
+    send_email_otp("user@example.com", "123456", "REGISTER")
+    reg_msg = mock_server.send_message.call_args.args[0]
+    assert "/?auth=reset" not in reg_msg.get_body(preferencelist=("plain",)).get_content()
+    assert "/?auth=reset" not in html.unescape(
+        reg_msg.get_body(preferencelist=("html",)).get_content()
+    )
+
+
+def test_auth_lifecycle_events_written_to_admin_audit_logs(client, db_session, monkeypatch):
+    from app.core.config import settings
+    from app.modules.admin.audit import USER_SELF_AUTH_ACTIONS
+    from app.modules.auth import google_oauth
+
+    email = "audit-auth-flow@smartsoil.vn"
+
+    # 1. Register -> USER_REGISTERED
+    reg_resp = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "password": "InitPassword#2026",
+            "full_name": "Nông dân Audit Auth",
+        },
+    )
+    assert reg_resp.status_code == 201, reg_resp.text
+    reg_code = client.captured_otps[-1]["code"]
+
+    db_session.expire_all()
+    user = db_session.query(User).filter(User.email == email).first()
+    assert user is not None
+
+    # 2. Verify OTP -> USER_VERIFIED_OTP
+    verify_resp = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"identifier": email, "code": reg_code, "channel": "email"},
+    )
+    assert verify_resp.status_code == 200, verify_resp.text
+
+    # 3. Google Sign-In -> USER_GOOGLE_LOGIN
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_IDS", ["test-google-client-id"])
+    monkeypatch.setattr(
+        google_oauth,
+        "verify_google_id_token",
+        lambda _token: {
+            "sub": "google-sub-audit-flow-01",
+            "email": email,
+            "email_verified": True,
+            "name": "Nông dân Audit Auth",
+        },
+    )
+    google_resp = client.post(
+        "/api/v1/auth/google",
+        json={"id_token": "fake-google-id-token-audit-123"},
+    )
+    assert google_resp.status_code == 200, google_resp.text
+
+    # 4. Forgot + Reset password -> USER_PASSWORD_RESET
+    forgot_resp = client.post(
+        "/api/v1/auth/forgot-password",
+        json={"identifier": email, "channel": "email"},
+    )
+    assert forgot_resp.status_code == 200, forgot_resp.text
+    reset_code = client.captured_otps[-1]["code"]
+
+    reset_resp = client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "identifier": email,
+            "channel": "email",
+            "code": reset_code,
+            "new_password": "NewPassword#2026",
+        },
+    )
+    assert reset_resp.status_code == 200, reset_resp.text
+
+    db_session.expire_all()
+    logs = (
+        db_session.query(AdminAuditLog)
+        .filter(AdminAuditLog.target_user_id == user.id)
+        .order_by(AdminAuditLog.id.asc())
+        .all()
+    )
+    actions = [log.action for log in logs]
+    assert set(actions) == set(USER_SELF_AUTH_ACTIONS)
+    assert actions == [
+        "USER_REGISTERED",
+        "USER_VERIFIED_OTP",
+        "USER_GOOGLE_LOGIN",
+        "USER_PASSWORD_RESET",
+    ]
+    for log in logs:
+        assert log.target_type == "USER"
+        assert log.target_id == str(user.id)
+        assert log.target_user_id == user.id
+        assert log.actor_user_id == user.id

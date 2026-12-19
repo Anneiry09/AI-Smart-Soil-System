@@ -21,7 +21,9 @@ from app.core.security import (
     verify_otp_code,
     verify_password,
 )
+from app.modules.admin.audit import record_audit_log
 from app.modules.auth import google_oauth, notifier
+from app.modules.auth.dependencies import ensure_user_active_or_auto_unlock
 from app.modules.auth.models import AuthOtpCode, User
 from app.modules.auth.schemas import (
     AuthConfigResponse,
@@ -321,6 +323,7 @@ def register_user(db: Session, payload: UserRegisterRequest) -> OtpChallengeResp
             phone=payload.phone,
             role="USER",
             is_active=True,
+            account_status="ACTIVE",
             email_verified=False,
             phone_verified=False,
             preferred_otp_channel=channel,
@@ -336,6 +339,17 @@ def register_user(db: Session, payload: UserRegisterRequest) -> OtpChallengeResp
             status_code=status.HTTP_409_CONFLICT,
             detail="Email hoặc số điện thoại này đã được đăng ký sử dụng.",
         )
+
+    record_audit_log(
+        db,
+        actor_user_id=user.id,
+        target_type="USER",
+        target_id=str(user.id),
+        target_user_id=user.id,
+        action="USER_REGISTERED",
+        summary=f"Đăng ký tài khoản mới {user.email}",
+        metadata={"channel": channel},
+    )
 
     destination = normalized_email if channel == "email" else payload.phone
     assert destination is not None
@@ -370,6 +384,16 @@ def verify_registration_otp(db: Session, payload: VerifyOtpRequest) -> AuthToken
         user.phone_verified = True
 
     db.add(user)
+    record_audit_log(
+        db,
+        actor_user_id=user.id,
+        target_type="USER",
+        target_id=str(user.id),
+        target_user_id=user.id,
+        action="USER_VERIFIED_OTP",
+        summary=f"Xác thực tài khoản {user.email} qua {payload.channel.upper()}",
+        metadata={"channel": payload.channel},
+    )
     db.commit()
     db.refresh(user)
     return _build_auth_token_response(user)
@@ -467,6 +491,16 @@ def confirm_password_reset(db: Session, payload: ResetPasswordRequest) -> dict:
     user.token_version = int(user.token_version) + 1
 
     db.add(user)
+    record_audit_log(
+        db,
+        actor_user_id=user.id,
+        target_type="USER",
+        target_id=str(user.id),
+        target_user_id=user.id,
+        action="USER_PASSWORD_RESET",
+        summary=f"Đặt lại mật khẩu cho {user.email}",
+        metadata={"channel": payload.channel},
+    )
     db.commit()
     return {"message": "Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại."}
 
@@ -498,11 +532,7 @@ def authenticate_user(db: Session, payload: UserLoginRequest) -> AuthTokenRespon
             detail="Email hoặc mật khẩu không chính xác.",
         )
 
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Tài khoản đã bị khóa hoặc vô hiệu hóa.",
-        )
+    ensure_user_active_or_auto_unlock(db, user)
 
     if not (user.email_verified or user.phone_verified):
         raise HTTPException(
@@ -545,13 +575,11 @@ def authenticate_with_google(db: Session, payload: GoogleLoginRequest) -> AuthTo
         user = db.query(User).filter(func.lower(User.email) == email).first()
 
     if user is not None:
-        if not user.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Tài khoản đã bị khóa hoặc vô hiệu hóa.",
-            )
+        ensure_user_active_or_auto_unlock(db, user)
+        linked_now = False
         if not user.google_sub:
             user.google_sub = google_sub
+            linked_now = True
         elif user.google_sub != google_sub:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -561,6 +589,17 @@ def authenticate_with_google(db: Session, payload: GoogleLoginRequest) -> AuthTo
             user.email_verified = True
         db.add(user)
         try:
+            db.flush()
+            record_audit_log(
+                db,
+                actor_user_id=user.id,
+                target_type="USER",
+                target_id=str(user.id),
+                target_user_id=user.id,
+                action="USER_GOOGLE_LOGIN",
+                summary=f"Đăng nhập bằng Google: {user.email}",
+                metadata={"linked_existing_account": linked_now, "created_new_user": False},
+            )
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -577,6 +616,7 @@ def authenticate_with_google(db: Session, payload: GoogleLoginRequest) -> AuthTo
             phone=None,
             role="USER",
             is_active=True,
+            account_status="ACTIVE",
             email_verified=True,
             phone_verified=False,
             google_sub=google_sub,
@@ -585,6 +625,17 @@ def authenticate_with_google(db: Session, payload: GoogleLoginRequest) -> AuthTo
         )
         db.add(user)
         try:
+            db.flush()
+            record_audit_log(
+                db,
+                actor_user_id=user.id,
+                target_type="USER",
+                target_id=str(user.id),
+                target_user_id=user.id,
+                action="USER_GOOGLE_LOGIN",
+                summary=f"Đăng nhập bằng Google: {user.email}",
+                metadata={"linked_existing_account": False, "created_new_user": True},
+            )
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -609,17 +660,13 @@ def refresh_user_tokens(db: Session, refresh_token: str) -> AuthTokenResponse:
             detail="Tài khoản không tồn tại hoặc phiên đăng nhập không hợp lệ.",
         )
 
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Tài khoản đã bị khóa hoặc vô hiệu hóa.",
-        )
-
     if int(user.token_version) != int(payload["ver"]):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.",
         )
+
+    ensure_user_active_or_auto_unlock(db, user)
 
     return _build_auth_token_response(user)
 
@@ -635,7 +682,7 @@ def logout_user(db: Session, user: User, revoke_all: bool = False) -> dict:
 
 
 def seed_default_admin(db: Session) -> Optional[User]:
-    """Khởi tạo idempotent tài khoản ADMIN mặc định từ biến môi trường (không ghi đè mật khẩu cũ)."""
+    """Khởi tạo idempotent tài khoản SUPER_ADMIN mặc định từ biến môi trường (không ghi đè mật khẩu cũ)."""
     email = (settings.ADMIN_SEED_EMAIL or "").strip().lower()
     password = (settings.ADMIN_SEED_PASSWORD or "").strip()
     full_name = (settings.ADMIN_SEED_FULL_NAME or "").strip() or "Quản trị viên Hệ thống"
@@ -646,11 +693,18 @@ def seed_default_admin(db: Session) -> Optional[User]:
     existing = db.query(User).filter(func.lower(User.email) == email).first()
     if existing is not None:
         changed = False
-        if existing.role != "ADMIN":
-            existing.role = "ADMIN"
+        if existing.role != "SUPER_ADMIN":
+            existing.role = "SUPER_ADMIN"
             changed = True
         if not existing.is_active:
             existing.is_active = True
+            changed = True
+        if existing.account_status != "ACTIVE":
+            existing.account_status = "ACTIVE"
+            existing.suspended_until = None
+            existing.lock_reason = None
+            existing.locked_at = None
+            existing.locked_by_user_id = None
             changed = True
         if changed:
             db.add(existing)
@@ -662,8 +716,9 @@ def seed_default_admin(db: Session) -> Optional[User]:
         email=email,
         password_hash=hash_password(password),
         full_name=full_name,
-        role="ADMIN",
+        role="SUPER_ADMIN",
         is_active=True,
+        account_status="ACTIVE",
         email_verified=True,
         token_version=1,
     )
