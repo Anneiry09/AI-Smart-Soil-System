@@ -1295,15 +1295,81 @@
     </section>
 
     <!-- ===================================================================
-         TAB 5: QUẢN TRỊ (chỉ hiện với tài khoản ADMIN)
+         TAB 5: QUẢN TRỊ (5 phân khu theo vai trò: SUPER_ADMIN / ADMIN / TECHNICIAN)
          =================================================================== -->
     <section id="panel-admin" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-admin" hidden>
-      <div class="tab-stack">
+      <nav class="admin-subtabs" role="tablist" aria-label="Phân khu quản trị">
+        <button
+          type="button"
+          id="admin-subtab-overview"
+          class="admin-subtab-btn is-active"
+          role="tab"
+          aria-selected="true"
+          aria-controls="admin-view-overview"
+          data-admin-subtab="overview"
+        >
+          <i class="fa-solid fa-gauge" aria-hidden="true"></i>
+          <span>Tổng quan</span>
+        </button>
+        <button
+          type="button"
+          id="admin-subtab-devices"
+          class="admin-subtab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="admin-view-devices"
+          data-admin-subtab="devices"
+        >
+          <i class="fa-solid fa-microchip" aria-hidden="true"></i>
+          <span>Cấp phát &amp; Thiết bị</span>
+        </button>
+        <button
+          type="button"
+          id="admin-subtab-calibration"
+          class="admin-subtab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="admin-view-calibration"
+          data-admin-subtab="calibration"
+        >
+          <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+          <span>Hiệu chuẩn &amp; Dữ liệu AI</span>
+        </button>
+        <button
+          type="button"
+          id="admin-subtab-users"
+          class="admin-subtab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="admin-view-users"
+          data-admin-subtab="users"
+          hidden
+        >
+          <i class="fa-solid fa-users" aria-hidden="true"></i>
+          <span>Tài khoản người dùng</span>
+        </button>
+        <button
+          type="button"
+          id="admin-subtab-admins"
+          class="admin-subtab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="admin-view-admins"
+          data-admin-subtab="admins"
+          hidden
+        >
+          <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+          <span>Quản trị &amp; Phân quyền</span>
+        </button>
+      </nav>
+
+      <!-- SUB-TAB 1: TỔNG QUAN -->
+      <div id="admin-view-overview" class="admin-subpanel tab-stack" role="tabpanel" aria-labelledby="admin-subtab-overview">
         <article class="surface-card">
           <div class="section-head">
             <div>
               <h2 class="section-title"><i class="fa-solid fa-gauge" style="color: var(--accent-botanical);" aria-hidden="true"></i> Tổng quan hệ thống</h2>
-              <p class="section-subtitle">Tài khoản, máy đo đang kết nối và trạng thái trực tuyến</p>
+              <p class="section-subtitle">Thống kê tài khoản, đội ngũ quản trị, máy đo đang kết nối và trạng thái trực tuyến</p>
             </div>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-admin-refresh">
               <i class="fa-solid fa-rotate" aria-hidden="true"></i> Làm mới
@@ -1315,7 +1381,28 @@
         <article class="surface-card">
           <div class="section-head">
             <div>
-              <h2 class="section-title"><i class="fa-solid fa-microchip" style="color: var(--accent-water);" aria-hidden="true"></i> 1. Cấp phát thiết bị mới</h2>
+              <h2 class="section-title"><i class="fa-solid fa-clock-rotate-left" style="color: var(--accent-water);" aria-hidden="true"></i> Hoạt động gần đây</h2>
+              <p class="section-subtitle">Nhật ký thao tác quản trị, sự kiện tài khoản và chuyển nhượng thiết bị mới nhất</p>
+            </div>
+            <div class="admin-activity-filter" id="admin-activity-filter" role="group" aria-label="Lọc nhóm hoạt động">
+              <button type="button" class="admin-filter-pill is-active" data-activity-cat="all" aria-pressed="true">Tất cả</button>
+              <button type="button" class="admin-filter-pill" data-activity-cat="users" aria-pressed="false">Tài khoản</button>
+              <button type="button" class="admin-filter-pill" data-activity-cat="devices" aria-pressed="false">Thiết bị</button>
+              <button type="button" class="admin-filter-pill" data-activity-cat="admin" aria-pressed="false">Quản trị</button>
+            </div>
+          </div>
+          <div class="admin-activity-feed" id="admin-activity-feed">
+            <p class="admin-empty">Đang tải luồng hoạt động…</p>
+          </div>
+        </article>
+      </div>
+
+      <!-- SUB-TAB 2: CẤP PHÁT & THIẾT BỊ -->
+      <div id="admin-view-devices" class="admin-subpanel tab-stack" role="tabpanel" aria-labelledby="admin-subtab-devices" hidden>
+        <article class="surface-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-microchip" style="color: var(--accent-water);" aria-hidden="true"></i> Cấp phát thiết bị mới</h2>
               <p class="section-subtitle">Tạo mã thiết bị, mã ghép nối và mã QR dán lên hộp. Khóa phần cứng chỉ hiện đúng 1 lần.</p>
             </div>
           </div>
@@ -1337,8 +1424,43 @@
         <article class="surface-card">
           <div class="section-head">
             <div>
-              <h2 class="section-title"><i class="fa-solid fa-sliders" style="color: var(--accent-botanical);" aria-hidden="true"></i> 2. Hiệu chuẩn, đo thử nghiệm &amp; xuất dữ liệu</h2>
-              <p class="section-subtitle">Chỉ Quản trị viên được đo mẫu thử nghiệm. Máy đang thuộc người dùng khác sẽ bị chặn.</p>
+              <h2 class="section-title"><i class="fa-solid fa-server" style="color: var(--accent-botanical);" aria-hidden="true"></i> Danh sách thiết bị &amp; quyền sở hữu</h2>
+              <p class="section-subtitle">Nhấn vào dòng thiết bị hoặc nút Chi tiết để xem mã QR, cấp lại khóa, gỡ chủ cưỡng chế và nhật ký sở hữu.</p>
+            </div>
+          </div>
+          <div class="admin-filter-bar">
+            <div class="admin-filter-field admin-filter-search">
+              <label class="field-label" for="admin-device-search">Tìm kiếm thiết bị</label>
+              <input type="search" id="admin-device-search" class="geo-input" placeholder="Tìm theo mã máy, tên gọi hoặc chủ sở hữu…" />
+            </div>
+            <div class="admin-filter-field">
+              <label class="field-label" for="admin-device-status-filter">Trạng thái</label>
+              <select id="admin-device-status-filter" class="geo-select">
+                <option value="all">Tất cả trạng thái</option>
+                <option value="online">Đang trực tuyến</option>
+                <option value="offline">Ngoại tuyến</option>
+                <option value="claimed">Đã gắn chủ</option>
+                <option value="unclaimed">Chưa gắn chủ</option>
+              </select>
+            </div>
+          </div>
+          <div class="admin-feedback" id="admin-devices-feedback" role="status"></div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>Thiết bị</th><th>Chủ sở hữu</th><th>Trạng thái</th><th>Mã ghép nối</th><th>Thao tác</th></tr></thead>
+              <tbody id="admin-devices-tbody"><tr><td colspan="5" class="admin-empty">Đang tải…</td></tr></tbody>
+            </table>
+          </div>
+        </article>
+      </div>
+
+      <!-- SUB-TAB 3: HIỆU CHUẨN & DỮ LIỆU AI -->
+      <div id="admin-view-calibration" class="admin-subpanel tab-stack" role="tabpanel" aria-labelledby="admin-subtab-calibration" hidden>
+        <article class="surface-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-sliders" style="color: var(--accent-botanical);" aria-hidden="true"></i> Hiệu chuẩn, đo thử nghiệm &amp; xuất dữ liệu AI</h2>
+              <p class="section-subtitle">Chỉ nhân sự kỹ thuật / quản trị được đo mẫu thử nghiệm. Máy đang thuộc người dùng khác sẽ bị chặn.</p>
             </div>
           </div>
           <div class="admin-two-col">
@@ -1388,34 +1510,125 @@
           </div>
           <div class="admin-feedback" id="admin-calibration-feedback" role="status"></div>
         </article>
+      </div>
 
+      <!-- SUB-TAB 4: TÀI KHOẢN NGƯỜI DÙNG (ADMIN & SUPER_ADMIN) -->
+      <div id="admin-view-users" class="admin-subpanel tab-stack" role="tabpanel" aria-labelledby="admin-subtab-users" hidden>
         <article class="surface-card">
           <div class="section-head">
             <div>
-              <h2 class="section-title"><i class="fa-solid fa-link-slash" style="color: var(--status-warning-dot);" aria-hidden="true"></i> 3. Thiết bị &amp; quyền sở hữu</h2>
-              <p class="section-subtitle">Gỡ quyền sở hữu cưỡng chế khi người dùng mất tài khoản hoặc mất điện thoại.</p>
+              <h2 class="section-title"><i class="fa-solid fa-users" style="color: var(--accent-water);" aria-hidden="true"></i> Tài khoản người dùng</h2>
+              <p class="section-subtitle">Tìm kiếm đa điều kiện, tạo/chỉnh sửa hồ sơ, xác minh, gửi đặt lại mật khẩu và kiểm soát khóa tài khoản.</p>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-admin-create-user">
+              <i class="fa-solid fa-user-plus" aria-hidden="true"></i> + Tạo tài khoản
+            </button>
+          </div>
+
+          <div class="admin-filter-bar admin-filter-bar-users">
+            <div class="admin-filter-field admin-filter-search">
+              <label class="field-label" for="admin-user-search">Từ khóa</label>
+              <input type="search" id="admin-user-search" class="geo-input" placeholder="Tìm theo tên, email hoặc SĐT…" />
+            </div>
+            <div class="admin-filter-field">
+              <label class="field-label" for="admin-user-status-filter">Trạng thái</label>
+              <select id="admin-user-status-filter" class="geo-select">
+                <option value="">Tất cả trạng thái</option>
+                <option value="ACTIVE">Hoạt động</option>
+                <option value="SUSPENDED">Tạm khóa</option>
+                <option value="BANNED">Khóa vĩnh viễn</option>
+                <option value="UNVERIFIED">Chưa xác thực</option>
+              </select>
+            </div>
+            <div class="admin-filter-field">
+              <label class="field-label" for="admin-user-verified-filter">Xác thực</label>
+              <select id="admin-user-verified-filter" class="geo-select">
+                <option value="">Tất cả xác thực</option>
+                <option value="true">Đã xác thực</option>
+                <option value="false">Chưa xác thực</option>
+              </select>
+            </div>
+            <div class="admin-filter-field">
+              <label class="field-label" for="admin-user-device-filter">Thiết bị</label>
+              <select id="admin-user-device-filter" class="geo-select">
+                <option value="">Mọi thiết bị</option>
+                <option value="true">Đang có máy đo</option>
+                <option value="false">Chưa gắn máy</option>
+              </select>
+            </div>
+            <div class="admin-filter-field">
+              <label class="field-label" for="admin-user-from-date">Từ ngày ĐK</label>
+              <input type="date" id="admin-user-from-date" class="geo-input" />
+            </div>
+            <div class="admin-filter-field">
+              <label class="field-label" for="admin-user-to-date">Đến ngày ĐK</label>
+              <input type="date" id="admin-user-to-date" class="geo-input" />
+            </div>
+            <div class="admin-filter-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-admin-user-filter-apply">
+                <i class="fa-solid fa-filter" aria-hidden="true"></i> Lọc
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-admin-user-filter-reset">
+                Đặt lại
+              </button>
             </div>
           </div>
+
+          <div class="admin-feedback" id="admin-users-feedback" role="status"></div>
           <div class="table-scroll">
             <table class="data-table">
-              <thead><tr><th>Thiết bị</th><th>Chủ sở hữu</th><th>Trạng thái</th><th>Mã ghép nối</th><th>Thao tác</th></tr></thead>
-              <tbody id="admin-devices-tbody"><tr><td colspan="5" class="admin-empty">Đang tải…</td></tr></tbody>
+              <thead><tr><th>Tài khoản</th><th>Trạng thái &amp; Xác thực</th><th>Số máy</th><th>Ngày đăng ký</th><th>Thao tác</th></tr></thead>
+              <tbody id="admin-users-tbody"><tr><td colspan="5" class="admin-empty">Đang tải…</td></tr></tbody>
             </table>
           </div>
-          <div class="admin-logs-box" id="admin-logs-box" hidden></div>
+        </article>
+      </div>
+
+      <!-- SUB-TAB 5: QUẢN TRỊ & PHÂN QUYỀN (CHỈ SUPER_ADMIN) -->
+      <div id="admin-view-admins" class="admin-subpanel tab-stack" role="tabpanel" aria-labelledby="admin-subtab-admins" hidden>
+        <article class="surface-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-user-shield" style="color: var(--accent-botanical);" aria-hidden="true"></i> Đội ngũ quản trị &amp; phân quyền</h2>
+              <p class="section-subtitle">Tạo nhân sự quản trị mới và thay đổi vai trò giữa 4 cấp quyền (yêu cầu xác nhận cấp độ 2).</p>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-admin-create-staff">
+              <i class="fa-solid fa-user-plus" aria-hidden="true"></i> + Thêm nhân sự quản trị
+            </button>
+          </div>
+          <div class="admin-feedback" id="admin-admins-feedback" role="status"></div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>Nhân sự</th><th>Vai trò</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+              <tbody id="admin-admins-tbody"><tr><td colspan="4" class="admin-empty">Đang tải…</td></tr></tbody>
+            </table>
+          </div>
         </article>
 
         <article class="surface-card">
           <div class="section-head">
             <div>
-              <h2 class="section-title"><i class="fa-solid fa-users" style="color: var(--accent-water);" aria-hidden="true"></i> 4. Tài khoản người dùng</h2>
-              <p class="section-subtitle">Khóa tài khoản sẽ đăng xuất ngay mọi thiết bị của người đó.</p>
+              <h2 class="section-title"><i class="fa-solid fa-table-list" style="color: var(--accent-water);" aria-hidden="true"></i> Ma trận phân quyền hệ thống</h2>
+              <p class="section-subtitle">Quyền truy cập mặc định theo từng vai trò trong cổng quản trị AI Smart Soil.</p>
             </div>
           </div>
           <div class="table-scroll">
-            <table class="data-table">
-              <thead><tr><th>Tài khoản</th><th>Vai trò</th><th>Số máy đang dùng</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
-              <tbody id="admin-users-tbody"><tr><td colspan="5" class="admin-empty">Đang tải…</td></tr></tbody>
+            <table class="data-table admin-role-matrix" id="admin-roles-matrix">
+              <thead>
+                <tr>
+                  <th>Vai trò</th>
+                  <th>Mô tả</th>
+                  <th>Tổng quan</th>
+                  <th>Thiết bị</th>
+                  <th>Hiệu chuẩn</th>
+                  <th>Xuất AI</th>
+                  <th>Tài khoản</th>
+                  <th>Phân quyền</th>
+                </tr>
+              </thead>
+              <tbody id="admin-roles-matrix-tbody">
+                <tr><td colspan="8" class="admin-empty">Đang tải ma trận phân quyền…</td></tr>
+              </tbody>
             </table>
           </div>
         </article>
@@ -1551,6 +1764,111 @@
         <button type="button" class="btn btn-secondary btn-touch-48" id="btn-admin-danger-cancel">Hủy</button>
         <button type="button" class="btn btn-danger btn-touch-48" id="btn-admin-danger-confirm" disabled>Xác nhận</button>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL TẠO / CHỈNH SỬA TÀI KHOẢN & NHÂN SỰ QUẢN TRỊ -->
+  <div
+    id="admin-user-modal"
+    class="pin-modal-backdrop admin-user-modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="admin-user-modal-title"
+    hidden
+  >
+    <div class="pin-modal-card admin-user-modal-card">
+      <div class="pin-modal-head">
+        <div>
+          <h3 class="pin-modal-title" id="admin-user-modal-title">Tạo tài khoản mới</h3>
+          <p class="pin-modal-sub" id="admin-user-modal-subtitle">Nhập thông tin tài khoản người dùng.</p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-secondary btn-icon btn-touch-48"
+          id="btn-admin-user-modal-close"
+          aria-label="Đóng hộp thoại tài khoản"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <form id="admin-user-modal-form" class="pin-modal-meta" novalidate>
+        <div>
+          <label class="field-label" for="admin-modal-full-name">Họ và tên</label>
+          <input type="text" id="admin-modal-full-name" class="geo-input" maxlength="120" required placeholder="Nguyễn Văn A" />
+        </div>
+        <div>
+          <label class="field-label" for="admin-modal-email">Email</label>
+          <input type="email" id="admin-modal-email" class="geo-input" maxlength="255" required placeholder="nguoidung@example.com" />
+        </div>
+        <div>
+          <label class="field-label" for="admin-modal-phone">Số điện thoại (tùy chọn)</label>
+          <input type="tel" id="admin-modal-phone" class="geo-input mono-code" maxlength="30" placeholder="0901234567" />
+        </div>
+        <div id="admin-modal-password-wrap">
+          <label class="field-label" for="admin-modal-password">Mật khẩu khởi tạo (tối thiểu 8 ký tự)</label>
+          <input type="password" id="admin-modal-password" class="geo-input" minlength="8" maxlength="72" autocomplete="new-password" placeholder="Nhập mật khẩu khởi tạo" />
+        </div>
+        <div id="admin-modal-role-wrap" hidden>
+          <label class="field-label" for="admin-modal-role">Vai trò quản trị</label>
+          <select id="admin-modal-role" class="geo-select">
+            <option value="TECHNICIAN">Kỹ thuật viên (TECHNICIAN)</option>
+            <option value="ADMIN">Quản trị viên (ADMIN)</option>
+            <option value="SUPER_ADMIN">Siêu quản trị viên (SUPER_ADMIN)</option>
+          </select>
+        </div>
+        <label class="admin-checkbox-row" id="admin-modal-autoverify-wrap">
+          <input type="checkbox" id="admin-modal-autoverify" checked />
+          <span>Tự động đánh dấu Email đã xác thực</span>
+        </label>
+        <div class="pin-modal-error" id="admin-user-modal-error" role="alert"></div>
+        <div class="pin-modal-footer">
+          <button type="button" class="btn btn-secondary btn-touch-48" id="btn-admin-user-modal-cancel">Hủy</button>
+          <button type="submit" class="btn btn-primary btn-touch-48" id="btn-admin-user-modal-submit">Lưu</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL CHỌN VAI TRÒ MỚI (CHUYỂN SANG XÁC NHẬN CẤP ĐỘ 2) -->
+  <div
+    id="admin-role-modal"
+    class="pin-modal-backdrop admin-user-modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="admin-role-modal-title"
+    hidden
+  >
+    <div class="pin-modal-card admin-user-modal-card">
+      <div class="pin-modal-head">
+        <div>
+          <h3 class="pin-modal-title" id="admin-role-modal-title">Thay đổi vai trò tài khoản</h3>
+          <p class="pin-modal-sub" id="admin-role-modal-subtitle"></p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-secondary btn-icon btn-touch-48"
+          id="btn-admin-role-modal-close"
+          aria-label="Đóng hộp thoại đổi vai trò"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <form id="admin-role-modal-form" class="pin-modal-meta" novalidate>
+        <div>
+          <label class="field-label" for="admin-role-select">Chọn vai trò mới</label>
+          <select id="admin-role-select" class="geo-select">
+            <option value="USER">Người dùng (USER)</option>
+            <option value="TECHNICIAN">Kỹ thuật viên (TECHNICIAN)</option>
+            <option value="ADMIN">Quản trị viên (ADMIN)</option>
+            <option value="SUPER_ADMIN">Siêu quản trị viên (SUPER_ADMIN)</option>
+          </select>
+        </div>
+        <div class="pin-modal-error" id="admin-role-modal-error" role="alert"></div>
+        <div class="pin-modal-footer">
+          <button type="button" class="btn btn-secondary btn-touch-48" id="btn-admin-role-modal-cancel">Hủy</button>
+          <button type="submit" class="btn btn-primary btn-touch-48" id="btn-admin-role-modal-next">Tiếp tục xác nhận</button>
+        </div>
+      </form>
     </div>
   </div>
 

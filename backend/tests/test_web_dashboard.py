@@ -817,3 +817,98 @@ def test_web_rbac_reset_deeplink_drawer_and_danger_confirm_contracts(client):
         ".admin-impact-list",
     ):
         assert selector in css, f"Thiếu CSS drawer/danger modal: {selector}"
+
+
+def test_web_admin_five_subtabs_filters_activity_and_no_native_dialogs(client):
+    html = client.get("/").text
+
+    # 5 sub-tab buttons & 5 view panels
+    for key in ("overview", "devices", "calibration", "users", "admins"):
+        assert f'id="admin-subtab-{key}"' in html, f"Thiếu nút sub-tab {key}"
+        assert f'data-admin-subtab="{key}"' in html, f"Thiếu data-admin-subtab={key}"
+        assert f'id="admin-view-{key}"' in html, f"Thiếu panel sub-tab {key}"
+
+    # 4 sub-tab panels không mặc định phải hidden
+    for hidden_view in (
+        "admin-view-devices",
+        "admin-view-calibration",
+        "admin-view-users",
+        "admin-view-admins",
+        "admin-user-modal",
+    ):
+        assert re.search(rf'id="{hidden_view}"[^>]*\bhidden\b', html), (
+            f"#{hidden_view} phải ẩn mặc định"
+        )
+
+    # Preserved legacy IDs + new overview/activity/filter/admin IDs
+    for token in (
+        'id="admin-provision-form"',
+        'id="admin-calibration-form"',
+        'id="admin-testmode-box"',
+        'id="btn-admin-test-start"',
+        'id="btn-admin-test-stop"',
+        'id="admin-devices-tbody"',
+        'id="admin-users-tbody"',
+        'id="admin-activity-feed"',
+        'id="admin-activity-filter"',
+        'id="admin-device-search"',
+        'id="admin-device-status-filter"',
+        'id="admin-user-search"',
+        'id="admin-user-status-filter"',
+        'id="admin-user-verified-filter"',
+        'id="admin-user-device-filter"',
+        'id="admin-user-from-date"',
+        'id="admin-user-to-date"',
+        'id="btn-admin-user-filter-apply"',
+        'id="btn-admin-user-filter-reset"',
+        'id="btn-admin-create-user"',
+        'id="btn-admin-create-staff"',
+        'id="admin-user-modal"',
+        'id="admin-admins-tbody"',
+        'id="admin-roles-matrix"',
+    ):
+        assert token in html, f"Thiếu phần tử giao diện Admin 5 sub-tab: {token}"
+
+    admin_js = client.get("/static/js/admin.js").text
+    assert "window.confirm" not in admin_js, "admin.js không được dùng window.confirm"
+    assert "window.prompt" not in admin_js, "admin.js không được dùng window.prompt"
+    assert "window.alert" not in admin_js, "admin.js không được dùng window.alert"
+
+    for symbol in (
+        "SD.adminUi.openDrawer",
+        "SD.adminUi.confirmDanger",
+        "SD.adminUi.closeDrawer",
+        "SD.escapeHtml",
+        "SD.getUserRole",
+        "switchSubTab",
+        "resetState",
+        "/api/v1/admin/activity",
+        "/api/v1/admin/admins",
+        "/api/v1/admin/roles-matrix",
+        "/suspend",
+        "/ban",
+        "/unlock",
+        "/force-logout",
+        "/send-reset-password",
+        "/verify",
+    ):
+        assert symbol in admin_js, f"Thiếu symbol/endpoint mới trong admin.js: {symbol}"
+
+    # Review Focus #5: resetState() phải đóng drawer
+    reset_pos = admin_js.index("function resetState()")
+    assert "closeDrawer()" in admin_js[reset_pos:], "resetState() phải gọi SD.adminUi.closeDrawer()"
+
+    css = client.get("/static/css/dashboard.css").text
+    for selector in (
+        ".admin-subtabs",
+        ".admin-subtab-btn",
+        ".admin-filter-bar",
+        ".admin-activity-feed",
+        ".admin-activity-item",
+        ".admin-drawer-section",
+        ".admin-drawer-actions",
+        ".admin-role-matrix",
+        ".admin-user-modal-card",
+    ):
+        assert selector in css, f"Thiếu CSS Admin 5 sub-tab: {selector}"
+
