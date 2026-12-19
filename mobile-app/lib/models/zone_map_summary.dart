@@ -1,4 +1,5 @@
 import 'package:latlong2/latlong.dart';
+import 'survey_map.dart';
 
 class GpsSample {
   final double latitude;
@@ -63,6 +64,7 @@ class FarmZoneItem {
   final String farmName;
   final String name;
   final double? areaM2;
+  final Map<String, dynamic>? boundaryGeojson;
 
   const FarmZoneItem({
     required this.id,
@@ -70,9 +72,39 @@ class FarmZoneItem {
     required this.farmName,
     required this.name,
     this.areaM2,
+    this.boundaryGeojson,
   });
 
   String get displayLabel => '$farmName — $name (#$id)';
+
+  List<LatLng> get boundaryPoints {
+    final polygons = parseGeoJsonPolygons(boundaryGeojson);
+    return polygons.isNotEmpty ? polygons.first : const [];
+  }
+
+  factory FarmZoneItem.fromJson(Map<String, dynamic> json) {
+    final farmId = (json['farm_id'] as num).toInt();
+    final rawBoundary = json['boundary_geojson'];
+    return FarmZoneItem(
+      id: (json['id'] as num).toInt(),
+      farmId: farmId,
+      farmName: (json['farm_name'] ?? 'Vườn #$farmId').toString(),
+      name: (json['name'] ?? 'Lô #${json['id']}').toString(),
+      areaM2: (json['area_m2'] as num?)?.toDouble(),
+      boundaryGeojson: rawBoundary is Map
+          ? Map<String, dynamic>.from(rawBoundary)
+          : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'farm_id': farmId,
+        'farm_name': farmName,
+        'name': name,
+        if (areaM2 != null) 'area_m2': areaM2,
+        if (boundaryGeojson != null) 'boundary_geojson': boundaryGeojson,
+      };
 }
 
 class ZoneMapPoint {

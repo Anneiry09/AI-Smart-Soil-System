@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/ai_recommendation.dart';
@@ -26,6 +28,15 @@ class AuthVerificationRequiredException implements Exception {
   String toString() => message;
 }
 
+enum _RefreshStatus { refreshed, unauthorized, networkError }
+
+class _RefreshOutcome {
+  final _RefreshStatus status;
+  final String? accessToken;
+
+  const _RefreshOutcome(this.status, [this.accessToken]);
+}
+
 class ApiService {
   static const String primaryRoot = String.fromEnvironment(
     'API_ROOT',
@@ -36,11 +47,34 @@ class ApiService {
     defaultValue: '',
   );
 
+  static final http.Client _defaultClient = http.Client();
+  @visibleForTesting
+  static http.Client? clientOverride;
+
+  static http.Client get _client => clientOverride ?? _defaultClient;
+
   static AuthStorage _storage = AuthStorage();
   static VoidCallback? _onUnauthorized;
-  static Future<String?>? _refreshFuture;
+  static Future<_RefreshOutcome>? _refreshFuture;
 
   static AuthStorage get storage => _storage;
+
+  static bool isNetworkOfflineError(Object error) {
+    if (error is SocketException ||
+        error is TimeoutException ||
+        error is http.ClientException) {
+      return true;
+    }
+    final msg = error.toString().toLowerCase();
+    return msg.contains('socketexception') ||
+        msg.contains('timeoutexception') ||
+        msg.contains('clientexception') ||
+        msg.contains('failed host lookup') ||
+        msg.contains('network is unreachable') ||
+        msg.contains('connection refused') ||
+        msg.contains('connection reset') ||
+        msg.contains('no route to host');
+  }
 
   static void configureAuth({
     AuthStorage? storage,
@@ -80,30 +114,35 @@ class ApiService {
   }
 
   // Mutex single-flight: mọi request nhận 401 đồng thời chỉ gọi /auth/refresh đúng 1 lần
-  static Future<String?> _refreshAccessToken() {
+  static Future<_RefreshOutcome> _refreshAccessToken() {
     final active = _refreshFuture;
     if (active != null) return active;
 
     final future = () async {
       final refreshToken = await _storage.readRefreshToken();
       if (refreshToken == null || refreshToken.isEmpty) {
-        return null;
+        return const _RefreshOutcome(_RefreshStatus.unauthorized);
       }
       try {
         final res = await _requestWithFallback(
-          (root) => http.post(
+          (root) => _client.post(
             Uri.parse('$root/auth/refresh'),
             headers: _buildHeaders(jsonContent: true),
             body: json.encode({'refresh_token': refreshToken}),
           ),
         );
-        if (res.statusCode != 200) {
-          return null;
+        if (res.statusCode == 401 || res.statusCode == 403) {
+          return const _RefreshOutcome(_RefreshStatus.unauthorized);
+        }
+        if (res.statusCode >= 500 || res.statusCode != 200) {
+          return const _RefreshOutcome(_RefreshStatus.networkError);
         }
         final map = Map<String, dynamic>.from(_decodeBody(res) as Map);
         final newAccess = (map['access_token'] ?? '').toString();
         final newRefresh = map['refresh_token']?.toString();
-        if (newAccess.isEmpty) return null;
+        if (newAccess.isEmpty) {
+          return const _RefreshOutcome(_RefreshStatus.networkError);
+        }
         await _storage.saveTokens(
           accessToken: newAccess,
           refreshToken: newRefresh,
@@ -113,9 +152,15 @@ class ApiService {
             AuthUser.fromJson(Map<String, dynamic>.from(map['user'] as Map)),
           );
         }
-        return newAccess;
+        return _RefreshOutcome(_RefreshStatus.refreshed, newAccess);
+      } on SocketException {
+        return const _RefreshOutcome(_RefreshStatus.networkError);
+      } on TimeoutException {
+        return const _RefreshOutcome(_RefreshStatus.networkError);
+      } on http.ClientException {
+        return const _RefreshOutcome(_RefreshStatus.networkError);
       } catch (_) {
-        return null;
+        return const _RefreshOutcome(_RefreshStatus.networkError);
       }
     }();
 
@@ -125,6 +170,18 @@ class ApiService {
         _refreshFuture = null;
       }
     });
+  }
+
+  static Future<bool> tryRefreshSessionForSync() async {
+    final outcome = await _refreshAccessToken();
+    if (outcome.status == _RefreshStatus.refreshed) {
+      return true;
+    }
+    if (outcome.status == _RefreshStatus.unauthorized) {
+      await _storage.clearSession();
+      _onUnauthorized?.call();
+    }
+    return false;
   }
 
   static Future<http.Response> _authorizedRequest(
@@ -141,19 +198,31 @@ class ApiService {
       timeout: timeout,
     );
     if (res.statusCode == 401) {
-      final refreshed = await _refreshAccessToken();
-      if (refreshed != null && refreshed.isNotEmpty) {
+      final outcome = await _refreshAccessToken();
+      if (outcome.status == _RefreshStatus.refreshed &&
+          outcome.accessToken != null &&
+          outcome.accessToken!.isNotEmpty) {
         res = await _requestWithFallback(
           (root) => fn(
             root,
-            _buildHeaders(accessToken: refreshed, jsonContent: jsonContent),
+            _buildHeaders(
+              accessToken: outcome.accessToken,
+              jsonContent: jsonContent,
+            ),
           ),
           timeout: timeout,
         );
-      }
-      if (refreshed == null || res.statusCode == 401) {
+        if (res.statusCode == 401) {
+          await _storage.clearSession();
+          _onUnauthorized?.call();
+        }
+      } else if (outcome.status == _RefreshStatus.unauthorized) {
         await _storage.clearSession();
         _onUnauthorized?.call();
+      } else {
+        throw const SocketException(
+          'Mất kết nối máy chủ khi làm mới phiên đăng nhập',
+        );
       }
     }
     return res;
@@ -193,7 +262,7 @@ class ApiService {
   static Future<AuthConfig> fetchAuthConfig() async {
     try {
       final res = await _requestWithFallback(
-        (root) => http.get(
+        (root) => _client.get(
           Uri.parse('$root/auth/config'),
           headers: _buildHeaders(),
         ),
@@ -212,7 +281,7 @@ class ApiService {
     required String password,
   }) async {
     final res = await _requestWithFallback(
-      (root) => http.post(
+      (root) => _client.post(
         Uri.parse('$root/auth/login'),
         headers: _buildHeaders(jsonContent: true),
         body: json.encode({'email': email.trim(), 'password': password}),
@@ -264,7 +333,7 @@ class ApiService {
       payload['phone'] = phone.trim();
     }
     final res = await _requestWithFallback(
-      (root) => http.post(
+      (root) => _client.post(
         Uri.parse('$root/auth/register'),
         headers: _buildHeaders(jsonContent: true),
         body: json.encode(payload),
@@ -285,7 +354,7 @@ class ApiService {
     required String channel,
   }) async {
     final res = await _requestWithFallback(
-      (root) => http.post(
+      (root) => _client.post(
         Uri.parse('$root/auth/verify-otp'),
         headers: _buildHeaders(jsonContent: true),
         body: json.encode({
@@ -315,7 +384,7 @@ class ApiService {
     required String channel,
   }) async {
     final res = await _requestWithFallback(
-      (root) => http.post(
+      (root) => _client.post(
         Uri.parse('$root/auth/resend-otp'),
         headers: _buildHeaders(jsonContent: true),
         body: json.encode({
@@ -337,7 +406,7 @@ class ApiService {
     String channel = 'email',
   }) async {
     final res = await _requestWithFallback(
-      (root) => http.post(
+      (root) => _client.post(
         Uri.parse('$root/auth/forgot-password'),
         headers: _buildHeaders(jsonContent: true),
         body: json.encode({
@@ -366,7 +435,7 @@ class ApiService {
     required String newPassword,
   }) async {
     final res = await _requestWithFallback(
-      (root) => http.post(
+      (root) => _client.post(
         Uri.parse('$root/auth/reset-password'),
         headers: _buildHeaders(jsonContent: true),
         body: json.encode({
@@ -398,7 +467,7 @@ class ApiService {
       payload['identifier'] = identifier.trim();
     }
     final res = await _requestWithFallback(
-      (root) => http.post(
+      (root) => _client.post(
         Uri.parse('$root/auth/verify-phone-firebase'),
         headers: _buildHeaders(jsonContent: true),
         body: json.encode(payload),
@@ -426,7 +495,7 @@ class ApiService {
     required String newPassword,
   }) async {
     final res = await _requestWithFallback(
-      (root) => http.post(
+      (root) => _client.post(
         Uri.parse('$root/auth/reset-password-firebase'),
         headers: _buildHeaders(jsonContent: true),
         body: json.encode({
@@ -450,7 +519,7 @@ class ApiService {
     required String idToken,
   }) async {
     final res = await _requestWithFallback(
-      (root) => http.post(
+      (root) => _client.post(
         Uri.parse('$root/auth/google'),
         headers: _buildHeaders(jsonContent: true),
         body: json.encode({'id_token': idToken}),
@@ -475,7 +544,7 @@ class ApiService {
     required String preferredOtpChannel,
   }) async {
     final res = await _authorizedRequest(
-      (root, headers) => http.patch(
+      (root, headers) => _client.patch(
         Uri.parse('$root/auth/preferences'),
         headers: headers,
         body: json.encode({'preferred_otp_channel': preferredOtpChannel}),
@@ -499,7 +568,7 @@ class ApiService {
       final token = await _storage.readAccessToken();
       if (token != null && token.isNotEmpty) {
         await _requestWithFallback(
-          (root) => http.post(
+          (root) => _client.post(
             Uri.parse('$root/auth/logout'),
             headers: _buildHeaders(accessToken: token, jsonContent: true),
             body: json.encode({'revoke_all': revokeAll}),
@@ -515,7 +584,7 @@ class ApiService {
 
   static Future<AuthUser> fetchCurrentUser() async {
     final res = await _authorizedRequest(
-      (root, headers) => http.get(Uri.parse('$root/auth/me'), headers: headers),
+      (root, headers) => _client.get(Uri.parse('$root/auth/me'), headers: headers),
     );
     if (res.statusCode == 200) {
       final user = AuthUser.fromJson(
@@ -529,7 +598,7 @@ class ApiService {
 
   static Future<Map<String, dynamic>> exportPersonalData() async {
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse('$root/auth/me/export-data'),
         headers: headers,
       ),
@@ -543,7 +612,7 @@ class ApiService {
 
   static Future<OtpChallengeResponse> requestDeleteAccountOtp() async {
     final res = await _authorizedRequest(
-      (root, headers) => http.post(
+      (root, headers) => _client.post(
         Uri.parse('$root/auth/me/delete-otp'),
         headers: headers,
       ),
@@ -579,7 +648,7 @@ class ApiService {
       'keep_anonymized_soil_data': keepAnonymizedSoilData,
     };
     final res = await _authorizedRequest(
-      (root, headers) => http.post(
+      (root, headers) => _client.post(
         Uri.parse('$root/auth/me/delete'),
         headers: headers,
         body: json.encode(payload),
@@ -601,7 +670,7 @@ class ApiService {
   static Future<MyDevicesSummary> fetchMyDevices() async {
     final res = await _authorizedRequest(
       (root, headers) =>
-          http.get(Uri.parse('$root/devices/my'), headers: headers),
+          _client.get(Uri.parse('$root/devices/my'), headers: headers),
     );
     if (res.statusCode == 200) {
       return MyDevicesSummary.fromJson(
@@ -620,7 +689,7 @@ class ApiService {
       payload['device_id'] = deviceId.trim();
     }
     final res = await _authorizedRequest(
-      (root, headers) => http.post(
+      (root, headers) => _client.post(
         Uri.parse('$root/devices/claim'),
         headers: headers,
         body: json.encode(payload),
@@ -637,7 +706,7 @@ class ApiService {
 
   static Future<void> unbindDevice(String deviceId) async {
     final res = await _authorizedRequest(
-      (root, headers) => http.post(
+      (root, headers) => _client.post(
         Uri.parse('$root/devices/${_encodeSeg(deviceId)}/unbind'),
         headers: headers,
       ),
@@ -670,7 +739,7 @@ class ApiService {
         ? '?device_id=${_encodeSeg(deviceId)}'
         : '';
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse('$root/telemetry/latest$query'),
         headers: headers,
       ),
@@ -693,7 +762,7 @@ class ApiService {
     }
     final query = Uri(queryParameters: params).query;
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse('$root/telemetry/history?$query'),
         headers: headers,
       ),
@@ -712,7 +781,7 @@ class ApiService {
   }) async {
     if (deviceId.isEmpty) return null;
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse('$root/recommendations/${_encodeSeg(deviceId)}'),
         headers: headers,
       ),
@@ -731,7 +800,7 @@ class ApiService {
     required String deviceId,
   }) async {
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse('$root/sessions/?device_id=${_encodeSeg(deviceId)}'),
         headers: headers,
       ),
@@ -752,28 +821,20 @@ class ApiService {
   static Future<List<FarmZoneItem>> fetchAllZones() async {
     final zRes = await _authorizedRequest(
       (root, headers) =>
-          http.get(Uri.parse('$root/farms/zones'), headers: headers),
+          _client.get(Uri.parse('$root/farms/zones'), headers: headers),
     );
     if (zRes.statusCode != 200) {
       throw Exception(_extractError(zRes, 'Không tải được danh sách vùng'));
     }
     final zones = _decodeBody(zRes) as List<dynamic>;
-    return zones.map((z) {
-      final zMap = Map<String, dynamic>.from(z as Map);
-      final farmId = (zMap['farm_id'] as num).toInt();
-      return FarmZoneItem(
-        id: (zMap['id'] as num).toInt(),
-        farmId: farmId,
-        farmName: (zMap['farm_name'] ?? 'Vườn #$farmId').toString(),
-        name: (zMap['name'] ?? 'Lô #${zMap['id']}').toString(),
-        areaM2: (zMap['area_m2'] as num?)?.toDouble(),
-      );
-    }).toList();
+    return zones
+        .map((z) => FarmZoneItem.fromJson(Map<String, dynamic>.from(z as Map)))
+        .toList();
   }
 
   static Future<FarmZoneItem> createQuickZone(String zoneName) async {
     final farmRes = await _authorizedRequest(
-      (root, headers) => http.get(Uri.parse('$root/farms/'), headers: headers),
+      (root, headers) => _client.get(Uri.parse('$root/farms/'), headers: headers),
     );
     int farmId;
     String farmName;
@@ -785,7 +846,7 @@ class ApiService {
       farmName = (first['name'] ?? 'Trang trại chính').toString();
     } else {
       final createFarm = await _authorizedRequest(
-        (root, headers) => http.post(
+        (root, headers) => _client.post(
           Uri.parse('$root/farms/'),
           headers: headers,
           body: json.encode({'name': 'Trang trại chính', 'location': 'Việt Nam'}),
@@ -803,7 +864,7 @@ class ApiService {
     }
 
     final zRes = await _authorizedRequest(
-      (root, headers) => http.post(
+      (root, headers) => _client.post(
         Uri.parse('$root/farms/$farmId/zones'),
         headers: headers,
         body: json.encode({'name': zoneName.trim()}),
@@ -833,7 +894,7 @@ class ApiService {
     }
     final query = Uri(queryParameters: params).query;
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse('$root/telemetry/unpinned-medians?$query'),
         headers: headers,
       ),
@@ -871,7 +932,7 @@ class ApiService {
       body['environment_label'] = environmentLabel.trim();
     }
     final res = await _authorizedRequest(
-      (root, headers) => http.post(
+      (root, headers) => _client.post(
         Uri.parse('$root/telemetry/pin-point'),
         headers: headers,
         body: json.encode(body),
@@ -886,7 +947,7 @@ class ApiService {
 
   static Future<int> removeSingleMapPoint(int recordId) async {
     final res = await _authorizedRequest(
-      (root, headers) => http.delete(
+      (root, headers) => _client.delete(
         Uri.parse('$root/map/points/$recordId'),
         headers: headers,
       ),
@@ -906,7 +967,7 @@ class ApiService {
     int? zoneId,
   }) async {
     final res = await _authorizedRequest(
-      (root, headers) => http.patch(
+      (root, headers) => _client.patch(
         Uri.parse('$root/farms/devices/${_encodeSeg(deviceId)}/location'),
         headers: headers,
         body: json.encode({
@@ -929,7 +990,7 @@ class ApiService {
     String mode = 'convex_hull',
   }) async {
     final res = await _authorizedRequest(
-      (root, headers) => http.post(
+      (root, headers) => _client.post(
         Uri.parse('$root/farms/zones/$zoneId/boundary/rebuild'),
         headers: headers,
         body: json.encode({'mode': mode}),
@@ -947,7 +1008,7 @@ class ApiService {
     required bool locked,
   }) async {
     final res = await _authorizedRequest(
-      (root, headers) => http.patch(
+      (root, headers) => _client.patch(
         Uri.parse('$root/farms/zones/$zoneId/boundary/lock'),
         headers: headers,
         body: json.encode({'boundary_locked': locked}),
@@ -962,7 +1023,7 @@ class ApiService {
 
   static Future<ZoneMapSummary> fetchZoneMapSummary(int zoneId) async {
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse('$root/farms/zones/$zoneId/map-summary'),
         headers: headers,
       ),
@@ -979,7 +1040,7 @@ class ApiService {
     required String deviceId,
   }) async {
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse(
           '$root/farms/devices/${_encodeSeg(deviceId)}/control?heartbeat=false',
         ),
@@ -1040,7 +1101,7 @@ class ApiService {
       payload['zone_id'] = zoneId;
     }
     final res = await _authorizedRequest(
-      (root, headers) => http.post(
+      (root, headers) => _client.post(
         Uri.parse('$root/farms/devices/${_encodeSeg(deviceId)}/control'),
         headers: headers,
         body: json.encode(payload),
@@ -1065,7 +1126,7 @@ class ApiService {
     }
     final query = Uri(queryParameters: params).query;
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse('$root/telemetry/raw/history?$query'),
         headers: headers,
       ),
@@ -1081,7 +1142,7 @@ class ApiService {
 
   static Future<int> deleteRawRecord(int rawId) async {
     final res = await _authorizedRequest(
-      (root, headers) => http.delete(
+      (root, headers) => _client.delete(
         Uri.parse('$root/telemetry/raw/$rawId'),
         headers: headers,
       ),
@@ -1103,7 +1164,7 @@ class ApiService {
     }
     final query = Uri(queryParameters: params).query;
     final res = await _authorizedRequest(
-      (root, headers) => http.delete(
+      (root, headers) => _client.delete(
         Uri.parse('$root/telemetry/raw?$query'),
         headers: headers,
       ),
@@ -1119,7 +1180,7 @@ class ApiService {
     required String deviceId,
   }) async {
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse('$root/farms/devices/${_encodeSeg(deviceId)}/wifi'),
         headers: headers,
       ),
@@ -1148,7 +1209,7 @@ class ApiService {
       payload['password'] = password ?? '';
     }
     final res = await _authorizedRequest(
-      (root, headers) => http.post(
+      (root, headers) => _client.post(
         Uri.parse('$root/farms/devices/${_encodeSeg(deviceId)}/wifi/commands'),
         headers: headers,
         body: json.encode(payload),
@@ -1182,7 +1243,7 @@ class ApiService {
       payload['zone_id'] = zoneId;
     }
     final res = await _authorizedRequest(
-      (root, headers) => http.put(
+      (root, headers) => _client.put(
         Uri.parse(
           '$root/batches/${_encodeSeg(deviceId)}/$controlEpoch/location-draft',
         ),
@@ -1227,7 +1288,7 @@ class ApiService {
       payload['point_label'] = pointLabel;
     }
     final res = await _authorizedRequest(
-      (root, headers) => http.patch(
+      (root, headers) => _client.patch(
         Uri.parse('$root/batches/$batchId/location'),
         headers: headers,
         body: json.encode(payload),
@@ -1258,7 +1319,7 @@ class ApiService {
     }
     final query = Uri(queryParameters: params).query;
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse('$root/batches/unlocated?$query'),
         headers: headers,
       ),
@@ -1299,7 +1360,7 @@ class ApiService {
     if (sessionId != null) params['session_id'] = sessionId.toString();
     final query = Uri(queryParameters: params).query;
     final res = await _authorizedRequest(
-      (root, headers) => http.get(
+      (root, headers) => _client.get(
         Uri.parse('$root/map/survey-area?$query'),
         headers: headers,
       ),
@@ -1310,5 +1371,23 @@ class ApiService {
       );
     }
     throw Exception(_extractError(res, 'Không thể tải dữ liệu vùng đã khảo sát'));
+  }
+
+  static Future<Map<String, dynamic>> syncOfflineBatches(
+    List<Map<String, dynamic>> batches,
+  ) async {
+    final res = await _authorizedRequest(
+      (root, headers) => _client.post(
+        Uri.parse('$root/telemetry/offline-sync'),
+        headers: headers,
+        body: json.encode({'batches': batches}),
+      ),
+      jsonContent: true,
+      timeout: const Duration(seconds: 25),
+    );
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(_decodeBody(res) as Map);
+    }
+    throw Exception(_extractError(res, 'Không thể đồng bộ dữ liệu đo ngoại tuyến'));
   }
 }

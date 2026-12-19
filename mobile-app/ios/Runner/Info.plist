@@ -30,6 +30,10 @@
 	<string>Ứng dụng cần quyền truy cập camera để quét mã QR trên hộp máy đo đất khi kết nối thiết bị.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Ứng dụng cần quyền truy cập vị trí chính xác (GPS) để gắn tọa độ cho từng điểm đo đất trên bản đồ trang trại.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Ứng dụng cần quyền Bluetooth để kết nối trực tiếp với máy đo đất ESP32 khi đo ngoại tuyến tại ruộng không có Wi-Fi/4G.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Ứng dụng cần quyền Bluetooth để nhận dữ liệu cảm biến đất từ thiết bị ESP32 ở chế độ đo ngoại tuyến.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

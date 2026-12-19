@@ -304,6 +304,7 @@ class OwnedDevice {
   final bool isOnline;
   final DateTime? lastSeenAt;
   final DateTime? claimedAt;
+  final Map<String, dynamic> calibrationConfig;
 
   const OwnedDevice({
     required this.id,
@@ -319,11 +320,13 @@ class OwnedDevice {
     required this.isOnline,
     this.lastSeenAt,
     this.claimedAt,
+    this.calibrationConfig = const {},
   });
 
   String get displayLabel => name.isNotEmpty ? '$name ($deviceId)' : deviceId;
 
   factory OwnedDevice.fromJson(Map<String, dynamic> json) {
+    final rawCal = json['calibration_config'];
     return OwnedDevice(
       id: (json['id'] as num?)?.toInt() ?? 0,
       deviceId: (json['device_id'] ?? '').toString(),
@@ -342,8 +345,28 @@ class OwnedDevice {
       claimedAt: json['claimed_at'] != null
           ? DateTime.tryParse(json['claimed_at'].toString())?.toLocal()
           : null,
+      calibrationConfig: rawCal is Map
+          ? Map<String, dynamic>.from(rawCal)
+          : const {},
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'device_id': deviceId,
+        'name': name,
+        'zone_id': zoneId,
+        'firmware_version': firmwareVersion,
+        'deployment_mode': deploymentMode,
+        'latitude': latitude,
+        'longitude': longitude,
+        'is_measuring': isMeasuring,
+        'is_active': isActive,
+        'is_online': isOnline,
+        if (lastSeenAt != null) 'last_seen_at': lastSeenAt!.toUtc().toIso8601String(),
+        if (claimedAt != null) 'claimed_at': claimedAt!.toUtc().toIso8601String(),
+        'calibration_config': calibrationConfig,
+      };
 }
 
 class MyDevicesSummary {
@@ -371,4 +394,11 @@ class MyDevicesSummary {
       historicalRecordCount: (json['historical_record_count'] as num?)?.toInt() ?? 0,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'devices': devices.map((d) => d.toJson()).toList(),
+        'has_historical_data': hasHistoricalData,
+        'historical_farm_count': historicalFarmCount,
+        'historical_record_count': historicalRecordCount,
+      };
 }
