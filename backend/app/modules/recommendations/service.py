@@ -256,3 +256,157 @@ def run_and_persist_ai_evaluation(
         except Exception as exc:
             logger.warning("Background AI evaluation failed for telemetry %s: %s", telemetry_id, exc)
             db.rollback()
+
+
+def compute_ai_evaluation_for_single_record(
+    db: Session,
+    record: TelemetryRecord,
+) -> Optional[Dict[str, Any]]:
+    """Chạy SoilAIEvaluator độc lập cho đúng 1 bản ghi trung vị (dùng cho đồng bộ BLE offline)."""
+    if record.is_field_soil is not True or record.data_quality != "VALID":
+        return None
+
+    vals = _extract_metric_values(record)
+    err = SoilAIEvaluator.check_hardware_error(
+        moisture=vals["moisture"],
+        temperature=vals["temperature"],
+        ec=vals["ec"],
+        ph=vals["ph"],
+        n=vals["nitrogen"],
+        p=vals["phosphorus"],
+        k=vals["potassium"],
+    )
+    if err is not None:
+        return None
+
+    if record.latitude is not None and record.longitude is not None:
+        lat, lon = float(record.latitude), float(record.longitude)
+    else:
+        lat, lon = resolve_farm_coords(
+            db,
+            record.device_id,
+            owner_user_id=record.owner_user_id,
+        )
+    weather = get_weather_by_coords(lat, lon)
+
+    analysis_meta = {
+        "device_id": record.device_id,
+        "sample_count": 1,
+        "analyzed_at": datetime.now(timezone.utc).isoformat(),
+        "aggregation": "single_median_record_offline",
+        "weather_source": weather.get("source", "open-meteo-live"),
+    }
+
+    evaluator = SoilAIEvaluator.get_instance()
+    ai_result = evaluator.evaluate(
+        moisture=vals["moisture"],
+        temperature=vals["temperature"],
+        ec=vals["ec"],
+        ph=vals["ph"],
+        n=vals["nitrogen"],
+        p=vals["phosphorus"],
+        k=vals["potassium"],
+        humidity=weather.get("humidity"),
+        rainfall=weather.get("rainfall"),
+        analysis_meta=analysis_meta,
+    )
+
+    return {
+        "telemetry_id": record.id,
+        "sample_count": 1,
+        "weather": weather,
+        "telemetry": {
+            "moisture": round(vals["moisture"], 1),
+            "temperature": round(vals["temperature"], 1),
+            "ec": round(vals["ec"], 1),
+            "ph": round(vals["ph"], 2),
+            "nitrogen": round(vals["nitrogen"], 1),
+            "phosphorus": round(vals["phosphorus"], 1),
+            "potassium": round(vals["potassium"], 1),
+        },
+        "ai_evaluation": ai_result,
+    }
+
+
+def evaluate_and_persist_single_record_ai(
+    telemetry_id: int,
+    device_id: str,
+    db_bind: Any,
+    owner_user_id: int,
+) -> bool:
+    """
+    Chạy và lưu AIEvaluation cho 1 bản ghi offline đơn lẻ theo thời điểm đo gốc (record.created_at),
+    giúp batch offline đồng bộ trễ không ghi đè chẩn đoán Online mới hơn.
+    """
+    SessionFactory = sessionmaker(autocommit=False, autoflush=False, bind=db_bind)
+    with SessionFactory() as db:
+        try:
+            record = (
+                db.query(TelemetryRecord)
+                .filter(
+                    TelemetryRecord.id == telemetry_id,
+                    TelemetryRecord.device_id == device_id,
+                    TelemetryRecord.owner_user_id == owner_user_id,
+                )
+                .first()
+            )
+            if record is None:
+                return False
+
+            computed = compute_ai_evaluation_for_single_record(db, record)
+            if not computed:
+                return False
+
+            ai_res = computed["ai_evaluation"]
+            if ai_res.get("is_hardware_error"):
+                return False
+
+            soil_health = ai_res.get("soil_health") or {}
+            soil_profile = ai_res.get("soil_profile") or {}
+            anomaly = ai_res.get("anomaly_detection") or {}
+
+            eval_created_at = record.created_at
+            if eval_created_at is None:
+                eval_created_at = datetime.now(timezone.utc)
+            elif eval_created_at.tzinfo is None:
+                eval_created_at = eval_created_at.replace(tzinfo=timezone.utc)
+
+            eval_row = AIEvaluation(
+                telemetry_id=record.id,
+                device_id=record.device_id,
+                owner_user_id=owner_user_id,
+                model_a_version=soil_health.get("model_version"),
+                model_b_version=ai_res.get("model_b_version", "rf-crop-v1.0"),
+                health_code=str(soil_health.get("code", "UNKNOWN")),
+                health_score=soil_health.get("health_score"),
+                soil_profile_code=soil_profile.get("profile_code"),
+                risk_level=ai_res.get("risk_level"),
+                is_anomaly=bool(anomaly.get("is_anomaly", False)),
+                weather_snapshot=computed["weather"],
+                shap_explanation=ai_res.get("shap_top_factors") or soil_health.get("top_influencing_factors"),
+                recommended_crops=ai_res.get("crop_recommendations"),
+                action_plan=ai_res.get("action_plan"),
+                payload_snapshot=computed,
+                created_at=eval_created_at,
+            )
+            db.add(eval_row)
+            db.commit()
+            return True
+        except Exception as exc:
+            logger.warning("Offline single-record AI evaluation failed for telemetry %s: %s", telemetry_id, exc)
+            db.rollback()
+            return False
+
+
+def run_sequential_offline_ai_evaluations(
+    items: List[Tuple[int, str, int]],
+    db_bind: Any,
+) -> None:
+    """Chạy tuần tự các lượt đánh giá AI đơn điểm trên 1 luồng để bảo vệ CPU trên VPS."""
+    for telemetry_id, device_id, owner_user_id in items:
+        evaluate_and_persist_single_record_ai(
+            telemetry_id=telemetry_id,
+            device_id=device_id,
+            db_bind=db_bind,
+            owner_user_id=owner_user_id,
+        )
