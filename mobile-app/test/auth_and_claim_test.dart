@@ -462,6 +462,59 @@ void main() {
       expect(legacy.preferredOtpChannel, 'email');
       expect(legacy.hasPassword, isTrue);
     });
+
+    test('AuthUser parses 4-role RBAC helpers and account_status with ACTIVE default', () {
+      final superAdmin = AuthUser.fromJson({
+        'id': 10,
+        'email': 'super@example.com',
+        'full_name': 'Super Admin',
+        'role': 'SUPER_ADMIN',
+        'is_active': true,
+        'account_status': 'ACTIVE',
+      });
+      expect(superAdmin.isAdmin, isTrue);
+      expect(superAdmin.isStaff, isTrue);
+      expect(superAdmin.accountStatus, 'ACTIVE');
+      expect(superAdmin.toJson()['account_status'], 'ACTIVE');
+
+      final admin = AuthUser.fromJson({
+        'id': 11,
+        'email': 'admin@example.com',
+        'full_name': 'Admin User',
+        'role': 'ADMIN',
+        'is_active': true,
+      });
+      expect(admin.isAdmin, isTrue);
+      expect(admin.isStaff, isTrue);
+      expect(admin.accountStatus, 'ACTIVE');
+      expect(admin.toJson()['account_status'], 'ACTIVE');
+
+      final tech = AuthUser.fromJson({
+        'id': 12,
+        'email': 'tech@example.com',
+        'full_name': 'Field Tech',
+        'role': 'TECHNICIAN',
+        'is_active': false,
+        'account_status': 'SUSPENDED',
+      });
+      expect(tech.isAdmin, isFalse);
+      expect(tech.isStaff, isTrue);
+      expect(tech.accountStatus, 'SUSPENDED');
+      expect(tech.toJson()['account_status'], 'SUSPENDED');
+
+      final regularUser = AuthUser.fromJson({
+        'id': 13,
+        'email': 'banned@example.com',
+        'full_name': 'Regular User',
+        'role': 'USER',
+        'is_active': false,
+        'account_status': 'BANNED',
+      });
+      expect(regularUser.isAdmin, isFalse);
+      expect(regularUser.isStaff, isFalse);
+      expect(regularUser.accountStatus, 'BANNED');
+      expect(regularUser.toJson()['account_status'], 'BANNED');
+    });
   });
 
   testWidgets('AuthScreen disables SMS channel when smsEnabled is false and requires phone when enabled',

@@ -5,6 +5,7 @@ class AuthUser {
   final String? phone;
   final String role;
   final bool isActive;
+  final String accountStatus;
   final bool emailVerified;
   final bool phoneVerified;
   final String preferredOtpChannel;
@@ -18,6 +19,7 @@ class AuthUser {
     this.phone,
     required this.role,
     required this.isActive,
+    this.accountStatus = 'ACTIVE',
     this.emailVerified = false,
     this.phoneVerified = false,
     this.preferredOtpChannel = 'email',
@@ -25,7 +27,10 @@ class AuthUser {
     this.createdAt,
   });
 
-  bool get isAdmin => role.toUpperCase() == 'ADMIN';
+  bool get isAdmin =>
+      role.toUpperCase() == 'ADMIN' || role.toUpperCase() == 'SUPER_ADMIN';
+
+  bool get isStaff => isAdmin || role.toUpperCase() == 'TECHNICIAN';
 
   factory AuthUser.fromJson(Map<String, dynamic> json) {
     return AuthUser(
@@ -35,6 +40,7 @@ class AuthUser {
       phone: json['phone']?.toString(),
       role: (json['role'] ?? 'USER').toString(),
       isActive: json['is_active'] != false,
+      accountStatus: (json['account_status'] ?? 'ACTIVE').toString(),
       emailVerified: json['email_verified'] == true,
       phoneVerified: json['phone_verified'] == true,
       preferredOtpChannel: (json['preferred_otp_channel'] ?? 'email').toString(),
@@ -52,6 +58,7 @@ class AuthUser {
         'phone': phone,
         'role': role,
         'is_active': isActive,
+        'account_status': accountStatus,
         'email_verified': emailVerified,
         'phone_verified': phoneVerified,
         'preferred_otp_channel': preferredOtpChannel,
