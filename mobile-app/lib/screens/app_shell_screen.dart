@@ -18,6 +18,7 @@ import 'control_tab.dart';
 import 'device_claim_screen.dart';
 import 'history_tab.dart';
 import 'overview_tab.dart';
+import 'profile_privacy_screen.dart';
 import 'soil_map_screen.dart';
 
 class AppShellScreen extends StatefulWidget {
@@ -1072,6 +1073,30 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     });
   }
 
+  Future<void> _handleAccountDeleted() async {
+    _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = null;
+    _stopParallelGpsTracking(clearStatus: true);
+    await ApiService.storage.clearSession();
+    widget.onLogout?.call();
+  }
+
+  void _openProfilePrivacyScreen() {
+    final user = widget.currentUser;
+    if (user == null) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ProfilePrivacyScreen(
+          user: user,
+          ownedDeviceCount: _ownedDevices.length,
+          onAccountDeleted: () {
+            unawaited(_handleAccountDeleted());
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isOnline = _controlState?.isOnline ?? _activeDevice?.isOnline ?? (_latestData?.isOnline ?? false);
@@ -1164,6 +1189,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                 onSelected: (value) {
                   if (value == 'claim') {
                     _openClaimScreen();
+                  } else if (value == 'profile') {
+                    _openProfilePrivacyScreen();
                   } else if (value == 'logout') {
                     widget.onLogout?.call();
                   }
@@ -1204,6 +1231,17 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                       ],
                     ),
                   ),
+                  if (widget.currentUser != null)
+                    const PopupMenuItem<String>(
+                      value: 'profile',
+                      child: Row(
+                        children: [
+                          Icon(Icons.privacy_tip_outlined, size: 18),
+                          SizedBox(width: 8),
+                          Text('Hồ sơ & Quyền riêng tư'),
+                        ],
+                      ),
+                    ),
                   if (widget.onLogout != null)
                     const PopupMenuItem<String>(
                       value: 'logout',

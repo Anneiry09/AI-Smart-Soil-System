@@ -6,10 +6,12 @@ import 'package:smart_soil_app/models/soil_data.dart';
 import 'package:smart_soil_app/screens/app_shell_screen.dart';
 import 'package:smart_soil_app/screens/auth_screen.dart';
 import 'package:smart_soil_app/screens/control_tab.dart';
+import 'package:smart_soil_app/screens/profile_privacy_screen.dart';
 import 'package:smart_soil_app/screens/welcome_onboarding_screen.dart';
 import 'package:smart_soil_app/services/auth_storage.dart';
 import 'package:smart_soil_app/theme/app_theme.dart';
 import 'package:smart_soil_app/utils/claim_qr_parser.dart';
+import 'package:smart_soil_app/widgets/app_toast.dart';
 import 'package:smart_soil_app/widgets/soil_stratigraphy_painter.dart';
 
 void main() {
@@ -635,5 +637,260 @@ void main() {
     );
     expect(find.byKey(const Key('auth-google-btn')), findsOneWidget);
     expect(find.text('Tiếp tục với Google'), findsOneWidget);
+  });
+
+  group('ProfilePrivacyScreen (Decree 13 export & self-delete)', () {
+    testWidgets(
+      'password user sees profile, Decree 13 notice, default opt-in false, and submits self-delete with password',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        String? capturedConfirm;
+        String? capturedPassword;
+        String? capturedOtp;
+        bool? capturedKeepAnonymized;
+        var deletedCallbackCount = 0;
+
+        const passwordUser = AuthUser(
+          id: 42,
+          email: 'farmer@nongthinh.vn',
+          fullName: 'Nguyễn Văn A',
+          phone: '0901234567',
+          role: 'USER',
+          isActive: true,
+          emailVerified: true,
+          phoneVerified: false,
+          hasPassword: true,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme(),
+            home: ProfilePrivacyScreen(
+              user: passwordUser,
+              ownedDeviceCount: 2,
+              onAccountDeleted: () => deletedCallbackCount++,
+              onDeleteAccount: ({
+                required String confirmationText,
+                String? password,
+                String? otpCode,
+                required bool keepAnonymizedSoilData,
+              }) async {
+                capturedConfirm = confirmationText;
+                capturedPassword = password;
+                capturedOtp = otpCode;
+                capturedKeepAnonymized = keepAnonymizedSoilData;
+                return {'account_status': 'DELETED'};
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // Profile info & Decree 13 notice
+        expect(find.text('Nguyễn Văn A'), findsOneWidget);
+        expect(find.text('farmer@nongthinh.vn'), findsOneWidget);
+        expect(find.text('0901234567'), findsOneWidget);
+        expect(find.text('Người dùng'), findsWidgets);
+        expect(find.text('2 máy đo'), findsOneWidget);
+        expect(find.textContaining('Nghị định 13/2023/NĐ-CP'), findsWidgets);
+
+        // Re-auth UI: password visible, OTP controls hidden
+        expect(find.byKey(const Key('delete-password-field')), findsOneWidget);
+        expect(find.byKey(const Key('delete-send-otp-btn')), findsNothing);
+        expect(find.byKey(const Key('delete-otp-field')), findsNothing);
+
+        // Opt-in checkbox MUST default to false
+        final checkbox = tester.widget<CheckboxListTile>(
+          find.byKey(const Key('delete-keep-anonymized-checkbox')),
+        );
+        expect(checkbox.value, isFalse);
+
+        // Delete button starts disabled
+        ElevatedButton submitBtn() => tester.widget<ElevatedButton>(
+              find.byKey(const Key('delete-account-submit-btn')),
+            );
+        expect(submitBtn().onPressed, isNull);
+
+        // Only confirmation text -> still disabled without password
+        await tester.ensureVisible(
+          find.byKey(const Key('delete-confirmation-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('delete-confirmation-field')),
+          '  xoa tai khoan  ',
+        );
+        await tester.pump();
+        expect(submitBtn().onPressed, isNull);
+
+        // Enter password -> button becomes enabled
+        await tester.ensureVisible(
+          find.byKey(const Key('delete-password-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('delete-password-field')),
+          'Secret@123',
+        );
+        await tester.pump();
+        expect(submitBtn().onPressed, isNotNull);
+
+        // Submit delete
+        await tester.ensureVisible(
+          find.byKey(const Key('delete-account-submit-btn')),
+        );
+        await tester.tap(find.byKey(const Key('delete-account-submit-btn')));
+        await tester.pumpAndSettle();
+
+        expect(capturedConfirm, 'xoa tai khoan');
+        expect(capturedPassword, 'Secret@123');
+        expect(capturedOtp, isNull);
+        expect(capturedKeepAnonymized, isFalse);
+        expect(deletedCallbackCount, 1);
+
+        AppToast.resetForTest();
+      },
+    );
+
+    testWidgets(
+      'Google-only user hides password, uses OTP flow, and sends keepAnonymizedSoilData=true when ticked',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        var otpRequestedCount = 0;
+        String? capturedConfirm;
+        String? capturedPassword;
+        String? capturedOtp;
+        bool? capturedKeepAnonymized;
+        var deletedCallbackCount = 0;
+
+        const googleUser = AuthUser(
+          id: 99,
+          email: 'google.grower@gmail.com',
+          fullName: 'Trần Thị B',
+          role: 'TECHNICIAN',
+          isActive: true,
+          emailVerified: true,
+          phoneVerified: false,
+          hasPassword: false,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme(),
+            home: ProfilePrivacyScreen(
+              user: googleUser,
+              ownedDeviceCount: 1,
+              onAccountDeleted: () => deletedCallbackCount++,
+              onRequestDeleteOtp: () async {
+                otpRequestedCount++;
+                return const OtpChallengeResponse(
+                  channel: 'email',
+                  maskedDestination: 'go***@gmail.com',
+                  expiresInSeconds: 300,
+                  resendAfterSeconds: 60,
+                  message: 'Đã gửi mã OTP xác nhận xóa tài khoản tới email.',
+                );
+              },
+              onDeleteAccount: ({
+                required String confirmationText,
+                String? password,
+                String? otpCode,
+                required bool keepAnonymizedSoilData,
+              }) async {
+                capturedConfirm = confirmationText;
+                capturedPassword = password;
+                capturedOtp = otpCode;
+                capturedKeepAnonymized = keepAnonymizedSoilData;
+                return {'account_status': 'DELETED'};
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // Password hidden, OTP controls visible
+        expect(find.byKey(const Key('delete-password-field')), findsNothing);
+        expect(find.byKey(const Key('delete-send-otp-btn')), findsOneWidget);
+        expect(find.byKey(const Key('delete-otp-field')), findsOneWidget);
+        expect(find.text('Kỹ thuật viên'), findsWidgets);
+
+        // Request OTP
+        await tester.ensureVisible(find.byKey(const Key('delete-send-otp-btn')));
+        await tester.tap(find.byKey(const Key('delete-send-otp-btn')));
+        await tester.pump();
+        expect(otpRequestedCount, 1);
+        expect(find.text('Gửi lại mã OTP (60s)'), findsOneWidget);
+
+        // Explicitly opt in to anonymized soil telemetry
+        await tester.ensureVisible(
+          find.byKey(const Key('delete-keep-anonymized-checkbox')),
+        );
+        await tester.tap(
+          find.byKey(const Key('delete-keep-anonymized-checkbox')),
+        );
+        await tester.pump();
+        final ticked = tester.widget<CheckboxListTile>(
+          find.byKey(const Key('delete-keep-anonymized-checkbox')),
+        );
+        expect(ticked.value, isTrue);
+
+        ElevatedButton submitBtn() => tester.widget<ElevatedButton>(
+              find.byKey(const Key('delete-account-submit-btn')),
+            );
+
+        // Enter confirmation + incomplete 5-digit OTP -> still disabled
+        await tester.ensureVisible(
+          find.byKey(const Key('delete-confirmation-field')),
+        );
+        await tester.enterText(
+          find.byKey(const Key('delete-confirmation-field')),
+          'XOA TAI KHOAN',
+        );
+        await tester.ensureVisible(find.byKey(const Key('delete-otp-field')));
+        await tester.enterText(
+          find.byKey(const Key('delete-otp-field')),
+          '12345',
+        );
+        await tester.pump();
+        expect(submitBtn().onPressed, isNull);
+
+        // Complete 6-digit OTP -> enabled
+        await tester.enterText(
+          find.byKey(const Key('delete-otp-field')),
+          '123456',
+        );
+        await tester.pump();
+        expect(submitBtn().onPressed, isNotNull);
+
+        // Submit delete
+        await tester.ensureVisible(
+          find.byKey(const Key('delete-account-submit-btn')),
+        );
+        await tester.tap(find.byKey(const Key('delete-account-submit-btn')));
+        await tester.pump();
+
+        expect(capturedConfirm, 'XOA TAI KHOAN');
+        expect(capturedPassword, isNull);
+        expect(capturedOtp, '123456');
+        expect(capturedKeepAnonymized, isTrue);
+        expect(deletedCallbackCount, 1);
+
+        // Dispose widget cleanly so OTP cooldown timer is cancelled
+        await tester.pumpWidget(const SizedBox.shrink());
+        AppToast.resetForTest();
+      },
+    );
   });
 }

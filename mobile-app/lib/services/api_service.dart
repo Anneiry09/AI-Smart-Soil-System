@@ -115,6 +115,7 @@ class ApiService {
   static Future<http.Response> _authorizedRequest(
     Future<http.Response> Function(String root, Map<String, String> headers) fn, {
     bool jsonContent = false,
+    Duration timeout = const Duration(seconds: 8),
   }) async {
     final accessToken = await _storage.readAccessToken();
     var res = await _requestWithFallback(
@@ -122,6 +123,7 @@ class ApiService {
         root,
         _buildHeaders(accessToken: accessToken, jsonContent: jsonContent),
       ),
+      timeout: timeout,
     );
     if (res.statusCode == 401) {
       final refreshed = await _refreshAccessToken();
@@ -131,6 +133,7 @@ class ApiService {
             root,
             _buildHeaders(accessToken: refreshed, jsonContent: jsonContent),
           ),
+          timeout: timeout,
         );
       }
       if (refreshed == null || res.statusCode == 401) {
@@ -433,6 +436,77 @@ class ApiService {
       return user;
     }
     throw Exception(_extractError(res, 'Phiên đăng nhập không hợp lệ'));
+  }
+
+  static Future<Map<String, dynamic>> exportPersonalData() async {
+    final res = await _authorizedRequest(
+      (root, headers) => http.get(
+        Uri.parse('$root/auth/me/export-data'),
+        headers: headers,
+      ),
+      timeout: const Duration(seconds: 15),
+    );
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(_decodeBody(res) as Map);
+    }
+    throw Exception(_extractError(res, 'Không thể xuất dữ liệu cá nhân'));
+  }
+
+  static Future<OtpChallengeResponse> requestDeleteAccountOtp() async {
+    final res = await _authorizedRequest(
+      (root, headers) => http.post(
+        Uri.parse('$root/auth/me/delete-otp'),
+        headers: headers,
+      ),
+      timeout: const Duration(seconds: 15),
+    );
+    if (res.statusCode == 200) {
+      return OtpChallengeResponse.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+    }
+    if (res.statusCode == 429) {
+      final retryAfter = res.headers['retry-after']?.trim();
+      final fallback = (retryAfter != null && retryAfter.isNotEmpty)
+          ? 'Vui lòng chờ $retryAfter giây trước khi gửi lại mã OTP.'
+          : 'Bạn thao tác quá nhanh, vui lòng thử lại sau.';
+      throw Exception(_extractError(res, fallback));
+    }
+    throw Exception(
+      _extractError(res, 'Không thể gửi mã OTP xác nhận xóa tài khoản'),
+    );
+  }
+
+  static Future<Map<String, dynamic>> deleteOwnAccount({
+    required String confirmationText,
+    String? password,
+    String? otpCode,
+    bool keepAnonymizedSoilData = false,
+  }) async {
+    final payload = <String, dynamic>{
+      'confirmation_text': confirmationText,
+      if (password != null && password.isNotEmpty) 'password': password,
+      if (otpCode != null && otpCode.isNotEmpty) 'otp_code': otpCode,
+      'keep_anonymized_soil_data': keepAnonymizedSoilData,
+    };
+    final res = await _authorizedRequest(
+      (root, headers) => http.post(
+        Uri.parse('$root/auth/me/delete'),
+        headers: headers,
+        body: json.encode(payload),
+      ),
+      jsonContent: true,
+      timeout: const Duration(seconds: 15),
+    );
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(_decodeBody(res) as Map);
+    }
+    throw Exception(
+      _extractError(
+        res,
+        'Không thể xóa tài khoản. Vui lòng kiểm tra thông tin xác nhận.',
+      ),
+    );
   }
 
   static Future<MyDevicesSummary> fetchMyDevices() async {
