@@ -457,13 +457,16 @@ def test_password_user_self_delete_full_purge_and_reregister(client, db_session)
     )
     assert bad_confirm.status_code == 422
 
-    # 2. Sai mật khẩu -> 401
+    # 2. Sai mật khẩu xác nhận -> 400 (không trả 401 để client không tự đăng xuất phiên JWT)
     bad_pw = client.post(
         "/api/v1/auth/me/delete",
         headers=headers,
         json={"confirmation_text": "XOA TAI KHOAN", "password": "WrongPassword1!"},
     )
-    assert bad_pw.status_code == 401
+    assert bad_pw.status_code == 400
+    assert "không chính xác" in bad_pw.json()["detail"].lower()
+    still_logged_in = client.get("/api/v1/auth/me", headers=headers)
+    assert still_logged_in.status_code == 200
 
     # 3. Xóa thành công với keep_anonymized_soil_data=False
     ok_resp = client.post(

@@ -457,7 +457,7 @@ def self_delete_account(
     if user.has_password:
         if not payload.password or not verify_password(payload.password, user.password_hash or ""):
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
+                status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Mật khẩu xác nhận không chính xác.",
             )
     else:

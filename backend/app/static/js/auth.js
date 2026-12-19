@@ -1206,6 +1206,7 @@
 
     syncProfileDeleteSubmitState();
     modal.hidden = false;
+    document.body.classList.add('admin-overlay-open');
     const closeBtn = document.getElementById('btn-profile-modal-close');
     if (closeBtn) {
       window.setTimeout(() => closeBtn.focus(), 40);
@@ -1216,6 +1217,17 @@
     clearProfileDeleteOtpCountdown();
     const modal = document.getElementById('profile-privacy-modal');
     if (modal) modal.hidden = true;
+    const drawerOpen = Boolean(
+      document.getElementById('admin-detail-drawer-backdrop') &&
+      !document.getElementById('admin-detail-drawer-backdrop').hidden
+    );
+    const dangerOpen = Boolean(
+      document.getElementById('admin-danger-modal') &&
+      !document.getElementById('admin-danger-modal').hidden
+    );
+    if (!drawerOpen && !dangerOpen) {
+      document.body.classList.remove('admin-overlay-open');
+    }
     const keepAnonEl = document.getElementById('profile-delete-keep-anon');
     const pwEl = document.getElementById('profile-delete-password');
     const otpEl = document.getElementById('profile-delete-otp-input');

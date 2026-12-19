@@ -633,7 +633,7 @@ def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
 
 def test_web_auth_otp_forgot_password_and_google_contracts(client):
     html = client.get("/").text
-    assert "/static/css/dashboard.css?v=20261219c" in html
+    assert "/static/css/dashboard.css?v=20261219d" in html
     for script in (
         "core.js",
         "farmer_labels.js",
@@ -646,7 +646,7 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         "admin_confirm.js",
         "admin.js",
     ):
-        assert f"/static/js/{script}?v=20261219c" in html, f"Chưa bump cache-busting cho {script}"
+        assert f"/static/js/{script}?v=20261219d" in html, f"Chưa bump cache-busting cho {script}"
 
     assert 'id="auth-tab-register"' in html
     assert ">Tạo tài khoản<" in html[html.index('id="auth-tab-register"'):html.index('id="auth-tab-register"') + 120]
@@ -792,7 +792,7 @@ def test_web_rbac_reset_deeplink_drawer_and_danger_confirm_contracts(client):
 
     assert re.search(r'id="admin-detail-drawer-backdrop"[^>]*\bhidden\b', html)
     assert re.search(r'id="admin-danger-modal"[^>]*\bhidden\b', html)
-    assert html.index("/static/js/admin_confirm.js?v=20261219c") < html.index("/static/js/admin.js?v=20261219c")
+    assert html.index("/static/js/admin_confirm.js?v=20261219d") < html.index("/static/js/admin.js?v=20261219d")
 
     confirm_res = client.get("/static/js/admin_confirm.js")
     assert confirm_res.status_code == 200

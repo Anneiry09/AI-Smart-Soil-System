@@ -4832,6 +4832,18 @@ body.admin-overlay-open {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex-shrink: 0;
+}
+
+.admin-drawer-body .admin-feedback {
+  margin-top: 0;
+  flex-shrink: 0;
+  line-height: 1.45;
+  min-height: 0;
+}
+
+.admin-drawer-body .admin-feedback:empty {
+  display: none;
 }
 
 .admin-drawer-section-head {
@@ -5019,12 +5031,22 @@ body.admin-overlay-open {
     flex-shrink: 0;
   }
 
+  .admin-filter-bar,
+  .admin-filter-bar-users {
+    grid-template-columns: 1fr;
+  }
+
   .admin-filter-search {
     grid-column: span 1;
   }
 
   .admin-drawer-meta-grid {
     grid-template-columns: 1fr;
+  }
+
+  .profile-privacy-card {
+    width: 100%;
+    padding: 16px;
   }
 }
 
@@ -5066,6 +5088,16 @@ body.admin-overlay-open {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.profile-privacy-section .btn {
+  width: 100%;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.35;
+  min-height: 44px;
+  height: auto;
+  padding: 10px 14px;
 }
 
 .profile-policy-box {
