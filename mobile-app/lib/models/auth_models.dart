@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 class AuthUser {
   final int id;
   final String email;
@@ -67,37 +69,158 @@ class AuthUser {
       };
 }
 
+class FirebaseWebConfig {
+  final String apiKey;
+  final String authDomain;
+  final String projectId;
+  final String appId;
+  final String messagingSenderId;
+
+  const FirebaseWebConfig({
+    required this.apiKey,
+    required this.authDomain,
+    required this.projectId,
+    required this.appId,
+    required this.messagingSenderId,
+  });
+
+  bool get isComplete =>
+      apiKey.isNotEmpty &&
+      authDomain.isNotEmpty &&
+      projectId.isNotEmpty &&
+      appId.isNotEmpty &&
+      messagingSenderId.isNotEmpty;
+
+  static FirebaseWebConfig? tryFromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final cfg = FirebaseWebConfig(
+      apiKey: (map['api_key'] ?? '').toString().trim(),
+      authDomain: (map['auth_domain'] ?? '').toString().trim(),
+      projectId: (map['project_id'] ?? '').toString().trim(),
+      appId: (map['app_id'] ?? '').toString().trim(),
+      messagingSenderId: (map['messaging_sender_id'] ?? '').toString().trim(),
+    );
+    return cfg.isComplete ? cfg : null;
+  }
+}
+
+class FirebaseMobileConfig {
+  final String projectId;
+  final String messagingSenderId;
+  final String? androidApiKey;
+  final String? androidAppId;
+  final String? iosApiKey;
+  final String? iosAppId;
+  final String? iosBundleId;
+
+  const FirebaseMobileConfig({
+    required this.projectId,
+    required this.messagingSenderId,
+    this.androidApiKey,
+    this.androidAppId,
+    this.iosApiKey,
+    this.iosAppId,
+    this.iosBundleId,
+  });
+
+  bool get hasAndroidConfig =>
+      projectId.isNotEmpty &&
+      messagingSenderId.isNotEmpty &&
+      (androidApiKey?.isNotEmpty ?? false) &&
+      (androidAppId?.isNotEmpty ?? false);
+
+  bool get hasIosConfig =>
+      projectId.isNotEmpty &&
+      messagingSenderId.isNotEmpty &&
+      (iosApiKey?.isNotEmpty ?? false) &&
+      (iosAppId?.isNotEmpty ?? false);
+
+  static String? _trimOrNull(dynamic value) {
+    final s = value?.toString().trim();
+    return (s != null && s.isNotEmpty) ? s : null;
+  }
+
+  static FirebaseMobileConfig? tryFromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final projectId = (map['project_id'] ?? '').toString().trim();
+    final messagingSenderId =
+        (map['messaging_sender_id'] ?? '').toString().trim();
+    if (projectId.isEmpty || messagingSenderId.isEmpty) return null;
+    return FirebaseMobileConfig(
+      projectId: projectId,
+      messagingSenderId: messagingSenderId,
+      androidApiKey: _trimOrNull(map['android_api_key']),
+      androidAppId: _trimOrNull(map['android_app_id']),
+      iosApiKey: _trimOrNull(map['ios_api_key']),
+      iosAppId: _trimOrNull(map['ios_app_id']),
+      iosBundleId: _trimOrNull(map['ios_bundle_id']),
+    );
+  }
+}
+
 class AuthConfig {
   final bool emailEnabled;
   final bool smsEnabled;
+  final String smsProvider;
   final bool googleEnabled;
   final String? googleWebClientId;
   final int otpExpireSeconds;
+  final FirebaseWebConfig? firebaseWebConfig;
+  final FirebaseMobileConfig? firebaseMobileConfig;
 
   const AuthConfig({
     required this.emailEnabled,
     required this.smsEnabled,
+    this.smsProvider = 'firebase',
     required this.googleEnabled,
     this.googleWebClientId,
     this.otpExpireSeconds = 300,
+    this.firebaseWebConfig,
+    this.firebaseMobileConfig,
   });
 
   const AuthConfig.fallback()
       : emailEnabled = true,
         smsEnabled = false,
+        smsProvider = 'firebase',
         googleEnabled = false,
         googleWebClientId = null,
-        otpExpireSeconds = 300;
+        otpExpireSeconds = 300,
+        firebaseWebConfig = null,
+        firebaseMobileConfig = null;
+
+  bool get isFirebaseSmsConfiguredForCurrentPlatform {
+    if (!smsEnabled || smsProvider.toLowerCase() != 'firebase') return false;
+    if (kIsWeb) {
+      return firebaseWebConfig != null && firebaseWebConfig!.isComplete;
+    }
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      return firebaseMobileConfig?.hasAndroidConfig == true;
+    }
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      return firebaseMobileConfig?.hasIosConfig == true;
+    }
+    return false;
+  }
 
   factory AuthConfig.fromJson(Map<String, dynamic> json) {
     final rawClientId = json['google_web_client_id']?.toString().trim();
+    final rawProvider = json['sms_provider']?.toString().trim();
     return AuthConfig(
       emailEnabled: json['email_enabled'] == true,
       smsEnabled: json['sms_enabled'] == true,
+      smsProvider:
+          (rawProvider != null && rawProvider.isNotEmpty) ? rawProvider : 'firebase',
       googleEnabled: json['google_enabled'] == true,
       googleWebClientId:
           (rawClientId != null && rawClientId.isNotEmpty) ? rawClientId : null,
       otpExpireSeconds: (json['otp_expire_seconds'] as num?)?.toInt() ?? 300,
+      firebaseWebConfig:
+          FirebaseWebConfig.tryFromJson(json['firebase_web_config']),
+      firebaseMobileConfig:
+          FirebaseMobileConfig.tryFromJson(json['firebase_mobile_config']),
     );
   }
 }
@@ -105,6 +228,8 @@ class AuthConfig {
 class OtpChallengeResponse {
   final bool requiresVerification;
   final String channel;
+  final String provider;
+  final String? phoneE164;
   final String maskedDestination;
   final int expiresInSeconds;
   final int resendAfterSeconds;
@@ -113,6 +238,8 @@ class OtpChallengeResponse {
   const OtpChallengeResponse({
     this.requiresVerification = true,
     required this.channel,
+    this.provider = 'email_smtp',
+    this.phoneE164,
     required this.maskedDestination,
     required this.expiresInSeconds,
     required this.resendAfterSeconds,
@@ -120,9 +247,15 @@ class OtpChallengeResponse {
   });
 
   factory OtpChallengeResponse.fromJson(Map<String, dynamic> json) {
+    final rawProvider = json['provider']?.toString().trim();
+    final rawPhone = json['phone_e164']?.toString().trim();
     return OtpChallengeResponse(
       requiresVerification: json['requires_verification'] != false,
       channel: (json['channel'] ?? 'email').toString(),
+      provider: (rawProvider != null && rawProvider.isNotEmpty)
+          ? rawProvider
+          : 'email_smtp',
+      phoneE164: (rawPhone != null && rawPhone.isNotEmpty) ? rawPhone : null,
       maskedDestination: (json['masked_destination'] ?? '').toString(),
       expiresInSeconds: (json['expires_in_seconds'] as num?)?.toInt() ?? 300,
       resendAfterSeconds: (json['resend_after_seconds'] as num?)?.toInt() ?? 60,

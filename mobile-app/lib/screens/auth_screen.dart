@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import '../models/auth_models.dart';
 import '../services/api_service.dart';
+import '../services/firebase_phone_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/soil_stratigraphy_painter.dart';
@@ -17,6 +18,27 @@ class AuthScreen extends StatefulWidget {
   final VoidCallback? onBack;
   final AuthConfig? initialAuthConfig;
   final Future<String?> Function(String? serverClientId)? googleIdTokenProvider;
+  final Future<FirebasePhoneSendResult> Function(
+    String phoneE164,
+    int? resendToken,
+  )? onFirebaseSendSms;
+  final Future<String> Function(String verificationId, String smsCode)?
+      onFirebaseConfirmSms;
+  final Future<OtpChallengeResponse> Function({
+    required String email,
+    required String password,
+    required String fullName,
+    String? phone,
+    required String verificationChannel,
+  })? onRegister;
+  final Future<AuthTokenResponse> Function({
+    String? identifier,
+    required String firebaseIdToken,
+  })? onVerifyPhoneFirebase;
+  final Future<String> Function({
+    required String firebaseIdToken,
+    required String newPassword,
+  })? onResetPasswordFirebase;
 
   const AuthScreen({
     super.key,
@@ -26,6 +48,11 @@ class AuthScreen extends StatefulWidget {
     this.onBack,
     this.initialAuthConfig,
     this.googleIdTokenProvider,
+    this.onFirebaseSendSms,
+    this.onFirebaseConfirmSms,
+    this.onRegister,
+    this.onVerifyPhoneFirebase,
+    this.onResetPasswordFirebase,
   });
 
   @override
@@ -38,8 +65,14 @@ class _AuthScreenState extends State<AuthScreen> {
   String _selectedChannel = 'email';
   String _pendingIdentifier = '';
   String _pendingMaskedDestination = '';
+  String? _pendingPhoneE164;
+  String? _firebaseVerificationId;
+  int? _firebaseResendToken;
+  String? _firebaseAutoVerifiedIdToken;
   int _resendSeconds = 0;
   Timer? _resendTimer;
+
+  final FirebasePhoneService _firebasePhoneService = FirebasePhoneService();
 
   bool _isSubmitting = false;
   bool _obscurePassword = true;
@@ -57,6 +90,14 @@ class _AuthScreenState extends State<AuthScreen> {
 
   bool get _isRegisterMode => _step == _AuthStep.register;
 
+  bool get _isSmsAvailable =>
+      _authConfig.isFirebaseSmsConfiguredForCurrentPlatform ||
+      (widget.onFirebaseSendSms != null && _authConfig.smsEnabled);
+
+  bool get _hasAutoVerifiedSmsToken =>
+      _firebaseAutoVerifiedIdToken != null &&
+      _firebaseAutoVerifiedIdToken!.isNotEmpty;
+
   bool get _showGoogleButton =>
       _authConfig.googleEnabled &&
       _authConfig.googleWebClientId != null &&
@@ -67,7 +108,7 @@ class _AuthScreenState extends State<AuthScreen> {
     super.initState();
     _step = widget.initialIsRegister ? _AuthStep.register : _AuthStep.login;
     _authConfig = widget.initialAuthConfig ?? const AuthConfig.fallback();
-    if (!_authConfig.smsEnabled) {
+    if (!_isSmsAvailable) {
       _selectedChannel = 'email';
     }
     _errorText = widget.initialNotice;
@@ -94,10 +135,73 @@ class _AuthScreenState extends State<AuthScreen> {
     if (!mounted) return;
     setState(() {
       _authConfig = config;
-      if (!_authConfig.smsEnabled && _selectedChannel == 'sms') {
+      if (!_isSmsAvailable && _selectedChannel == 'sms') {
         _selectedChannel = 'email';
       }
     });
+  }
+
+  void _clearFirebaseSmsState() {
+    _pendingPhoneE164 = null;
+    _firebaseVerificationId = null;
+    _firebaseResendToken = null;
+    _firebaseAutoVerifiedIdToken = null;
+  }
+
+  Future<FirebasePhoneSendResult> _sendFirebaseSms(
+    String phoneE164, {
+    int? resendToken,
+  }) {
+    if (widget.onFirebaseSendSms != null) {
+      return widget.onFirebaseSendSms!(phoneE164, resendToken);
+    }
+    return _firebasePhoneService.sendSmsCode(
+      config: _authConfig,
+      phoneE164: phoneE164,
+      forceResendingToken: resendToken,
+    );
+  }
+
+  Future<String> _confirmFirebaseSms(String verificationId, String smsCode) {
+    if (widget.onFirebaseConfirmSms != null) {
+      return widget.onFirebaseConfirmSms!(verificationId, smsCode);
+    }
+    return _firebasePhoneService.confirmSmsCode(
+      verificationId: verificationId,
+      smsCode: smsCode,
+    );
+  }
+
+  Future<AuthTokenResponse> _verifyPhoneFirebase({
+    String? identifier,
+    required String firebaseIdToken,
+  }) {
+    if (widget.onVerifyPhoneFirebase != null) {
+      return widget.onVerifyPhoneFirebase!(
+        identifier: identifier,
+        firebaseIdToken: firebaseIdToken,
+      );
+    }
+    return ApiService.verifyPhoneFirebase(
+      identifier: identifier,
+      firebaseIdToken: firebaseIdToken,
+    );
+  }
+
+  Future<String> _resetPasswordFirebase({
+    required String firebaseIdToken,
+    required String newPassword,
+  }) {
+    if (widget.onResetPasswordFirebase != null) {
+      return widget.onResetPasswordFirebase!(
+        firebaseIdToken: firebaseIdToken,
+        newPassword: newPassword,
+      );
+    }
+    return ApiService.resetPasswordFirebase(
+      firebaseIdToken: firebaseIdToken,
+      newPassword: newPassword,
+    );
   }
 
   void _startResendCountdown(int seconds) {
@@ -130,6 +234,7 @@ class _AuthScreenState extends State<AuthScreen> {
 
   void _goToLogin({String? successNotice}) {
     _resendTimer?.cancel();
+    _clearFirebaseSmsState();
     setState(() {
       _step = _AuthStep.login;
       _resendSeconds = 0;
@@ -188,6 +293,65 @@ class _AuthScreenState extends State<AuthScreen> {
         tone: AppToastTone.success,
       );
       widget.onAuthenticated(result);
+    } on AuthVerificationRequiredException catch (e) {
+      if (!mounted) return;
+      _otpCtrl.clear();
+      if (e.channel == 'sms' && e.phoneE164 != null && _isSmsAvailable) {
+        try {
+          final smsResult = await _sendFirebaseSms(e.phoneE164!);
+          if (!mounted) return;
+          if (smsResult.isAutoVerified) {
+            final auth = await _verifyPhoneFirebase(
+              identifier: email,
+              firebaseIdToken: smsResult.autoVerifiedIdToken!,
+            );
+            if (!mounted) return;
+            AppToast.show(
+              context,
+              'Xác thực số điện thoại thành công.',
+              tone: AppToastTone.success,
+            );
+            widget.onAuthenticated(auth);
+            return;
+          }
+          setState(() {
+            _pendingIdentifier = email;
+            _pendingPhoneE164 = e.phoneE164;
+            _pendingMaskedDestination = e.phoneE164!;
+            _selectedChannel = 'sms';
+            _firebaseVerificationId = smsResult.verificationId;
+            _firebaseResendToken = smsResult.resendToken;
+            _firebaseAutoVerifiedIdToken = null;
+            _step = _AuthStep.verifyOtp;
+            _errorText = null;
+            _successText =
+                'Tài khoản chưa xác thực. Đã gửi mã OTP SMS qua Firebase tới ${e.phoneE164}.';
+          });
+          _startResendCountdown(60);
+        } catch (smsErr) {
+          if (!mounted) return;
+          _startResendCountdown(0);
+          setState(() {
+            _pendingIdentifier = email;
+            _pendingPhoneE164 = e.phoneE164;
+            _pendingMaskedDestination = e.phoneE164!;
+            _selectedChannel = 'sms';
+            _step = _AuthStep.verifyOtp;
+            _errorText = _cleanError(smsErr);
+            _successText = null;
+          });
+        }
+      } else {
+        _startResendCountdown(0);
+        setState(() {
+          _pendingIdentifier = email;
+          _pendingMaskedDestination = email;
+          _selectedChannel = 'email';
+          _step = _AuthStep.verifyOtp;
+          _errorText = e.message;
+          _successText = null;
+        });
+      }
     } catch (e) {
       if (!mounted) return;
       final message = _cleanError(e);
@@ -219,7 +383,7 @@ class _AuthScreenState extends State<AuthScreen> {
     final fullName = _fullNameCtrl.text.trim();
     final phone = _phoneCtrl.text.trim();
     final channel =
-        (_selectedChannel == 'sms' && _authConfig.smsEnabled) ? 'sms' : 'email';
+        (_selectedChannel == 'sms' && _isSmsAvailable) ? 'sms' : 'email';
 
     if (fullName.isEmpty) {
       setState(() {
@@ -235,12 +399,24 @@ class _AuthScreenState extends State<AuthScreen> {
       });
       return;
     }
-    if (channel == 'sms' && phone.isEmpty) {
-      setState(() {
-        _errorText = 'Vui lòng nhập số điện thoại khi chọn xác thực qua SMS.';
-        _successText = null;
-      });
-      return;
+    String? normalizedPhoneE164;
+    if (channel == 'sms') {
+      if (phone.isEmpty) {
+        setState(() {
+          _errorText = 'Vui lòng nhập số điện thoại khi chọn xác thực qua SMS.';
+          _successText = null;
+        });
+        return;
+      }
+      normalizedPhoneE164 = FirebasePhoneService.normalizeVnPhoneToE164(phone);
+      if (normalizedPhoneE164 == null) {
+        setState(() {
+          _errorText =
+              'Số điện thoại không hợp lệ. Vui lòng nhập số di động Việt Nam (VD: 09xx xxx xxx).';
+          _successText = null;
+        });
+        return;
+      }
     }
     if (password.length < 8) {
       setState(() {
@@ -257,7 +433,8 @@ class _AuthScreenState extends State<AuthScreen> {
     });
 
     try {
-      final challenge = await ApiService.register(
+      final registerFn = widget.onRegister ?? ApiService.register;
+      final challenge = await registerFn(
         email: email,
         password: password,
         fullName: fullName,
@@ -265,7 +442,59 @@ class _AuthScreenState extends State<AuthScreen> {
         verificationChannel: channel,
       );
       if (!mounted) return;
+
+      if (challenge.channel == 'sms') {
+        final phoneE164 = challenge.phoneE164 ?? normalizedPhoneE164;
+        if (phoneE164 == null || phoneE164.isEmpty) {
+          throw Exception('Không xác định được số điện thoại để gửi mã SMS.');
+        }
+        final smsResult = await _sendFirebaseSms(phoneE164);
+        if (!mounted) return;
+        if (smsResult.isAutoVerified) {
+          final auth = await _verifyPhoneFirebase(
+            identifier: email,
+            firebaseIdToken: smsResult.autoVerifiedIdToken!,
+          );
+          if (!mounted) return;
+          _resendTimer?.cancel();
+          _clearFirebaseSmsState();
+          AppToast.show(
+            context,
+            'Xác thực số điện thoại thành công.',
+            tone: AppToastTone.success,
+          );
+          widget.onAuthenticated(auth);
+          return;
+        }
+        if (smsResult.verificationId == null ||
+            smsResult.verificationId!.isEmpty) {
+          throw Exception('Không nhận được phiên xác thực SMS từ Firebase.');
+        }
+        _otpCtrl.clear();
+        final dest = challenge.maskedDestination.isNotEmpty
+            ? challenge.maskedDestination
+            : phoneE164;
+        setState(() {
+          _pendingIdentifier = email;
+          _pendingPhoneE164 = phoneE164;
+          _selectedChannel = 'sms';
+          _pendingMaskedDestination = dest;
+          _firebaseVerificationId = smsResult.verificationId;
+          _firebaseResendToken = smsResult.resendToken;
+          _firebaseAutoVerifiedIdToken = null;
+          _step = _AuthStep.verifyOtp;
+          _errorText = null;
+          _successText =
+              'Mã OTP SMS 6 số đã được gửi qua Firebase tới $dest.';
+        });
+        _startResendCountdown(
+          challenge.resendAfterSeconds > 0 ? challenge.resendAfterSeconds : 60,
+        );
+        return;
+      }
+
       _otpCtrl.clear();
+      _clearFirebaseSmsState();
       setState(() {
         _pendingIdentifier = email;
         _selectedChannel = challenge.channel;
@@ -304,13 +533,29 @@ class _AuthScreenState extends State<AuthScreen> {
     });
 
     try {
-      final result = await ApiService.verifyOtp(
-        identifier: _pendingIdentifier,
-        code: code,
-        channel: _selectedChannel,
-      );
+      final AuthTokenResponse result;
+      if (_selectedChannel == 'sms') {
+        final verificationId = _firebaseVerificationId;
+        if (verificationId == null || verificationId.isEmpty) {
+          throw Exception(
+            'Phiên xác thực SMS đã hết hạn. Vui lòng bấm "Gửi lại mã".',
+          );
+        }
+        final idToken = await _confirmFirebaseSms(verificationId, code);
+        result = await _verifyPhoneFirebase(
+          identifier: _pendingIdentifier,
+          firebaseIdToken: idToken,
+        );
+      } else {
+        result = await ApiService.verifyOtp(
+          identifier: _pendingIdentifier,
+          code: code,
+          channel: _selectedChannel,
+        );
+      }
       if (!mounted) return;
       _resendTimer?.cancel();
+      _clearFirebaseSmsState();
       AppToast.show(
         context,
         'Xác thực tài khoản thành công.',
@@ -334,14 +579,29 @@ class _AuthScreenState extends State<AuthScreen> {
     if (_isSubmitting) return;
     final identifier = _forgotIdentifierCtrl.text.trim();
     final channel =
-        (_selectedChannel == 'sms' && _authConfig.smsEnabled) ? 'sms' : 'email';
+        (_selectedChannel == 'sms' && _isSmsAvailable) ? 'sms' : 'email';
 
     if (identifier.isEmpty) {
       setState(() {
-        _errorText = 'Vui lòng nhập email hoặc số điện thoại.';
+        _errorText = channel == 'sms'
+            ? 'Vui lòng nhập số điện thoại.'
+            : 'Vui lòng nhập email hoặc số điện thoại.';
         _successText = null;
       });
       return;
+    }
+
+    String? phoneE164;
+    if (channel == 'sms') {
+      phoneE164 = FirebasePhoneService.normalizeVnPhoneToE164(identifier);
+      if (phoneE164 == null) {
+        setState(() {
+          _errorText =
+              'Số điện thoại không hợp lệ. Vui lòng nhập số di động Việt Nam (VD: 09xx xxx xxx).';
+          _successText = null;
+        });
+        return;
+      }
     }
 
     setState(() {
@@ -351,6 +611,33 @@ class _AuthScreenState extends State<AuthScreen> {
     });
 
     try {
+      if (channel == 'sms') {
+        final smsResult = await _sendFirebaseSms(phoneE164!);
+        if (!mounted) return;
+        if (!smsResult.isAutoVerified &&
+            (smsResult.verificationId == null ||
+                smsResult.verificationId!.isEmpty)) {
+          throw Exception('Không nhận được phiên xác thực SMS từ Firebase.');
+        }
+        _otpCtrl.clear();
+        _resetPasswordCtrl.clear();
+        setState(() {
+          _pendingIdentifier = phoneE164!;
+          _pendingPhoneE164 = phoneE164;
+          _selectedChannel = 'sms';
+          _firebaseVerificationId = smsResult.verificationId;
+          _firebaseResendToken = smsResult.resendToken;
+          _firebaseAutoVerifiedIdToken = smsResult.autoVerifiedIdToken;
+          _step = _AuthStep.resetPassword;
+          _errorText = null;
+          _successText = smsResult.isAutoVerified
+              ? 'Số điện thoại đã được xác thực tự động. Hãy nhập mật khẩu mới.'
+              : 'Mã OTP SMS 6 số đã được gửi qua Firebase tới $phoneE164.';
+        });
+        _startResendCountdown(60);
+        return;
+      }
+
       final message = await ApiService.forgotPassword(
         identifier: identifier,
         channel: channel,
@@ -358,6 +645,7 @@ class _AuthScreenState extends State<AuthScreen> {
       if (!mounted) return;
       _otpCtrl.clear();
       _resetPasswordCtrl.clear();
+      _clearFirebaseSmsState();
       setState(() {
         _pendingIdentifier = identifier;
         _selectedChannel = channel;
@@ -380,8 +668,9 @@ class _AuthScreenState extends State<AuthScreen> {
     if (_isSubmitting) return;
     final code = _otpCtrl.text.trim();
     final newPassword = _resetPasswordCtrl.text;
+    final skipOtpInput = _selectedChannel == 'sms' && _hasAutoVerifiedSmsToken;
 
-    if (code.length != 6) {
+    if (!skipOtpInput && code.length != 6) {
       setState(() {
         _errorText = 'Vui lòng nhập đủ 6 chữ số mã OTP.';
         _successText = null;
@@ -402,16 +691,37 @@ class _AuthScreenState extends State<AuthScreen> {
     });
 
     try {
-      final message = await ApiService.resetPassword(
-        identifier: _pendingIdentifier,
-        channel: _selectedChannel,
-        code: code,
-        newPassword: newPassword,
-      );
+      final String message;
+      if (_selectedChannel == 'sms') {
+        final String idToken;
+        if (_hasAutoVerifiedSmsToken) {
+          idToken = _firebaseAutoVerifiedIdToken!;
+        } else {
+          final verificationId = _firebaseVerificationId;
+          if (verificationId == null || verificationId.isEmpty) {
+            throw Exception(
+              'Phiên xác thực SMS đã hết hạn. Vui lòng bấm "Gửi lại mã".',
+            );
+          }
+          idToken = await _confirmFirebaseSms(verificationId, code);
+        }
+        message = await _resetPasswordFirebase(
+          firebaseIdToken: idToken,
+          newPassword: newPassword,
+        );
+      } else {
+        message = await ApiService.resetPassword(
+          identifier: _pendingIdentifier,
+          channel: _selectedChannel,
+          code: code,
+          newPassword: newPassword,
+        );
+      }
       if (!mounted) return;
       _passwordCtrl.clear();
       _otpCtrl.clear();
       _resetPasswordCtrl.clear();
+      AppToast.show(context, message, tone: AppToastTone.success);
       _goToLogin(successNotice: message);
     } catch (e) {
       if (!mounted) return;
@@ -428,8 +738,6 @@ class _AuthScreenState extends State<AuthScreen> {
 
   Future<void> _resendOtp() async {
     if (_isSubmitting || _resendSeconds > 0) return;
-    final purpose =
-        _step == _AuthStep.resetPassword ? 'RESET_PASSWORD' : 'REGISTER';
 
     setState(() {
       _isSubmitting = true;
@@ -437,6 +745,57 @@ class _AuthScreenState extends State<AuthScreen> {
     });
 
     try {
+      if (_selectedChannel == 'sms') {
+        final phoneE164 = _pendingPhoneE164 ??
+            FirebasePhoneService.normalizeVnPhoneToE164(_pendingIdentifier);
+        if (phoneE164 == null || phoneE164.isEmpty) {
+          throw Exception('Không xác định được số điện thoại để gửi lại mã.');
+        }
+        final smsResult = await _sendFirebaseSms(
+          phoneE164,
+          resendToken: _firebaseResendToken,
+        );
+        if (!mounted) return;
+        if (smsResult.isAutoVerified) {
+          if (_step == _AuthStep.verifyOtp) {
+            final auth = await _verifyPhoneFirebase(
+              identifier: _pendingIdentifier,
+              firebaseIdToken: smsResult.autoVerifiedIdToken!,
+            );
+            if (!mounted) return;
+            _resendTimer?.cancel();
+            _clearFirebaseSmsState();
+            AppToast.show(
+              context,
+              'Xác thực số điện thoại thành công.',
+              tone: AppToastTone.success,
+            );
+            widget.onAuthenticated(auth);
+            return;
+          }
+          setState(() {
+            _firebaseAutoVerifiedIdToken = smsResult.autoVerifiedIdToken;
+            _successText =
+                'Số điện thoại đã được xác thực tự động. Hãy nhập mật khẩu mới.';
+            _errorText = null;
+          });
+          _startResendCountdown(60);
+          return;
+        }
+        setState(() {
+          _pendingPhoneE164 = phoneE164;
+          _firebaseVerificationId = smsResult.verificationId;
+          _firebaseResendToken = smsResult.resendToken;
+          _firebaseAutoVerifiedIdToken = null;
+          _successText = 'Đã gửi lại mã OTP SMS mới qua Firebase.';
+          _errorText = null;
+        });
+        _startResendCountdown(60);
+        return;
+      }
+
+      final purpose =
+          _step == _AuthStep.resetPassword ? 'RESET_PASSWORD' : 'REGISTER';
       final data = await ApiService.resendOtp(
         identifier: _pendingIdentifier,
         purpose: purpose,
@@ -525,6 +884,7 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Widget _buildChannelSelector() {
+    final smsAvailable = _isSmsAvailable;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -552,22 +912,22 @@ class _AuthScreenState extends State<AuthScreen> {
                 }),
               ),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _ChannelOptionButton(
-                key: const Key('auth-channel-sms'),
-                label: 'SMS',
-                icon: Icons.sms_outlined,
-                selected: _selectedChannel == 'sms',
-                enabled: _authConfig.smsEnabled,
-                onTap: _authConfig.smsEnabled
-                    ? () => setState(() {
-                          _selectedChannel = 'sms';
-                          _errorText = null;
-                        })
-                    : null,
+            if (smsAvailable) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ChannelOptionButton(
+                  key: const Key('auth-channel-sms'),
+                  label: 'SMS (Firebase)',
+                  icon: Icons.sms_outlined,
+                  selected: _selectedChannel == 'sms',
+                  enabled: true,
+                  onTap: () => setState(() {
+                    _selectedChannel = 'sms';
+                    _errorText = null;
+                  }),
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ],
@@ -811,6 +1171,7 @@ class _AuthScreenState extends State<AuthScreen> {
         ];
 
       case _AuthStep.forgotPassword:
+        final isSmsForgot = _selectedChannel == 'sms' && _isSmsAvailable;
         return [
           const Text(
             'Quên mật khẩu',
@@ -821,9 +1182,11 @@ class _AuthScreenState extends State<AuthScreen> {
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
-            'Nhập email hoặc số điện thoại đã đăng ký để nhận mã OTP 6 số khôi phục mật khẩu.',
-            style: TextStyle(
+          Text(
+            isSmsForgot
+                ? 'Nhập số điện thoại đã đăng ký để nhận mã OTP SMS (Firebase) khôi phục mật khẩu.'
+                : 'Nhập email hoặc số điện thoại đã đăng ký để nhận mã OTP 6 số khôi phục mật khẩu.',
+            style: const TextStyle(
               fontSize: 13.5,
               color: AppColors.inkSecondary,
               height: 1.4,
@@ -833,13 +1196,18 @@ class _AuthScreenState extends State<AuthScreen> {
           TextField(
             key: const Key('auth-forgot-identifier-field'),
             controller: _forgotIdentifierCtrl,
-            keyboardType: TextInputType.emailAddress,
+            keyboardType: isSmsForgot
+                ? TextInputType.phone
+                : TextInputType.emailAddress,
             autocorrect: false,
             textInputAction: TextInputAction.done,
             onSubmitted: (_) => _submitForgotPassword(),
-            decoration: const InputDecoration(
-              labelText: 'Email hoặc số điện thoại',
-              hintText: 'ten@email.com hoặc 09xx xxx xxx',
+            decoration: InputDecoration(
+              labelText:
+                  isSmsForgot ? 'Số điện thoại' : 'Email hoặc số điện thoại',
+              hintText: isSmsForgot
+                  ? '09xx xxx xxx'
+                  : 'ten@email.com hoặc 09xx xxx xxx',
             ),
           ),
           const SizedBox(height: 12),
@@ -847,6 +1215,8 @@ class _AuthScreenState extends State<AuthScreen> {
         ];
 
       case _AuthStep.resetPassword:
+        final hideOtpField =
+            _selectedChannel == 'sms' && _hasAutoVerifiedSmsToken;
         return [
           const Text(
             'Đặt lại mật khẩu',
@@ -857,17 +1227,21 @@ class _AuthScreenState extends State<AuthScreen> {
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
-            'Nhập mã OTP 6 số (hiệu lực trong 5 phút) và đặt mật khẩu mới cho tài khoản.',
-            style: TextStyle(
+          Text(
+            hideOtpField
+                ? 'Số điện thoại đã được xác thực tự động. Đặt mật khẩu mới cho tài khoản.'
+                : 'Nhập mã OTP 6 số (hiệu lực trong 5 phút) và đặt mật khẩu mới cho tài khoản.',
+            style: const TextStyle(
               fontSize: 13.5,
               color: AppColors.inkSecondary,
               height: 1.4,
             ),
           ),
           const SizedBox(height: 14),
-          _buildOtpField(),
-          const SizedBox(height: 12),
+          if (!hideOtpField) ...[
+            _buildOtpField(),
+            const SizedBox(height: 12),
+          ],
           TextField(
             key: const Key('auth-reset-password-field'),
             controller: _resetPasswordCtrl,
@@ -902,8 +1276,11 @@ class _AuthScreenState extends State<AuthScreen> {
       case _AuthStep.verifyOtp:
         return Padding(
           padding: const EdgeInsets.only(top: 10),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
               _buildResendButton(),
               TextButton(
@@ -938,8 +1315,11 @@ class _AuthScreenState extends State<AuthScreen> {
       case _AuthStep.resetPassword:
         return Padding(
           padding: const EdgeInsets.only(top: 10),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
               _buildResendButton(),
               TextButton(
@@ -1270,12 +1650,16 @@ class _ChannelOptionButton extends StatelessWidget {
               children: [
                 Icon(icon, size: 17, color: inkColor),
                 const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                    color: inkColor,
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                      color: inkColor,
+                    ),
                   ),
                 ),
               ],

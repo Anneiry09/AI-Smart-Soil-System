@@ -11,6 +11,21 @@ import '../models/wifi_management.dart';
 import '../models/zone_map_summary.dart';
 import 'auth_storage.dart';
 
+class AuthVerificationRequiredException implements Exception {
+  final String message;
+  final String channel;
+  final String? phoneE164;
+
+  const AuthVerificationRequiredException({
+    required this.message,
+    required this.channel,
+    this.phoneE164,
+  });
+
+  @override
+  String toString() => message;
+}
+
 class ApiService {
   static const String primaryRoot = String.fromEnvironment(
     'API_ROOT',
@@ -214,6 +229,21 @@ class ApiService {
       );
       return auth;
     }
+    if (res.statusCode == 403) {
+      final channelHeader =
+          res.headers['x-auth-verification-channel']?.trim().toLowerCase();
+      final phoneHeader = res.headers['x-auth-verification-phone']?.trim();
+      final msg = _extractError(res, 'Tài khoản chưa được xác thực');
+      if (channelHeader == 'sms' || channelHeader == 'email') {
+        throw AuthVerificationRequiredException(
+          message: msg,
+          channel: channelHeader!,
+          phoneE164: (phoneHeader != null && phoneHeader.isNotEmpty)
+              ? phoneHeader
+              : null,
+        );
+      }
+    }
     throw Exception(_extractError(res, 'Email hoặc mật khẩu không chính xác'));
   }
 
@@ -346,6 +376,65 @@ class ApiService {
           'new_password': newPassword,
         }),
       ),
+    );
+    if (res.statusCode == 200) {
+      final map = Map<String, dynamic>.from(_decodeBody(res) as Map);
+      final msg = map['message']?.toString().trim();
+      return (msg != null && msg.isNotEmpty)
+          ? msg
+          : 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.';
+    }
+    throw Exception(_extractError(res, 'Không thể đặt lại mật khẩu'));
+  }
+
+  static Future<AuthTokenResponse> verifyPhoneFirebase({
+    String? identifier,
+    required String firebaseIdToken,
+  }) async {
+    final payload = <String, dynamic>{
+      'firebase_id_token': firebaseIdToken.trim(),
+    };
+    if (identifier != null && identifier.trim().isNotEmpty) {
+      payload['identifier'] = identifier.trim();
+    }
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/verify-phone-firebase'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode(payload),
+      ),
+      timeout: const Duration(seconds: 15),
+    );
+    if (res.statusCode == 200) {
+      final auth = AuthTokenResponse.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+      await _storage.saveSession(
+        accessToken: auth.accessToken,
+        refreshToken: auth.refreshToken,
+        user: auth.user,
+      );
+      return auth;
+    }
+    throw Exception(
+      _extractError(res, 'Xác thực số điện thoại qua Firebase thất bại'),
+    );
+  }
+
+  static Future<String> resetPasswordFirebase({
+    required String firebaseIdToken,
+    required String newPassword,
+  }) async {
+    final res = await _requestWithFallback(
+      (root) => http.post(
+        Uri.parse('$root/auth/reset-password-firebase'),
+        headers: _buildHeaders(jsonContent: true),
+        body: json.encode({
+          'firebase_id_token': firebaseIdToken.trim(),
+          'new_password': newPassword,
+        }),
+      ),
+      timeout: const Duration(seconds: 15),
     );
     if (res.statusCode == 200) {
       final map = Map<String, dynamic>.from(_decodeBody(res) as Map);

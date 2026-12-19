@@ -9,6 +9,7 @@ import 'package:smart_soil_app/screens/control_tab.dart';
 import 'package:smart_soil_app/screens/profile_privacy_screen.dart';
 import 'package:smart_soil_app/screens/welcome_onboarding_screen.dart';
 import 'package:smart_soil_app/services/auth_storage.dart';
+import 'package:smart_soil_app/services/firebase_phone_service.dart';
 import 'package:smart_soil_app/theme/app_theme.dart';
 import 'package:smart_soil_app/utils/claim_qr_parser.dart';
 import 'package:smart_soil_app/widgets/app_toast.dart';
@@ -373,19 +374,44 @@ void main() {
   });
 
   group('Auth OTP & Google OAuth models', () {
-    test('AuthConfig.fromJson parses flags, client id, TTL and fallback defaults', () {
+    test('AuthConfig.fromJson parses flags, Firebase configs, client id, TTL and fallback defaults', () {
       final cfg = AuthConfig.fromJson({
         'email_enabled': true,
         'sms_enabled': true,
+        'sms_provider': 'firebase',
         'google_enabled': true,
         'google_web_client_id': ' 123-abc.apps.googleusercontent.com ',
         'otp_expire_seconds': 300,
+        'firebase_web_config': {
+          'api_key': 'web-key',
+          'auth_domain': 'smart-soil.firebaseapp.com',
+          'project_id': 'smart-soil-proj',
+          'app_id': '1:123:web:abc',
+          'messaging_sender_id': '123456',
+        },
+        'firebase_mobile_config': {
+          'project_id': 'smart-soil-proj',
+          'messaging_sender_id': '123456',
+          'android_api_key': 'android-key',
+          'android_app_id': '1:123:android:abc',
+          'ios_api_key': 'ios-key',
+          'ios_app_id': '1:123:ios:def',
+          'ios_bundle_id': 'com.smartsoil.app',
+        },
       });
       expect(cfg.emailEnabled, isTrue);
       expect(cfg.smsEnabled, isTrue);
+      expect(cfg.smsProvider, 'firebase');
       expect(cfg.googleEnabled, isTrue);
       expect(cfg.googleWebClientId, '123-abc.apps.googleusercontent.com');
       expect(cfg.otpExpireSeconds, 300);
+      expect(cfg.firebaseWebConfig, isNotNull);
+      expect(cfg.firebaseWebConfig!.isComplete, isTrue);
+      expect(cfg.firebaseWebConfig!.projectId, 'smart-soil-proj');
+      expect(cfg.firebaseMobileConfig, isNotNull);
+      expect(cfg.firebaseMobileConfig!.hasAndroidConfig, isTrue);
+      expect(cfg.firebaseMobileConfig!.hasIosConfig, isTrue);
+      expect(cfg.firebaseMobileConfig!.iosBundleId, 'com.smartsoil.app');
 
       final empty = AuthConfig.fromJson({
         'email_enabled': false,
@@ -395,22 +421,31 @@ void main() {
       });
       expect(empty.emailEnabled, isFalse);
       expect(empty.smsEnabled, isFalse);
+      expect(empty.smsProvider, 'firebase');
       expect(empty.googleEnabled, isFalse);
       expect(empty.googleWebClientId, isNull);
       expect(empty.otpExpireSeconds, 300);
+      expect(empty.firebaseWebConfig, isNull);
+      expect(empty.firebaseMobileConfig, isNull);
 
       const fallback = AuthConfig.fallback();
       expect(fallback.emailEnabled, isTrue);
       expect(fallback.smsEnabled, isFalse);
+      expect(fallback.smsProvider, 'firebase');
       expect(fallback.googleEnabled, isFalse);
       expect(fallback.googleWebClientId, isNull);
       expect(fallback.otpExpireSeconds, 300);
+      expect(fallback.firebaseWebConfig, isNull);
+      expect(fallback.firebaseMobileConfig, isNull);
+      expect(fallback.isFirebaseSmsConfiguredForCurrentPlatform, isFalse);
     });
 
-    test('OtpChallengeResponse.fromJson parses fields and safe defaults', () {
+    test('OtpChallengeResponse.fromJson parses provider, phone_e164, and safe defaults', () {
       final res = OtpChallengeResponse.fromJson({
         'requires_verification': true,
         'channel': 'sms',
+        'provider': 'firebase',
+        'phone_e164': '+84901234567',
         'masked_destination': '8490***567',
         'expires_in_seconds': 300,
         'resend_after_seconds': 60,
@@ -418,6 +453,8 @@ void main() {
       });
       expect(res.requiresVerification, isTrue);
       expect(res.channel, 'sms');
+      expect(res.provider, 'firebase');
+      expect(res.phoneE164, '+84901234567');
       expect(res.maskedDestination, '8490***567');
       expect(res.expiresInSeconds, 300);
       expect(res.resendAfterSeconds, 60);
@@ -426,6 +463,8 @@ void main() {
       final defaulted = OtpChallengeResponse.fromJson({});
       expect(defaulted.requiresVerification, isTrue);
       expect(defaulted.channel, 'email');
+      expect(defaulted.provider, 'email_smtp');
+      expect(defaulted.phoneE164, isNull);
       expect(defaulted.expiresInSeconds, 300);
       expect(defaulted.resendAfterSeconds, 60);
     });
@@ -519,8 +558,117 @@ void main() {
     });
   });
 
-  testWidgets('AuthScreen disables SMS channel when smsEnabled is false and requires phone when enabled',
+  group('FirebasePhoneService', () {
+    test('normalizeVnPhoneToE164 normalizes valid VN mobile numbers and rejects invalid ones', () {
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('0901234567'), '+84901234567');
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('0901 234.567'), '+84901234567');
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('(038)-555-1234'), '+84385551234');
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('84771234567'), '+84771234567');
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('+84 85 123 4567'), '+84851234567');
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('0591234567'), '+84591234567');
+
+      expect(FirebasePhoneService.normalizeVnPhoneToE164(''), isNull);
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('   '), isNull);
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('0123456789'), isNull);
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('090123456'), isNull);
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('09012345678'), isNull);
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('+12025550123'), isNull);
+      expect(FirebasePhoneService.normalizeVnPhoneToE164('farmer@nongthinh.vn'), isNull);
+    });
+
+    test('buildFirebaseOptions builds dynamic options for Android, iOS, Web and returns null when incomplete', () {
+      const fullConfig = AuthConfig(
+        emailEnabled: true,
+        smsEnabled: true,
+        googleEnabled: false,
+        firebaseWebConfig: FirebaseWebConfig(
+          apiKey: 'web-api-key',
+          authDomain: 'soil.firebaseapp.com',
+          projectId: 'soil-proj',
+          appId: '1:999:web:111',
+          messagingSenderId: '999',
+        ),
+        firebaseMobileConfig: FirebaseMobileConfig(
+          projectId: 'soil-proj',
+          messagingSenderId: '999',
+          androidApiKey: 'android-api-key',
+          androidAppId: '1:999:android:222',
+          iosApiKey: 'ios-api-key',
+          iosAppId: '1:999:ios:333',
+          iosBundleId: 'vn.smartsoil.app',
+        ),
+      );
+
+      final androidOpts = FirebasePhoneService.buildFirebaseOptions(
+        fullConfig,
+        isWebOverride: false,
+        platformOverride: TargetPlatform.android,
+      );
+      expect(androidOpts, isNotNull);
+      expect(androidOpts!.apiKey, 'android-api-key');
+      expect(androidOpts.appId, '1:999:android:222');
+      expect(androidOpts.projectId, 'soil-proj');
+      expect(androidOpts.messagingSenderId, '999');
+
+      final iosOpts = FirebasePhoneService.buildFirebaseOptions(
+        fullConfig,
+        isWebOverride: false,
+        platformOverride: TargetPlatform.iOS,
+      );
+      expect(iosOpts, isNotNull);
+      expect(iosOpts!.apiKey, 'ios-api-key');
+      expect(iosOpts.appId, '1:999:ios:333');
+      expect(iosOpts.iosBundleId, 'vn.smartsoil.app');
+
+      final webOpts = FirebasePhoneService.buildFirebaseOptions(
+        fullConfig,
+        isWebOverride: true,
+      );
+      expect(webOpts, isNotNull);
+      expect(webOpts!.apiKey, 'web-api-key');
+      expect(webOpts.authDomain, 'soil.firebaseapp.com');
+
+      final desktopOpts = FirebasePhoneService.buildFirebaseOptions(
+        fullConfig,
+        isWebOverride: false,
+        platformOverride: TargetPlatform.windows,
+      );
+      expect(desktopOpts, isNull);
+
+      const missingAndroid = AuthConfig(
+        emailEnabled: true,
+        smsEnabled: true,
+        googleEnabled: false,
+        firebaseMobileConfig: FirebaseMobileConfig(
+          projectId: 'soil-proj',
+          messagingSenderId: '999',
+          iosApiKey: 'ios-only-key',
+          iosAppId: '1:999:ios:333',
+        ),
+      );
+      expect(
+        FirebasePhoneService.buildFirebaseOptions(
+          missingAndroid,
+          isWebOverride: false,
+          platformOverride: TargetPlatform.android,
+        ),
+        isNull,
+      );
+      expect(
+        FirebasePhoneService.buildFirebaseOptions(
+          const AuthConfig.fallback(),
+          isWebOverride: false,
+          platformOverride: TargetPlatform.android,
+        ),
+        isNull,
+      );
+    });
+  });
+
+  testWidgets(
+      'AuthScreen hides SMS when disabled or Firebase platform config is missing, and shows SMS (Firebase) when configured',
       (tester) async {
+    // 1. smsEnabled = false -> hides SMS channel
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.lightTheme(),
@@ -537,23 +685,16 @@ void main() {
     );
 
     expect(find.byKey(const Key('auth-channel-email')), findsOneWidget);
-    expect(find.byKey(const Key('auth-channel-sms')), findsOneWidget);
-
-    final smsInkWell = tester.widget<InkWell>(
-      find.descendant(
-        of: find.byKey(const Key('auth-channel-sms')),
-        matching: find.byType(InkWell),
-      ),
-    );
-    expect(smsInkWell.onTap, isNull);
+    expect(find.byKey(const Key('auth-channel-sms')), findsNothing);
+    expect(find.textContaining('Speed'), findsNothing);
     expect(find.text('Số điện thoại (không bắt buộc)'), findsOneWidget);
 
-    // Khi smsEnabled = true -> chọn SMS cho phép bấm và yêu cầu số điện thoại
+    // 2. smsEnabled = true but Firebase mobile config missing -> hides SMS channel
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.lightTheme(),
         home: AuthScreen(
-          key: const ValueKey('sms-enabled'),
+          key: const ValueKey('sms-missing-firebase-config'),
           initialIsRegister: true,
           initialAuthConfig: const AuthConfig(
             emailEnabled: true,
@@ -564,6 +705,34 @@ void main() {
         ),
       ),
     );
+    expect(find.byKey(const Key('auth-channel-sms')), findsNothing);
+
+    // 3. smsEnabled = true + valid Android Firebase config -> shows "SMS (Firebase)" and requires valid phone
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: AuthScreen(
+          key: const ValueKey('sms-enabled-firebase'),
+          initialIsRegister: true,
+          initialAuthConfig: const AuthConfig(
+            emailEnabled: true,
+            smsEnabled: true,
+            googleEnabled: false,
+            firebaseMobileConfig: FirebaseMobileConfig(
+              projectId: 'soil-proj',
+              messagingSenderId: '999',
+              androidApiKey: 'android-key',
+              androidAppId: '1:999:android:abc',
+            ),
+          ),
+          onAuthenticated: (_) {},
+        ),
+      ),
+    );
+
+    expect(find.byKey(const Key('auth-channel-sms')), findsOneWidget);
+    expect(find.text('SMS (Firebase)'), findsOneWidget);
+    expect(find.textContaining('Speed'), findsNothing);
 
     await tester.tap(find.byKey(const Key('auth-channel-sms')));
     await tester.pump();
@@ -575,6 +744,263 @@ void main() {
     await tester.tap(find.byKey(const Key('auth-submit-btn')));
     await tester.pump();
     expect(find.textContaining('số điện thoại'), findsWidgets);
+  });
+
+  testWidgets(
+      'AuthScreen completes Firebase SMS register + verify flow with injected callbacks',
+      (tester) async {
+    String? sentPhone;
+    String? confirmedVerId;
+    String? confirmedCode;
+    String? verifiedToken;
+    AuthTokenResponse? authenticated;
+
+    const fakeAuth = AuthTokenResponse(
+      accessToken: 'acc_fb',
+      refreshToken: 'ref_fb',
+      tokenType: 'bearer',
+      expiresIn: 1800,
+      user: AuthUser(
+        id: 21,
+        email: 'smsuser@farm.vn',
+        fullName: 'Nông dân SMS',
+        phone: '+84901234567',
+        role: 'USER',
+        isActive: true,
+        phoneVerified: true,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: AuthScreen(
+          initialIsRegister: true,
+          initialAuthConfig: const AuthConfig(
+            emailEnabled: true,
+            smsEnabled: true,
+            googleEnabled: false,
+          ),
+          onRegister: ({
+            required String email,
+            required String password,
+            required String fullName,
+            String? phone,
+            required String verificationChannel,
+          }) async {
+            expect(verificationChannel, 'sms');
+            return const OtpChallengeResponse(
+              channel: 'sms',
+              provider: 'firebase',
+              phoneE164: '+84901234567',
+              maskedDestination: '8490***567',
+              expiresInSeconds: 300,
+              resendAfterSeconds: 60,
+              message: 'Xác thực SMS qua Firebase',
+            );
+          },
+          onFirebaseSendSms: (phoneE164, resendToken) async {
+            sentPhone = phoneE164;
+            return const FirebasePhoneSendResult(
+              verificationId: 'ver-id-123',
+              resendToken: 77,
+            );
+          },
+          onFirebaseConfirmSms: (verificationId, smsCode) async {
+            confirmedVerId = verificationId;
+            confirmedCode = smsCode;
+            return 'firebase-id-token-xyz';
+          },
+          onVerifyPhoneFirebase: ({
+            String? identifier,
+            required String firebaseIdToken,
+          }) async {
+            verifiedToken = firebaseIdToken;
+            return fakeAuth;
+          },
+          onAuthenticated: (res) => authenticated = res,
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('auth-channel-sms')));
+    await tester.pump();
+
+    await tester.enterText(find.byKey(const Key('auth-fullname-field')), 'Nông dân SMS');
+    await tester.enterText(find.byKey(const Key('auth-email-field')), 'smsuser@farm.vn');
+    await tester.enterText(find.byKey(const Key('auth-phone-field')), '0901 234 567');
+    await tester.enterText(find.byKey(const Key('auth-password-field')), 'Secret@123');
+    await tester.tap(find.byKey(const Key('auth-submit-btn')));
+    await tester.pumpAndSettle();
+
+    expect(sentPhone, '+84901234567');
+    expect(find.byKey(const Key('auth-otp-field')), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('auth-otp-field')), '654321');
+    await tester.tap(find.byKey(const Key('auth-submit-btn')));
+    await tester.pump();
+
+    expect(confirmedVerId, 'ver-id-123');
+    expect(confirmedCode, '654321');
+    expect(verifiedToken, 'firebase-id-token-xyz');
+    expect(authenticated?.accessToken, 'acc_fb');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    AppToast.resetForTest();
+  });
+
+  testWidgets(
+      'AuthScreen completes Firebase SMS forgot-password & reset flow with injected callbacks',
+      (tester) async {
+    String? sentPhone;
+    String? resetToken;
+    String? resetPassword;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: AuthScreen(
+          initialAuthConfig: const AuthConfig(
+            emailEnabled: true,
+            smsEnabled: true,
+            googleEnabled: false,
+          ),
+          onFirebaseSendSms: (phoneE164, resendToken) async {
+            sentPhone = phoneE164;
+            return const FirebasePhoneSendResult(
+              verificationId: 'reset-ver-id',
+              resendToken: 9,
+            );
+          },
+          onFirebaseConfirmSms: (verificationId, smsCode) async {
+            expect(verificationId, 'reset-ver-id');
+            expect(smsCode, '112233');
+            return 'fb-reset-token';
+          },
+          onResetPasswordFirebase: ({
+            required String firebaseIdToken,
+            required String newPassword,
+          }) async {
+            resetToken = firebaseIdToken;
+            resetPassword = newPassword;
+            return 'Đặt lại mật khẩu thành công.';
+          },
+          onAuthenticated: (_) {},
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('auth-forgot-btn')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('auth-channel-sms')));
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const Key('auth-forgot-identifier-field')),
+      '0909 111 222',
+    );
+    await tester.tap(find.byKey(const Key('auth-submit-btn')));
+    await tester.pumpAndSettle();
+
+    expect(sentPhone, '+84909111222');
+    expect(find.byKey(const Key('auth-otp-field')), findsOneWidget);
+    expect(find.byKey(const Key('auth-reset-password-field')), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('auth-otp-field')), '112233');
+    await tester.enterText(
+      find.byKey(const Key('auth-reset-password-field')),
+      'NewPass@2026',
+    );
+    await tester.tap(find.byKey(const Key('auth-submit-btn')));
+    await tester.pump();
+
+    expect(resetToken, 'fb-reset-token');
+    expect(resetPassword, 'NewPass@2026');
+    expect(find.byKey(const Key('auth-password-field')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    AppToast.resetForTest();
+  });
+
+  testWidgets(
+      'AuthScreen completes instant auto-verified Firebase SMS register without OTP entry',
+      (tester) async {
+    String? verifiedToken;
+    AuthTokenResponse? authenticated;
+
+    const fakeAuth = AuthTokenResponse(
+      accessToken: 'acc_auto',
+      refreshToken: 'ref_auto',
+      tokenType: 'bearer',
+      expiresIn: 1800,
+      user: AuthUser(
+        id: 22,
+        email: 'auto@farm.vn',
+        fullName: 'Auto User',
+        phone: '+84912345678',
+        role: 'USER',
+        isActive: true,
+        phoneVerified: true,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: AuthScreen(
+          initialIsRegister: true,
+          initialAuthConfig: const AuthConfig(
+            emailEnabled: true,
+            smsEnabled: true,
+            googleEnabled: false,
+          ),
+          onRegister: ({
+            required String email,
+            required String password,
+            required String fullName,
+            String? phone,
+            required String verificationChannel,
+          }) async =>
+              const OtpChallengeResponse(
+            channel: 'sms',
+            provider: 'firebase',
+            phoneE164: '+84912345678',
+            maskedDestination: '8491***678',
+            expiresInSeconds: 300,
+            resendAfterSeconds: 60,
+            message: 'Xác thực SMS',
+          ),
+          onFirebaseSendSms: (phoneE164, resendToken) async =>
+              const FirebasePhoneSendResult(
+            autoVerifiedIdToken: 'auto-id-token-999',
+          ),
+          onVerifyPhoneFirebase: ({
+            String? identifier,
+            required String firebaseIdToken,
+          }) async {
+            verifiedToken = firebaseIdToken;
+            return fakeAuth;
+          },
+          onAuthenticated: (res) => authenticated = res,
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('auth-channel-sms')));
+    await tester.pump();
+    await tester.enterText(find.byKey(const Key('auth-fullname-field')), 'Auto User');
+    await tester.enterText(find.byKey(const Key('auth-email-field')), 'auto@farm.vn');
+    await tester.enterText(find.byKey(const Key('auth-phone-field')), '0912345678');
+    await tester.enterText(find.byKey(const Key('auth-password-field')), 'Secret@123');
+    await tester.tap(find.byKey(const Key('auth-submit-btn')));
+    await tester.pump();
+
+    expect(verifiedToken, 'auto-id-token-999');
+    expect(authenticated?.accessToken, 'acc_auto');
+    expect(find.byKey(const Key('auth-otp-field')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    AppToast.resetForTest();
   });
 
   testWidgets('AuthScreen toggles to forgot-password view and returns to login', (tester) async {
