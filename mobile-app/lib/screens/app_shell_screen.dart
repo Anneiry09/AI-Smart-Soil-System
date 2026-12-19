@@ -114,6 +114,11 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   bool _ownsSyncManager = false;
   bool _isOfflineMode = false;
   List<OfflineBatchRecord> _offlineQueue = [];
+  List<SurveyPointData> _cachedSurveyPoints = [];
+
+  List<OfflineBatchRecord> get _unsyncedOfflineBatches => _offlineQueue
+      .where((b) => b.status != OfflineBatchStatus.synced)
+      .toList(growable: false);
 
   int get _offlinePendingCount => _offlineQueue
       .where(
@@ -256,6 +261,12 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
               _selectedZoneId = _zones.first.id;
             }
           }
+          if (_cachedSurveyPoints.isEmpty &&
+              cache.cachedSurveyPoints.isNotEmpty) {
+            _cachedSurveyPoints = List<SurveyPointData>.from(
+              cache.cachedSurveyPoints,
+            );
+          }
           if (_latestData == null && cache.latestSoilData != null) {
             _latestData = cache.latestSoilData;
             _lastMedianRecordId ??= cache.latestSoilData?.id;
@@ -263,7 +274,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           }
           if (_latestData != null ||
               _ownedDevices.isNotEmpty ||
-              _offlineQueue.isNotEmpty) {
+              _offlineQueue.isNotEmpty ||
+              _cachedSurveyPoints.isNotEmpty) {
             _isLoading = false;
           }
         }
@@ -287,22 +299,42 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     required List<OwnedDevice> ownedDevices,
     required List<FarmZoneItem> zones,
     required SoilData? latestData,
+    List<SurveyPointData>? cachedSurveyPoints,
   }) async {
     final user = widget.currentUser;
     if (user == null) return;
     try {
       final existing = await _offlineStore.loadCache(user.id);
+      final pointsToSave = cachedSurveyPoints ??
+          (_cachedSurveyPoints.isNotEmpty
+              ? _cachedSurveyPoints
+              : (existing?.cachedSurveyPoints ?? const <SurveyPointData>[]));
       await _offlineStore.saveCache(
         OfflineUserCache(
           userId: user.id,
           ownedDevices: ownedDevices,
           zones: zones,
-          cachedSurveyPoints: existing?.cachedSurveyPoints ?? const [],
+          cachedSurveyPoints: pointsToSave,
           latestSoilData: latestData ?? existing?.latestSoilData,
           cachedAtUtc: DateTime.now().toUtc(),
         ),
       );
     } catch (_) {}
+  }
+
+  void _handleSurveyPointsLoaded(List<SurveyPointData> points) {
+    if (!mounted) return;
+    setState(() {
+      _cachedSurveyPoints = List<SurveyPointData>.from(points);
+    });
+    unawaited(
+      _persistOfflineCache(
+        ownedDevices: _ownedDevices,
+        zones: _zones,
+        latestData: _latestData,
+        cachedSurveyPoints: points,
+      ),
+    );
   }
 
   OfflineSyncManager _ensureSyncManager() {
@@ -1006,7 +1038,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         final hasCachedUi = _latestData != null ||
             _ownedDevices.isNotEmpty ||
             _zones.isNotEmpty ||
-            _offlineQueue.isNotEmpty;
+            _offlineQueue.isNotEmpty ||
+            _cachedSurveyPoints.isNotEmpty;
         setState(() {
           if (isOfflineErr) {
             _isOfflineMode = true;
@@ -1661,6 +1694,13 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                         refreshToken: _mapRefreshToken,
                         selectedZoneId: _selectedZoneId,
                         isTabVisible: _selectedTabIndex == 2,
+                        isOfflineMode: _isOfflineMode,
+                        cachedZones: _zones,
+                        cachedSurveyPoints: _cachedSurveyPoints,
+                        pendingOfflineBatches: _unsyncedOfflineBatches,
+                        onMeasureOfflineBle:
+                            _hasActiveDevice ? _openOfflineBleMeasure : null,
+                        onSurveyPointsLoaded: _handleSurveyPointsLoaded,
                         onZoneChanged: (val) {
                           setState(() {
                             _hasUserSelectedZone = true;

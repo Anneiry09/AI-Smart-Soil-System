@@ -6,13 +6,16 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import '../models/device_control.dart';
+import '../models/offline_models.dart';
 import '../models/survey_map.dart';
 import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
 import '../services/gps_session_collector.dart';
 import '../theme/app_theme.dart';
 import '../utils/farmer_labels.dart';
+import '../utils/offline_soil_preview.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/offline_grid_layer.dart';
 import '../widgets/pin_confirmation_sheet.dart';
 
 /// Vẽ chấm tròn mờ kèm viền nét đứt cam cho các điểm đo lúc sóng yếu.
@@ -71,6 +74,12 @@ class SoilMapScreen extends StatefulWidget {
   final bool isTabVisible;
   final LatLng? initialUserLocation;
   final double? initialUserAccuracyM;
+  final bool isOfflineMode;
+  final List<FarmZoneItem> cachedZones;
+  final List<SurveyPointData> cachedSurveyPoints;
+  final List<OfflineBatchRecord> pendingOfflineBatches;
+  final VoidCallback? onMeasureOfflineBle;
+  final ValueChanged<List<SurveyPointData>>? onSurveyPointsLoaded;
 
   const SoilMapScreen({
     super.key,
@@ -84,6 +93,12 @@ class SoilMapScreen extends StatefulWidget {
     this.isTabVisible = true,
     this.initialUserLocation,
     this.initialUserAccuracyM,
+    this.isOfflineMode = false,
+    this.cachedZones = const [],
+    this.cachedSurveyPoints = const [],
+    this.pendingOfflineBatches = const [],
+    this.onMeasureOfflineBle,
+    this.onSurveyPointsLoaded,
   });
 
   @override
@@ -122,6 +137,101 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   bool _isLoadingMap = false;
   bool _isSubmitting = false;
   bool _isLocatingCamera = false;
+  bool _detectedNetworkOffline = false;
+
+  bool get _effectiveOfflineMode =>
+      widget.isOfflineMode || _detectedNetworkOffline;
+
+  List<FarmZoneItem> get _activeZones =>
+      _zones.isNotEmpty ? _zones : widget.cachedZones;
+
+  List<List<LatLng>> _cachedZoneBoundaryRings() {
+    final rings = <List<LatLng>>[];
+    final source = _activeZones;
+    for (final zone in source) {
+      if (_selectedZoneId != null && zone.id != _selectedZoneId) continue;
+      final polygons = parseGeoJsonPolygons(zone.boundaryGeojson);
+      for (final ring in polygons) {
+        if (ring.length >= 3) {
+          rings.add(ring);
+        }
+      }
+    }
+    return rings;
+  }
+
+  List<OfflineBatchRecord> _visiblePendingOfflineBatches() {
+    return widget.pendingOfflineBatches.where((batch) {
+      if (batch.status == OfflineBatchStatus.synced) return false;
+      final lat = batch.lat;
+      final lon = batch.lon;
+      if (lat == null || lon == null || !lat.isFinite || !lon.isFinite) {
+        return false;
+      }
+      if (_selectedZoneId != null && batch.zoneId != _selectedZoneId) {
+        return false;
+      }
+      return true;
+    }).toList(growable: false);
+  }
+
+  List<LatLng> _collectOfflineFocusPoints({bool includeUserLocation = true}) {
+    final coords = <LatLng>[];
+    for (final ring in _cachedZoneBoundaryRings()) {
+      coords.addAll(ring);
+    }
+    for (final batch in _visiblePendingOfflineBatches()) {
+      coords.add(LatLng(batch.lat!, batch.lon!));
+    }
+    for (final pt in widget.cachedSurveyPoints) {
+      coords.add(LatLng(pt.lat, pt.lon));
+    }
+    if (includeUserLocation && _userLocation != null) {
+      coords.add(_userLocation!);
+    }
+    return coords;
+  }
+
+  LatLng? _computeInitialOfflineCenter() {
+    final coords = _collectOfflineFocusPoints(includeUserLocation: false);
+    if (coords.isEmpty) return null;
+    double sumLat = 0;
+    double sumLon = 0;
+    for (final c in coords) {
+      sumLat += c.latitude;
+      sumLon += c.longitude;
+    }
+    return LatLng(sumLat / coords.length, sumLon / coords.length);
+  }
+
+  void _recenterOnOfflineData() {
+    final coords = _collectOfflineFocusPoints(includeUserLocation: true);
+    if (coords.isEmpty) return;
+    final first = coords.first;
+    final hasSpread = coords.any(
+      (c) =>
+          (c.latitude - first.latitude).abs() > 1e-6 ||
+          (c.longitude - first.longitude).abs() > 1e-6,
+    );
+    if (!hasSpread) {
+      _mapCenter = first;
+      try {
+        _mapController.move(first, 18.5);
+      } catch (_) {}
+      return;
+    }
+    final bounds = LatLngBounds.fromPoints(coords);
+    _mapCenter = bounds.center;
+    try {
+      _mapController.fitCamera(
+        CameraFit.bounds(
+          bounds: bounds,
+          padding: const EdgeInsets.fromLTRB(40, 88, 72, 92),
+          maxZoom: 19.0,
+        ),
+      );
+    } catch (_) {}
+  }
 
   LatLng _mapCenter = const LatLng(10.8231, 106.6297);
   LatLng? _userLocation;
@@ -140,10 +250,18 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   void initState() {
     super.initState();
     _selectedZoneId = widget.selectedZoneId;
+    if (widget.cachedZones.isNotEmpty) {
+      _zones = List<FarmZoneItem>.from(widget.cachedZones);
+    }
     if (widget.initialUserLocation != null) {
       _userLocation = widget.initialUserLocation;
       _userLocationAccuracyM = widget.initialUserAccuracyM;
       _mapCenter = widget.initialUserLocation!;
+    } else {
+      final offlineCenter = _computeInitialOfflineCenter();
+      if (offlineCenter != null) {
+        _mapCenter = offlineCenter;
+      }
     }
     if (widget.autoLoadOnInit) {
       _loadZonesAndMap();
@@ -160,6 +278,14 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         _userLocationSub?.pause();
       }
     }
+    if (widget.isOfflineMode != oldWidget.isOfflineMode &&
+        !widget.isOfflineMode) {
+      _detectedNetworkOffline = false;
+    }
+    if (widget.cachedZones.isNotEmpty &&
+        (_zones.isEmpty || _effectiveOfflineMode)) {
+      _zones = List<FarmZoneItem>.from(widget.cachedZones);
+    }
     final zoneChangedFromParent =
         widget.selectedZoneId != oldWidget.selectedZoneId &&
             widget.selectedZoneId != _selectedZoneId;
@@ -168,8 +294,8 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     }
     if (widget.refreshToken != oldWidget.refreshToken) {
       _loadZonesAndMap();
-    } else if (zoneChangedFromParent && _zones.isNotEmpty) {
-      _refreshSurveyAndBatches();
+    } else if (zoneChangedFromParent && _activeZones.isNotEmpty) {
+      _refreshSurveyAndBatches(recenterIfAvailable: _effectiveOfflineMode);
     }
   }
 
@@ -201,6 +327,16 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
   Future<void> _loadZonesAndMap() async {
     if (!mounted) return;
+    if (widget.isOfflineMode) {
+      setState(() {
+        if (_zones.isEmpty && widget.cachedZones.isNotEmpty) {
+          _zones = List<FarmZoneItem>.from(widget.cachedZones);
+        }
+        _isLoadingMap = false;
+      });
+      _recenterOnOfflineData();
+      return;
+    }
     setState(() => _isLoadingMap = true);
     try {
       final zones = await ApiService.fetchAllZones();
@@ -211,24 +347,42 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
       if (mounted) {
         setState(() {
+          _detectedNetworkOffline = false;
           _zones = zones;
           _selectedZoneId = zoneId;
         });
       }
       await _refreshSurveyAndBatches(recenterIfAvailable: true);
     } catch (e) {
-      if (mounted) {
-        setState(() => _isLoadingMap = false);
-        _showSnack(
-          'Không tải được bản đồ: ${e.toString().replaceAll('Exception: ', '')}',
-          isError: true,
-        );
+      if (!mounted) return;
+      if (ApiService.isNetworkOfflineError(e)) {
+        setState(() {
+          _detectedNetworkOffline = true;
+          if (_zones.isEmpty && widget.cachedZones.isNotEmpty) {
+            _zones = List<FarmZoneItem>.from(widget.cachedZones);
+          }
+          _isLoadingMap = false;
+        });
+        _recenterOnOfflineData();
+        return;
       }
+      setState(() => _isLoadingMap = false);
+      _showSnack(
+        'Không tải được bản đồ: ${e.toString().replaceAll('Exception: ', '')}',
+        isError: true,
+      );
     }
   }
 
   Future<void> _refreshSurveyAndBatches({bool recenterIfAvailable = false}) async {
     if (!mounted) return;
+    if (widget.isOfflineMode) {
+      setState(() => _isLoadingMap = false);
+      if (recenterIfAvailable) {
+        _recenterOnOfflineData();
+      }
+      return;
+    }
     setState(() => _isLoadingMap = true);
     try {
       final activeDeviceId = widget.deviceId;
@@ -266,6 +420,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       if (!mounted) return;
       LatLng? moveTarget;
       setState(() {
+        _detectedNetworkOffline = false;
         _surveyArea = survey;
         _unlocatedBatches = unlocated;
         if (ctrl != null) {
@@ -282,6 +437,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         }
         _isLoadingMap = false;
       });
+      widget.onSurveyPointsLoaded?.call(survey.points);
 
       if (moveTarget != null) {
         try {
@@ -289,13 +445,22 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         } catch (_) {}
       }
     } catch (e) {
-      if (mounted) {
-        setState(() => _isLoadingMap = false);
-        _showSnack(
-          'Không tải được bản đồ đất: ${e.toString().replaceAll('Exception: ', '')}',
-          isError: true,
-        );
+      if (!mounted) return;
+      if (ApiService.isNetworkOfflineError(e)) {
+        setState(() {
+          _detectedNetworkOffline = true;
+          _isLoadingMap = false;
+        });
+        if (recenterIfAvailable) {
+          _recenterOnOfflineData();
+        }
+        return;
       }
+      setState(() => _isLoadingMap = false);
+      _showSnack(
+        'Không tải được bản đồ đất: ${e.toString().replaceAll('Exception: ', '')}',
+        isError: true,
+      );
     }
   }
 
@@ -443,8 +608,23 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       return;
     }
     final area = _surveyArea;
-    final points = area?.points ?? const <SurveyPointData>[];
-    if (points.isEmpty) {
+    final points = area != null
+        ? area.points
+        : (_effectiveOfflineMode
+            ? widget.cachedSurveyPoints
+            : const <SurveyPointData>[]);
+    final pendingBatches = _visiblePendingOfflineBatches();
+    final cachedRings =
+        _effectiveOfflineMode ? _cachedZoneBoundaryRings() : const <List<LatLng>>[];
+
+    final coords = <LatLng>[
+      for (final pt in points) LatLng(pt.lat, pt.lon),
+      for (final batch in pendingBatches) LatLng(batch.lat!, batch.lon!),
+      if (area != null)
+        for (final ring in area.boundaryPolygons) ...ring,
+      for (final ring in cachedRings) ...ring,
+    ];
+    if (coords.isEmpty) {
       _showSnack('Chưa có điểm đo nào trên bản đồ để xem toàn bộ vườn.');
       return;
     }
@@ -453,19 +633,6 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       setState(() => _followUserLocation = false);
     }
 
-    if (points.length == 1) {
-      final only = LatLng(points.first.lat, points.first.lon);
-      try {
-        _mapController.move(only, 18.5);
-      } catch (_) {}
-      return;
-    }
-
-    final coords = <LatLng>[
-      for (final pt in points) LatLng(pt.lat, pt.lon),
-      if (area != null)
-        for (final ring in area.boundaryPolygons) ...ring,
-    ];
     final first = coords.first;
     final hasSpread = coords.any(
       (c) =>
@@ -493,6 +660,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
   Future<void> _triggerQuickBatchMeasure() async {
     if (_isSubmitting) return;
+    if (_effectiveOfflineMode && widget.onMeasureOfflineBle != null) {
+      widget.onMeasureOfflineBle!();
+      return;
+    }
     final activeDeviceId = widget.deviceId;
     if (activeDeviceId == null || activeDeviceId.isEmpty) {
       _showSnack('Chưa kết nối máy đo. Hãy ghép nối máy bằng mã QR trước khi đo.', isError: true);
@@ -1531,6 +1702,274 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                     );
                   }
                 },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showOfflinePendingBatchSheet(OfflineBatchRecord batch) {
+    final preview = evaluateBasicAgronomicPreview(batch.calibratedPreview);
+    final ({String label, StatusTone tone}) statusInfo = switch (batch.status) {
+      OfflineBatchStatus.pending => (
+        label: 'Chờ đồng bộ',
+        tone: StatusTone.warning,
+      ),
+      OfflineBatchStatus.syncing => (
+        label: 'Đang đồng bộ',
+        tone: StatusTone.info,
+      ),
+      OfflineBatchStatus.synced => (
+        label: 'Đã đồng bộ',
+        tone: StatusTone.optimal,
+      ),
+      OfflineBatchStatus.rejectedOwnership => (
+        label: 'Bị từ chối sở hữu',
+        tone: StatusTone.danger,
+      ),
+      OfflineBatchStatus.failed => (
+        label: 'Đồng bộ lỗi',
+        tone: StatusTone.danger,
+      ),
+    };
+    final bool isManual = batch.coordSource == 'manual_pin';
+    final GpsSignalInfo? signalInfo = (!isManual && batch.accuracyM != null)
+        ? FarmerLabels.gpsSignal(batch.accuracyM)
+        : null;
+    final StatusPalette? signalPalette =
+        signalInfo != null ? StatusPalette.of(signalInfo.tone) : null;
+    final String title =
+        (batch.pointLabel != null && batch.pointLabel!.trim().isNotEmpty)
+            ? batch.pointLabel!.trim()
+            : 'Điểm đo ngoại tuyến';
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          18,
+          12,
+          18,
+          MediaQuery.of(ctx).viewInsets.bottom + 20,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.borderStrong,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(top: 2),
+                    child: Icon(
+                      Icons.cloud_upload_outlined,
+                      color: AppColors.warningDot,
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.inkPrimary,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Đóng',
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  StatusPill(
+                    label: statusInfo.label,
+                    tone: statusInfo.tone,
+                    showDot: true,
+                  ),
+                  Text(
+                    '${batch.deviceId} · ${FarmerLabels.formatFriendlyTime(batch.measuredAtUtc.toLocal())} · ${batch.rawSamples.length} mẫu',
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.inkSecondary,
+                      fontFeatures: AppTheme.tabularFigures,
+                    ),
+                  ),
+                ],
+              ),
+              if (signalInfo != null && signalPalette != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: signalPalette.bg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: signalPalette.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _gpsSignalIcon(signalInfo.tone),
+                        size: 18,
+                        color: signalPalette.dot,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          signalInfo.label,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: signalPalette.ink,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (batch.lastError != null &&
+                  batch.lastError!.trim().isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.dangerBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppColors.dangerBorder),
+                  ),
+                  child: Text(
+                    batch.lastError!.trim(),
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      color: AppColors.dangerInk,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Divider(),
+              ),
+              ...FarmerLabels.metricKeys.map((key) {
+                final info = FarmerLabels.metricInfo(key);
+                final val = batch.calibratedPreview[key];
+                final dotColor = _colorForMetricValue(key, val);
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 10,
+                        height: 10,
+                        decoration: BoxDecoration(
+                          color: dotColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          info.label,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.inkPrimary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        _formatMetricValue(key, val),
+                        style: const TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.inkPrimary,
+                          fontFeatures: AppTheme.tabularFigures,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: preview.items
+                    .map(
+                      (item) => StatusPill(
+                        label: '${item.label}: ${item.status}',
+                        tone: item.tone,
+                      ),
+                    )
+                    .toList(),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.infoBg,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.infoBorder),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_outlined,
+                      size: 18,
+                      color: AppColors.water,
+                    ),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        kOfflineAgronomicDisclaimer,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.infoInk,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -2591,16 +3030,37 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
   Widget _buildMapCanvas() {
     final area = _surveyArea;
+    final bool isOfflineCanvas = _effectiveOfflineMode;
     final voronoiCells = area?.voronoiCells ?? const <VoronoiCellData>[];
     final boundaryPolys = area?.boundaryPolygons ?? const <List<LatLng>>[];
     final rawHullPolys = area?.rawHullPolygons ?? const <List<LatLng>>[];
-    final points = area?.points ?? const <SurveyPointData>[];
+    final List<SurveyPointData> points = area != null
+        ? area.points
+        : (isOfflineCanvas
+            ? widget.cachedSurveyPoints
+            : const <SurveyPointData>[]);
+    final List<OfflineBatchRecord> pendingBatches =
+        _visiblePendingOfflineBatches();
     final outlierIds = area?.outlierBatchIds ?? const <int>[];
-    final int sampleCount = area?.sampleCount ?? 0;
+    final int sampleCount =
+        area?.sampleCount ?? (points.length + pendingBatches.length);
     final double areaM2 = area?.areaM2 ?? 0.0;
     final MetricDisplayInfo metricInfo =
         FarmerLabels.metricInfo(_selectedMetric);
     final bool isMeasuring = _esp32Control?.isMeasuring == true;
+
+    final cachedZonePolygons = (isOfflineCanvas && _zoneSummary == null)
+        ? _cachedZoneBoundaryRings()
+            .map(
+              (ring) => Polygon(
+                points: ring,
+                color: AppColors.botanical.withValues(alpha: 0.14),
+                borderColor: AppColors.botanical,
+                borderStrokeWidth: 2.2,
+              ),
+            )
+            .toList(growable: false)
+        : const <Polygon>[];
 
     final voronoiPolygons = <Polygon>[];
     for (final cell in voronoiCells) {
@@ -2639,6 +3099,9 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         FlutterMap(
           mapController: _mapController,
           options: MapOptions(
+            backgroundColor: isOfflineCanvas
+                ? const Color(0xFFF4F7F5)
+                : const Color(0xFFE0E0E0),
             initialCenter: _mapCenter,
             initialZoom: 18.0,
             minZoom: 4.0,
@@ -2654,13 +3117,17 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
             },
           ),
           children: [
-            if (widget.enableTileLayer)
+            if (isOfflineCanvas)
+              const OfflineGridLayer()
+            else if (widget.enableTileLayer)
               TileLayer(
                 urlTemplate: _isSatellite ? _esriSatelliteUrl : _osmStreetUrl,
                 userAgentPackageName: _userAgent,
                 maxNativeZoom: _isSatellite ? 17 : 19,
                 maxZoom: 22,
               ),
+            if (cachedZonePolygons.isNotEmpty)
+              PolygonLayer(polygons: cachedZonePolygons),
             if (voronoiPolygons.isNotEmpty)
               PolygonLayer(polygons: voronoiPolygons),
             if (boundaryOverlayPolygons.isNotEmpty)
@@ -2730,6 +3197,54 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                     ),
                   );
                 }).toList(),
+              ),
+            if (pendingBatches.isNotEmpty)
+              MarkerLayer(
+                markers: pendingBatches.map((batch) {
+                  final bool isRejected =
+                      batch.status == OfflineBatchStatus.rejectedOwnership ||
+                          batch.status == OfflineBatchStatus.failed;
+                  final Color markerColor =
+                      isRejected ? AppColors.dangerDot : AppColors.warningDot;
+                  return Marker(
+                    point: LatLng(batch.lat!, batch.lon!),
+                    width: 42,
+                    height: 42,
+                    child: GestureDetector(
+                      key: Key(
+                        'offline-pending-marker-${batch.clientBatchUuid}',
+                      ),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _showOfflinePendingBatchSheet(batch),
+                      child: Center(
+                        child: Container(
+                          width: 26,
+                          height: 26,
+                          decoration: BoxDecoration(
+                            color: markerColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: Colors.white,
+                              width: 2.5,
+                            ),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x55000000),
+                                blurRadius: 5,
+                                offset: Offset(0, 1),
+                              ),
+                            ],
+                          ),
+                          child: const Icon(
+                            Icons.cloud_upload_outlined,
+                            size: 13,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(growable: false),
               ),
             if (_userLocation != null)
               MarkerLayer(
