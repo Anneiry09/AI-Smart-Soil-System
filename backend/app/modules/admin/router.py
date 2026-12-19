@@ -26,6 +26,7 @@ from app.modules.admin.schemas import (
     AdminTestModeResponse,
     AdminUserBanRequest,
     AdminUserCreateRequest,
+    AdminUserDeleteRequest,
     AdminUserDetailResponse,
     AdminUserItemResponse,
     AdminUserSendResetRequest,
@@ -52,6 +53,7 @@ from app.modules.admin.user_service import (
     ban_admin_user,
     create_admin_staff,
     create_admin_user,
+    delete_admin_user,
     force_logout_admin_user,
     get_admin_user_detail,
     get_roles_matrix,
@@ -71,7 +73,7 @@ from app.modules.auth.dependencies import (
     require_super_admin,
 )
 from app.modules.auth.models import User
-from app.modules.auth.schemas import OtpChallengeResponse
+from app.modules.auth.schemas import AccountDeleteResponse, OtpChallengeResponse
 
 router = APIRouter(prefix="/admin", tags=["Admin Management"])
 
@@ -291,7 +293,7 @@ def admin_read_activity(
 def admin_read_users(
     q: Optional[str] = Query(None, description="Tìm kiếm theo họ tên, email hoặc số điện thoại"),
     account_status: Optional[str] = Query(
-        None, description="Trạng thái tài khoản: ACTIVE, SUSPENDED, BANNED, UNVERIFIED"
+        None, description="Trạng thái tài khoản: ACTIVE, SUSPENDED, BANNED, UNVERIFIED, DELETED"
     ),
     verified: Optional[bool] = Query(None, description="Lọc theo trạng thái đã xác thực Email/SĐT"),
     has_device: Optional[bool] = Query(None, description="Lọc tài khoản có sở hữu thiết bị"),
@@ -478,6 +480,25 @@ def admin_force_logout_user(
         db=db,
         user_id=user_id,
         payload=req,
+        current_admin=current_admin,
+    )
+
+
+@router.post(
+    "/users/{user_id}/delete",
+    response_model=AccountDeleteResponse,
+    summary="Xóa vĩnh viễn và ẩn danh tài khoản người dùng (chỉ SUPER_ADMIN)",
+)
+def admin_delete_user(
+    user_id: int,
+    payload: AdminUserDeleteRequest,
+    current_admin: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+):
+    return delete_admin_user(
+        db=db,
+        user_id=user_id,
+        payload=payload,
         current_admin=current_admin,
     )
 

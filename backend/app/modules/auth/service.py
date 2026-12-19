@@ -106,7 +106,7 @@ def _resolve_channel_destination(user: User, channel: Literal["email", "sms"]) -
 def create_and_send_otp(
     db: Session,
     user: User,
-    purpose: Literal["REGISTER", "RESET_PASSWORD"],
+    purpose: Literal["REGISTER", "RESET_PASSWORD", "DELETE_ACCOUNT"],
     channel: Literal["email", "sms"],
     destination: str,
 ) -> AuthOtpCode:
@@ -193,7 +193,7 @@ def create_and_send_otp(
 def verify_and_consume_otp(
     db: Session,
     user: User,
-    purpose: Literal["REGISTER", "RESET_PASSWORD"],
+    purpose: Literal["REGISTER", "RESET_PASSWORD", "DELETE_ACCOUNT"],
     channel: Literal["email", "sms"],
     destination: str,
     code: str,

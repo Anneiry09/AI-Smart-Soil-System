@@ -1,12 +1,19 @@
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
+from app.modules.auth.privacy_service import (
+    export_personal_data,
+    request_delete_account_otp,
+    self_delete_account,
+)
 from app.modules.auth.schemas import (
+    AccountDeleteResponse,
     AuthConfigResponse,
     AuthTokenResponse,
     ForgotPasswordRequest,
@@ -16,6 +23,7 @@ from app.modules.auth.schemas import (
     RefreshTokenRequest,
     ResendOtpRequest,
     ResetPasswordRequest,
+    SelfDeleteAccountRequest,
     UpdatePreferencesRequest,
     UserLoginRequest,
     UserProfileResponse,
@@ -108,6 +116,38 @@ def logout_endpoint(
 def get_me_endpoint(current_user: User = Depends(get_current_user)):
     """Lấy hồ sơ tài khoản đang đăng nhập."""
     return UserProfileResponse.model_validate(current_user)
+
+
+@router.get("/me/export-data", status_code=status.HTTP_200_OK)
+def export_my_personal_data_endpoint(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Tải bản sao dữ liệu cá nhân dạng JSON theo Nghị định 13/2023/NĐ-CP."""
+    data = export_personal_data(db, current_user)
+    return JSONResponse(
+        content=data,
+        headers={"Content-Disposition": 'attachment; filename="smartsoil-personal-data.json"'},
+    )
+
+
+@router.post("/me/delete-otp", status_code=status.HTTP_200_OK, response_model=OtpChallengeResponse)
+def request_delete_account_otp_endpoint(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Gửi mã OTP 6 chữ số qua email để xác nhận xóa tài khoản (dành cho tài khoản Google-only)."""
+    return request_delete_account_otp(db, current_user)
+
+
+@router.post("/me/delete", status_code=status.HTTP_200_OK, response_model=AccountDeleteResponse)
+def self_delete_account_endpoint(
+    payload: SelfDeleteAccountRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Người dùng tự xóa vĩnh viễn tài khoản và dữ liệu cá nhân (Nghị định 13/2023/NĐ-CP)."""
+    return self_delete_account(db, user=current_user, payload=payload)
 
 
 @router.patch("/preferences", status_code=status.HTTP_200_OK, response_model=UserProfileResponse)

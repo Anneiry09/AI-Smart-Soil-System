@@ -15,6 +15,7 @@ USER_SELF_AUTH_ACTIONS = frozenset(
         "USER_VERIFIED_OTP",
         "USER_GOOGLE_LOGIN",
         "USER_PASSWORD_RESET",
+        "USER_SELF_DELETED_ACCOUNT",
     }
 )
 

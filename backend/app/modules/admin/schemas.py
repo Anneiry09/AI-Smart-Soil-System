@@ -152,6 +152,7 @@ class AdminUserItemResponse(BaseModel):
     suspended_until: Optional[datetime] = None
     lock_reason: Optional[str] = None
     locked_at: Optional[datetime] = None
+    deleted_at: Optional[datetime] = None
     has_google: bool = False
     has_password: bool = True
 
@@ -284,6 +285,16 @@ class AdminUserSuspendRequest(BaseModel):
 
 class AdminUserBanRequest(BaseModel):
     reason: str = Field(..., min_length=3, max_length=500)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _strip_reason(cls, v: object) -> object:
+        return v.strip() if isinstance(v, str) else v
+
+
+class AdminUserDeleteRequest(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=500)
+    keep_anonymized_soil_data: bool = False
 
     @field_validator("reason", mode="before")
     @classmethod

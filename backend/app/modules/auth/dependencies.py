@@ -42,6 +42,12 @@ def ensure_user_active_or_auto_unlock(
             return
 
     reason = (user.lock_reason or "").strip()
+    if account_status == "DELETED":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tài khoản này đã bị xóa khỏi hệ thống.",
+        )
+
     if account_status == "BANNED":
         detail = "Tài khoản đã bị khóa vĩnh viễn."
         if reason:

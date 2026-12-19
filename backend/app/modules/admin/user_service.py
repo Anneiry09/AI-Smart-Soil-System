@@ -19,6 +19,7 @@ from app.modules.admin.schemas import (
     AdminStaffCreateRequest,
     AdminUserBanRequest,
     AdminUserCreateRequest,
+    AdminUserDeleteRequest,
     AdminUserDetailResponse,
     AdminUserDeviceBrief,
     AdminUserItemResponse,
@@ -30,7 +31,8 @@ from app.modules.admin.schemas import (
     AdminUserVerifyRequest,
 )
 from app.modules.auth.models import User
-from app.modules.auth.schemas import OtpChallengeResponse
+from app.modules.auth.privacy_service import anonymize_and_delete_user_account
+from app.modules.auth.schemas import AccountDeleteResponse, OtpChallengeResponse
 from app.modules.auth.service import (
     _build_otp_challenge_response,
     _ensure_channel_enabled,
@@ -69,6 +71,12 @@ def _assert_can_manage_target_user(
     locking: bool = False,
 ) -> None:
     """Chốt phân quyền tập trung khi thao tác trên tài khoản người dùng mục tiêu."""
+    if (target.account_status or "").strip().upper() == "DELETED":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tài khoản này đã bị xóa vĩnh viễn và không thể thao tác.",
+        )
+
     if locking and target.id == actor.id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -128,6 +136,7 @@ def _serialize_admin_user_item(
         suspended_until=user.suspended_until,
         lock_reason=user.lock_reason,
         locked_at=user.locked_at,
+        deleted_at=user.deleted_at,
         has_google=bool(user.google_sub),
         has_password=bool(user.password_hash),
     )
@@ -198,19 +207,23 @@ def list_admin_users_filtered(
         query = query.filter(or_(*search_clauses))
 
     status_filter = (account_status or "").strip().upper()
-    if status_filter and status_filter != "ALL":
-        if status_filter == "UNVERIFIED":
-            query = query.filter(
-                and_(User.email_verified.is_(False), User.phone_verified.is_(False))
-            )
-        elif status_filter == "ACTIVE":
-            query = query.filter(
-                and_(User.account_status == "ACTIVE", User.is_active.is_(True))
-            )
-        elif status_filter in ("SUSPENDED", "BANNED"):
-            query = query.filter(User.account_status == status_filter)
-        else:
-            return []
+    if status_filter == "DELETED":
+        query = query.filter(User.account_status == "DELETED")
+    else:
+        query = query.filter(User.account_status != "DELETED")
+        if status_filter and status_filter != "ALL":
+            if status_filter == "UNVERIFIED":
+                query = query.filter(
+                    and_(User.email_verified.is_(False), User.phone_verified.is_(False))
+                )
+            elif status_filter == "ACTIVE":
+                query = query.filter(
+                    and_(User.account_status == "ACTIVE", User.is_active.is_(True))
+                )
+            elif status_filter in ("SUSPENDED", "BANNED"):
+                query = query.filter(User.account_status == status_filter)
+            else:
+                return []
 
     if verified is True:
         query = query.filter(
@@ -775,6 +788,38 @@ def force_logout_admin_user(
     )
 
 
+def delete_admin_user(
+    db: Session,
+    *,
+    user_id: int,
+    payload: AdminUserDeleteRequest,
+    current_admin: User,
+) -> AccountDeleteResponse:
+    """Xóa vĩnh viễn và ẩn danh tài khoản người dùng (chỉ dành cho SUPER_ADMIN)."""
+    if user_id == current_admin.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Không thể tự xóa tài khoản Siêu quản trị viên qua mục quản trị.",
+        )
+
+    target = db.query(User).filter(User.id == user_id).first()
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy tài khoản người dùng.",
+        )
+
+    result = anonymize_and_delete_user_account(
+        db,
+        target_user=target,
+        actor_user=current_admin,
+        is_self=False,
+        keep_anonymized_soil_data=bool(payload.keep_anonymized_soil_data),
+        reason=payload.reason,
+    )
+    return AccountDeleteResponse(**result)
+
+
 def update_admin_user_status(
     db: Session,
     user_id: int,
@@ -847,7 +892,10 @@ def list_admin_staff(db: Session) -> List[AdminUserItemResponse]:
     )
     users = (
         db.query(User)
-        .filter(User.role.in_(("SUPER_ADMIN", "ADMIN", "TECHNICIAN")))
+        .filter(
+            User.account_status != "DELETED",
+            User.role.in_(("SUPER_ADMIN", "ADMIN", "TECHNICIAN")),
+        )
         .order_by(role_order.asc(), User.id.asc())
         .all()
     )
@@ -949,6 +997,12 @@ def update_user_role(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Không tìm thấy tài khoản người dùng.",
+        )
+
+    if (target.account_status or "").strip().upper() == "DELETED":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tài khoản này đã bị xóa vĩnh viễn và không thể thao tác.",
         )
 
     if target.id == current_admin.id:

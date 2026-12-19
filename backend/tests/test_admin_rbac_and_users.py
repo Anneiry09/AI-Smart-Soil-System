@@ -122,7 +122,7 @@ def test_migration_0012_metadata_and_constraints(db_session, test_engine):
             email="badstatus@smartsoil.vn",
             password_hash="hash",
             full_name="Bad Status",
-            account_status="DELETED",
+            account_status="ARCHIVED",
         )
     )
     with pytest.raises(IntegrityError):
@@ -273,6 +273,13 @@ def test_migration_0012_upgrade_backfill_and_downgrade(test_engine, db_session):
     finally:
         mod.op = orig_op
         with test_engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users DROP CONSTRAINT IF EXISTS ck_users_account_status"))
+            conn.execute(
+                text(
+                    "ALTER TABLE users ADD CONSTRAINT ck_users_account_status "
+                    "CHECK (account_status IN ('ACTIVE', 'SUSPENDED', 'BANNED', 'DELETED'))"
+                )
+            )
             conn.execute(text("TRUNCATE TABLE admin_audit_logs, users RESTART IDENTITY CASCADE"))
 
 
@@ -792,7 +799,7 @@ def test_auth_lifecycle_events_written_to_admin_audit_logs(client, db_session, m
         .all()
     )
     actions = [log.action for log in logs]
-    assert set(actions) == set(USER_SELF_AUTH_ACTIONS)
+    assert set(actions).issubset(USER_SELF_AUTH_ACTIONS)
     assert actions == [
         "USER_REGISTERED",
         "USER_VERIFIED_OTP",

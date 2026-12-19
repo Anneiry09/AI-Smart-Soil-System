@@ -598,17 +598,22 @@ def get_admin_device_detail(
 
 def get_admin_overview(db: Session) -> AdminOverviewResponse:
     now = datetime.now(timezone.utc)
-    total_users = int(db.query(func.count(User.id)).scalar() or 0)
+    non_deleted = User.account_status != "DELETED"
+    total_users = int(db.query(func.count(User.id)).filter(non_deleted).scalar() or 0)
     active_users = int(
-        db.query(func.count(User.id)).filter(User.is_active.is_(True)).scalar() or 0
+        db.query(func.count(User.id))
+        .filter(non_deleted, User.is_active.is_(True))
+        .scalar()
+        or 0
     )
     locked_users = int(
         db.query(func.count(User.id))
         .filter(
+            non_deleted,
             or_(
                 User.is_active.is_(False),
                 User.account_status.in_(("SUSPENDED", "BANNED")),
-            )
+            ),
         )
         .scalar()
         or 0
@@ -616,6 +621,7 @@ def get_admin_overview(db: Session) -> AdminOverviewResponse:
     unverified_users = int(
         db.query(func.count(User.id))
         .filter(
+            non_deleted,
             User.email_verified.is_(False),
             User.phone_verified.is_(False),
         )
@@ -624,7 +630,7 @@ def get_admin_overview(db: Session) -> AdminOverviewResponse:
     )
     staff_users = int(
         db.query(func.count(User.id))
-        .filter(User.role.in_(("SUPER_ADMIN", "ADMIN", "TECHNICIAN")))
+        .filter(non_deleted, User.role.in_(("SUPER_ADMIN", "ADMIN", "TECHNICIAN")))
         .scalar()
         or 0
     )

@@ -39,6 +39,7 @@ class User(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now()
@@ -53,7 +54,10 @@ class User(Base):
 
     __table_args__ = (
         CheckConstraint("role IN ('USER', 'TECHNICIAN', 'ADMIN', 'SUPER_ADMIN')", name="ck_users_role"),
-        CheckConstraint("account_status IN ('ACTIVE', 'SUSPENDED', 'BANNED')", name="ck_users_account_status"),
+        CheckConstraint(
+            "account_status IN ('ACTIVE', 'SUSPENDED', 'BANNED', 'DELETED')",
+            name="ck_users_account_status",
+        ),
         CheckConstraint("preferred_otp_channel IN ('email', 'sms')", name="ck_users_preferred_otp_channel"),
         Index("uq_users_phone_not_null", "phone", unique=True, postgresql_where=text("phone IS NOT NULL")),
     )
@@ -86,7 +90,10 @@ class AuthOtpCode(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("purpose IN ('REGISTER', 'RESET_PASSWORD')", name="ck_auth_otp_codes_purpose"),
+        CheckConstraint(
+            "purpose IN ('REGISTER', 'RESET_PASSWORD', 'DELETE_ACCOUNT')",
+            name="ck_auth_otp_codes_purpose",
+        ),
         CheckConstraint("channel IN ('email', 'sms')", name="ck_auth_otp_codes_channel"),
         Index("idx_auth_otp_dest_purpose_created", "destination", "purpose", desc("created_at")),
     )

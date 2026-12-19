@@ -181,3 +181,26 @@ class ResetPasswordRequest(BaseModel):
         if len(v.encode("utf-8")) > 72:
             raise ValueError("Mật khẩu không được vượt quá 72 byte UTF-8.")
         return v
+
+
+class SelfDeleteAccountRequest(BaseModel):
+    confirmation_text: str = Field(..., min_length=1, max_length=50)
+    password: Optional[str] = Field(default=None, max_length=128)
+    otp_code: Optional[str] = Field(default=None, max_length=12)
+    keep_anonymized_soil_data: bool = False
+
+    @field_validator("confirmation_text", "otp_code", mode="before")
+    @classmethod
+    def _strip_optional_text(cls, v: object) -> object:
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
+
+class AccountDeleteResponse(BaseModel):
+    user_id: int
+    account_status: str = "DELETED"
+    unbound_devices_count: int
+    keep_anonymized_soil_data: bool
+    deleted_at: datetime
+    message: str
