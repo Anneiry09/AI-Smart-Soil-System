@@ -12,6 +12,11 @@
 #include "wifi_store.h"
 #include "portal_provisioner.h"
 #include "remote_provisioner.h"
+#include "ble_offline_service.h"
+
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "2.0.0"
+#endif
 
 #ifndef PORTAL_AP_PASSWORD
 #define PORTAL_AP_PASSWORD "SmartSoil2026"
@@ -32,6 +37,7 @@ ModbusMaster node;
 WifiStore wifiStore;
 PortalProvisioner portalProvisioner;
 RemoteProvisioner remoteProvisioner;
+BleOfflineService bleOfflineService;
 SampleRingBuffer sampleBuffer;
 
 String controlPollUrl;
@@ -74,27 +80,36 @@ enum class SystemState {
     WIFI_CONNECTING,
     ONLINE,
     PORTAL,
-    REMOTE_SWITCH
+    REMOTE_SWITCH,
+    BLE_OFFLINE
 };
 
 enum class WifiConnectPhase {
     START_SCAN,
     WAIT_SCAN,
     TRY_CANDIDATE,
-    WAIT_CONNECT
+    WAIT_CONNECT,
+    RETRY_PAUSE
 };
 
-static constexpr unsigned long WIFI_CONNECT_BUDGET_MS = 25000UL;
+static constexpr unsigned long WIFI_CONNECT_BUDGET_MS = 90000UL;
 static constexpr unsigned long WIFI_SCAN_WAIT_MAX_MS = 6000UL;
 static constexpr unsigned long WIFI_CANDIDATE_MAX_MS = 8000UL;
+static constexpr unsigned long WIFI_RETRY_PAUSE_MS = 3000UL;
+static constexpr unsigned long VPS_UNREACHABLE_BLE_MS = 90000UL;
 static constexpr unsigned long ACTIVE_CONTROL_SYNC_MS = 10000UL;
 
 static constexpr unsigned long BOOT_DEBOUNCE_MS = 50UL;
-static constexpr unsigned long BOOT_PORTAL_HOLD_MS = 3000UL;
+static constexpr unsigned long BOOT_DOUBLE_CLICK_GAP_MS = 500UL;
+static constexpr unsigned long BOOT_SHORT_PRESS_MAX_MS = 600UL;
+static constexpr unsigned long BOOT_BLE_HOLD_MS = 3000UL;
 static constexpr unsigned long BOOT_WIPE_HOLD_MS = 10000UL;
 
 static constexpr unsigned long LED_BLINK_SLOW_MS = 500UL;
 static constexpr unsigned long LED_BLINK_FAST_MS = 120UL;
+static constexpr unsigned long LED_BLE_CONNECTED_PULSE_MS = 1000UL;
+static constexpr unsigned long LED_BLE_IDLE_PULSE_MS = 100UL;
+static constexpr unsigned long LED_BLE_IDLE_CYCLE_MS = 1500UL;
 
 SystemState systemState = SystemState::WIFI_CONNECTING;
 WifiConnectPhase wifiConnectPhase = WifiConnectPhase::START_SCAN;
@@ -103,21 +118,28 @@ size_t candidateIndices[WifiStore::MAX_WIFI_NETWORKS];
 size_t candidateCount = 0;
 size_t candidatePos = 0;
 unsigned long connectBudgetStartMs = 0;
+unsigned long scanStartMs = 0;
+unsigned long retryPauseStartMs = 0;
 unsigned long candidateStartMs = 0;
 unsigned long candidateTimeoutMs = WIFI_CANDIDATE_MAX_MS;
+unsigned long vpsFailStartMs = 0UL;
 bool candidateSeenNoSsid = false;
 bool candidateSeenAuthFail = false;
 
 // Trạng thái nút BOOT (GPIO 0, active LOW)
 bool bootLastRawLow = false;
 bool bootPressed = false;
-bool bootPortalHintLogged = false;
+bool bootBleHintLogged = false;
 bool bootWipeTriggered = false;
+bool bootHasPendingClick = false;
 unsigned long bootLastChangeMs = 0;
 unsigned long bootPressStartMs = 0;
+unsigned long bootLastShortReleaseMs = 0;
 
 // Trạng thái LED (GPIO 2)
 unsigned long lastLedToggleMs = 0;
+unsigned long bleLedCycleStartMs = 0;
+bool lastBleLedConnected = false;
 bool ledLevel = false;
 
 // Khai báo trước các hàm chuyển trạng thái
@@ -125,6 +147,7 @@ void enterWifiConnectingState();
 void enterOnlineState();
 void enterPortalState();
 void enterRemoteSwitchState();
+void enterBleOfflineState();
 
 // ================================================================
 // HÀM ĐỌC 1 MẪU THÔ TỪ MODBUS RS485 (Thanh ghi 0x0000 - 0x0006)
@@ -617,9 +640,13 @@ bool flushOneBufferedSample() {
 // CÁC HÀM CHUYỂN TRẠNG THÁI CHÍNH
 // ================================================================
 void enterWifiConnectingState() {
+    if (bleOfflineService.isRunning()) {
+        bleOfflineService.stop();
+    }
     portalProvisioner.stop();
     remoteProvisioner.cancel();
     isMeasuring = false;
+    vpsFailStartMs = 0UL;
 
     if (wifiStore.count() == 0) {
         Serial.println("[Wi-Fi] Khong co mang nao trong NVS -> mo Captive Portal.");
@@ -632,8 +659,9 @@ void enterWifiConnectingState() {
     candidateCount = 0;
     candidatePos = 0;
     connectBudgetStartMs = millis();
-    Serial.printf("[Wi-Fi] Bat dau quet & ket noi (%u mang da luu, toi da 25s)...\n",
-                  static_cast<unsigned>(wifiStore.count()));
+    Serial.printf("[Wi-Fi] Bat dau quet & ket noi (%u mang da luu, toi da %lus)...\n",
+                  static_cast<unsigned>(wifiStore.count()),
+                  WIFI_CONNECT_BUDGET_MS / 1000UL);
 }
 
 void enterOnlineState() {
@@ -650,6 +678,7 @@ void enterOnlineState() {
     wifiStore.markConnected(connectedSsid);
     remoteProvisioner.syncWifiStatus(wifiStore);
 
+    vpsFailStartMs = 0UL;
     idlePollStreak = 0;
     errPollStreak = 0;
     rawConsecutiveErrors = 0;
@@ -659,9 +688,13 @@ void enterOnlineState() {
 }
 
 void enterPortalState() {
+    if (bleOfflineService.isRunning()) {
+        bleOfflineService.stop();
+    }
     portalProvisioner.stop();
     remoteProvisioner.cancel();
     isMeasuring = false;
+    vpsFailStartMs = 0UL;
     WiFi.scanDelete();
 
     if (!portalProvisioner.start(wifiStore, PORTAL_AP_PASSWORD, DEVICE_ID)) {
@@ -677,6 +710,34 @@ void enterPortalState() {
 void enterRemoteSwitchState() {
     isMeasuring = false;
     systemState = SystemState::REMOTE_SWITCH;
+}
+
+void enterBleOfflineState() {
+    portalProvisioner.stop();
+    remoteProvisioner.cancel();
+    isMeasuring = false;
+    sampleBuffer.clear();
+    vpsFailStartMs = 0UL;
+
+    WiFi.scanDelete();
+    WiFi.disconnect(true, false); // wifioff=true, eraseap=false -> bao toan NVS Wi-Fi
+    WiFi.mode(WIFI_OFF);
+    delay(100);
+
+    if (!bleOfflineService.start(DEVICE_ID, FIRMWARE_VERSION)) {
+        Serial.println("[BLE] Khoi dong BLE Offline that bai! Thu ket noi Wi-Fi lai...");
+        enterWifiConnectingState();
+        return;
+    }
+
+    systemState = SystemState::BLE_OFFLINE;
+    unsigned long now = millis();
+    lastLedToggleMs = now;
+    bleLedCycleStartMs = now;
+    lastBleLedConnected = false;
+    ledLevel = false;
+    digitalWrite(STATUS_LED_PIN, LOW);
+    Serial.println("[System] Da chuyen sang che do BLE OFFLINE (Wi-Fi OFF, GATT dang quang ba).");
 }
 
 // ================================================================
@@ -768,10 +829,8 @@ void buildWifiCandidateOrder(int scanCount) {
 
 void stepWifiConnecting(unsigned long now) {
     if (now - connectBudgetStartMs >= WIFI_CONNECT_BUDGET_MS) {
-        Serial.println("[Wi-Fi] Het ngan sach ket noi 25s -> mo Captive Portal.");
-        WiFi.scanDelete();
-        WiFi.disconnect(false);
-        enterPortalState();
+        Serial.println("[Wi-Fi] Het ngan sach ket noi 90s -> chuyen sang che do BLE Offline.");
+        enterBleOfflineState();
         return;
     }
 
@@ -782,12 +841,13 @@ void stepWifiConnecting(unsigned long now) {
             WiFi.disconnect(false);
             WiFi.scanDelete();
             WiFi.scanNetworks(true, false);
+            scanStartMs = now;
             wifiConnectPhase = WifiConnectPhase::WAIT_SCAN;
             break;
         }
         case WifiConnectPhase::WAIT_SCAN: {
             int scanRes = WiFi.scanComplete();
-            if (scanRes == WIFI_SCAN_RUNNING && (now - connectBudgetStartMs < WIFI_SCAN_WAIT_MAX_MS)) {
+            if (scanRes == WIFI_SCAN_RUNNING && (now - scanStartMs < WIFI_SCAN_WAIT_MAX_MS)) {
                 return;
             }
             int validCount = (scanRes > 0) ? scanRes : 0;
@@ -798,10 +858,24 @@ void stepWifiConnecting(unsigned long now) {
             break;
         }
         case WifiConnectPhase::TRY_CANDIDATE: {
+            unsigned long elapsedBudget = now - connectBudgetStartMs;
+            unsigned long remainingBudget = (elapsedBudget < WIFI_CONNECT_BUDGET_MS)
+                ? (WIFI_CONNECT_BUDGET_MS - elapsedBudget)
+                : 0UL;
+
             if (candidatePos >= candidateCount) {
-                Serial.println("[Wi-Fi] Da thu het danh sach mang da luu -> mo Captive Portal.");
                 WiFi.disconnect(false);
-                enterPortalState();
+                if (remainingBudget >= WIFI_RETRY_PAUSE_MS) {
+                    Serial.printf("[Wi-Fi] Da thu het %u mang da luu, tam nghi %lus truoc khi quet lai (con %lus)...\n",
+                                  static_cast<unsigned>(candidateCount),
+                                  WIFI_RETRY_PAUSE_MS / 1000UL,
+                                  remainingBudget / 1000UL);
+                    retryPauseStartMs = now;
+                    wifiConnectPhase = WifiConnectPhase::RETRY_PAUSE;
+                } else {
+                    Serial.println("[Wi-Fi] Da thu het danh sach mang & het ngan sach 90s -> chuyen sang BLE Offline.");
+                    enterBleOfflineState();
+                }
                 return;
             }
 
@@ -811,18 +885,15 @@ void stepWifiConnecting(unsigned long now) {
                 return;
             }
 
-            unsigned long elapsedBudget = now - connectBudgetStartMs;
-            unsigned long remainingBudget = (elapsedBudget < WIFI_CONNECT_BUDGET_MS)
-                ? (WIFI_CONNECT_BUDGET_MS - elapsedBudget)
-                : 0UL;
             if (remainingBudget < 1500UL) {
-                enterPortalState();
+                Serial.println("[Wi-Fi] Het ngan sach ket noi 90s -> chuyen sang BLE Offline.");
+                enterBleOfflineState();
                 return;
             }
 
-            candidateTimeoutMs = (candidateCount - candidatePos == 1)
+            candidateTimeoutMs = (remainingBudget < WIFI_CANDIDATE_MAX_MS)
                 ? remainingBudget
-                : ((remainingBudget < WIFI_CANDIDATE_MAX_MS) ? remainingBudget : WIFI_CANDIDATE_MAX_MS);
+                : WIFI_CANDIDATE_MAX_MS;
             candidateStartMs = now;
             candidateSeenNoSsid = false;
             candidateSeenAuthFail = false;
@@ -856,6 +927,12 @@ void stepWifiConnecting(unsigned long now) {
             }
             break;
         }
+        case WifiConnectPhase::RETRY_PAUSE: {
+            if (now - retryPauseStartMs >= WIFI_RETRY_PAUSE_MS) {
+                wifiConnectPhase = WifiConnectPhase::START_SCAN;
+            }
+            break;
+        }
     }
 }
 
@@ -873,11 +950,23 @@ void stepOnline(unsigned long now) {
     unsigned long effectivePollInterval = isMeasuring ? ACTIVE_CONTROL_SYNC_MS : currentPollIntervalMs;
     if (now - lastControlPollMs >= effectivePollInterval) {
         lastControlPollMs = now;
-        pollDeviceControl();
+        bool pollOk = pollDeviceControl();
         if (systemState != SystemState::ONLINE) {
             return;
         }
         now = millis();
+        if (pollOk) {
+            vpsFailStartMs = 0UL;
+        } else {
+            if (vpsFailStartMs == 0UL) {
+                vpsFailStartMs = (now == 0UL) ? 1UL : now;
+            }
+            if (!isMeasuring && vpsFailStartMs > 0UL && (now - vpsFailStartMs >= VPS_UNREACHABLE_BLE_MS)) {
+                Serial.println("[VPS] Khong ket noi duoc VPS trong 90s -> chuyen sang che do BLE Offline.");
+                enterBleOfflineState();
+                return;
+            }
+        }
     }
 
     // 2. Đẩy mẫu tồn trong SampleRingBuffer theo FIFO (có retry backoff khi lỗi HTTP)
@@ -964,7 +1053,22 @@ void stepOnline(unsigned long now) {
                 }
                 if (now - lastControlPollMs >= currentPollIntervalMs) {
                     lastControlPollMs = now;
-                    pollDeviceControl();
+                    bool pollOk = pollDeviceControl();
+                    if (systemState != SystemState::ONLINE) {
+                        return;
+                    }
+                    unsigned long postPollNow = millis();
+                    if (pollOk) {
+                        vpsFailStartMs = 0UL;
+                    } else {
+                        if (vpsFailStartMs == 0UL) {
+                            vpsFailStartMs = (postPollNow == 0UL) ? 1UL : postPollNow;
+                        }
+                        if (!isMeasuring && vpsFailStartMs > 0UL && (postPollNow - vpsFailStartMs >= VPS_UNREACHABLE_BLE_MS)) {
+                            Serial.println("[VPS] Khong ket noi duoc VPS trong 90s -> chuyen sang che do BLE Offline.");
+                            enterBleOfflineState();
+                        }
+                    }
                     return;
                 }
             }
@@ -976,6 +1080,10 @@ void stepOnline(unsigned long now) {
 // XỬ LÝ NÚT BOOT (GPIO 0) & LED TRẠNG THÁI (GPIO 2) NON-BLOCKING
 // ================================================================
 void handleBootButton(unsigned long now) {
+    if (!bootPressed && bootHasPendingClick && (now - bootLastShortReleaseMs > BOOT_DOUBLE_CLICK_GAP_MS)) {
+        bootHasPendingClick = false;
+    }
+
     bool rawLow = (digitalRead(BOOT_BUTTON_PIN) == LOW);
     if (rawLow != bootLastRawLow) {
         bootLastRawLow = rawLow;
@@ -989,17 +1097,25 @@ void handleBootButton(unsigned long now) {
     if (rawLow && !bootPressed) {
         bootPressed = true;
         bootPressStartMs = now;
-        bootPortalHintLogged = false;
+        bootBleHintLogged = false;
         bootWipeTriggered = false;
     } else if (rawLow && bootPressed) {
         unsigned long heldMs = now - bootPressStartMs;
-        if (!bootPortalHintLogged && heldMs >= BOOT_PORTAL_HOLD_MS) {
-            bootPortalHintLogged = true;
-            Serial.println("[BOOT] Da giu 3s: tha nut de mo Captive Portal, hoac giu den 10s de xoa tat ca Wi-Fi.");
+        if (!bootBleHintLogged && heldMs >= BOOT_BLE_HOLD_MS) {
+            bootBleHintLogged = true;
+            if (systemState == SystemState::BLE_OFFLINE) {
+                Serial.println("[BOOT] Da giu 3s: tha nut de quay lai Wi-Fi Online (khoi dong lai sach RAM), hoac giu den 10s de xoa tat ca Wi-Fi.");
+            } else {
+                Serial.println("[BOOT] Da giu 3s: tha nut de chuyen sang BLE Offline, hoac giu den 10s de xoa tat ca Wi-Fi.");
+            }
         }
         if (!bootWipeTriggered && heldMs >= BOOT_WIPE_HOLD_MS) {
             bootWipeTriggered = true;
+            bootHasPendingClick = false;
             Serial.println("[BOOT] Da giu 10s -> XOA TOAN BO WI-FI NVS & mo Captive Portal!");
+            if (bleOfflineService.isRunning()) {
+                bleOfflineService.stop();
+            }
             wifiStore.clearAll();
             WiFi.disconnect(false);
             enterPortalState();
@@ -1007,9 +1123,33 @@ void handleBootButton(unsigned long now) {
     } else if (!rawLow && bootPressed) {
         unsigned long heldMs = now - bootPressStartMs;
         bootPressed = false;
-        if (!bootWipeTriggered && heldMs >= BOOT_PORTAL_HOLD_MS) {
-            Serial.println("[BOOT] Mo Captive Portal (giu nguyen danh sach Wi-Fi da luu).");
-            enterPortalState();
+        if (bootWipeTriggered) {
+            bootHasPendingClick = false;
+            return;
+        }
+
+        if (heldMs >= BOOT_BLE_HOLD_MS) {
+            bootHasPendingClick = false;
+            if (systemState == SystemState::BLE_OFFLINE) {
+                Serial.println("[BOOT] Quay lai che do Wi-Fi Online (dung BLE & ESP.restart)...");
+                bleOfflineService.stop();
+                delay(50);
+                ESP.restart();
+            } else {
+                Serial.println("[BOOT] Chuyen sang che do BLE Offline (giu nguyen danh sach Wi-Fi da luu).");
+                enterBleOfflineState();
+            }
+        } else if (heldMs < BOOT_SHORT_PRESS_MAX_MS) {
+            if (bootHasPendingClick && (now - bootLastShortReleaseMs <= BOOT_DOUBLE_CLICK_GAP_MS)) {
+                bootHasPendingClick = false;
+                Serial.println("[BOOT] Nhan dup -> mo Captive Portal (giu nguyen danh sach Wi-Fi da luu).");
+                enterPortalState();
+            } else {
+                bootHasPendingClick = true;
+                bootLastShortReleaseMs = now;
+            }
+        } else {
+            bootHasPendingClick = false;
         }
     }
 }
@@ -1019,6 +1159,35 @@ void updateStatusLed(unsigned long now) {
         if (!ledLevel) {
             ledLevel = true;
             digitalWrite(STATUS_LED_PIN, HIGH);
+        }
+        return;
+    }
+
+    if (systemState == SystemState::BLE_OFFLINE) {
+        bool bleConnected = bleOfflineService.isClientConnected();
+        if (bleConnected != lastBleLedConnected) {
+            lastBleLedConnected = bleConnected;
+            lastLedToggleMs = now;
+            bleLedCycleStartMs = now;
+            ledLevel = true;
+            digitalWrite(STATUS_LED_PIN, HIGH);
+            return;
+        }
+
+        if (bleConnected) {
+            if (now - lastLedToggleMs >= LED_BLE_CONNECTED_PULSE_MS) {
+                lastLedToggleMs = now;
+                ledLevel = !ledLevel;
+                digitalWrite(STATUS_LED_PIN, ledLevel ? HIGH : LOW);
+            }
+        } else {
+            unsigned long phaseMs = (now - bleLedCycleStartMs) % LED_BLE_IDLE_CYCLE_MS;
+            bool desired = (phaseMs < LED_BLE_IDLE_PULSE_MS) ||
+                           (phaseMs >= (LED_BLE_IDLE_PULSE_MS * 2UL) && phaseMs < (LED_BLE_IDLE_PULSE_MS * 3UL));
+            if (desired != ledLevel) {
+                ledLevel = desired;
+                digitalWrite(STATUS_LED_PIN, ledLevel ? HIGH : LOW);
+            }
         }
         return;
     }
@@ -1126,6 +1295,10 @@ void loop() {
             }
             break;
         }
+
+        case SystemState::BLE_OFFLINE:
+            bleOfflineService.loop(now, readModbusSingleSample);
+            break;
     }
 
     delay(systemState == SystemState::PORTAL ? 2 : 10);
