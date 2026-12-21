@@ -299,7 +299,7 @@ void main() {
       expect(transport.disconnectCalls, 0);
     });
 
-    testWidgets('ControlTab disables online buttons offline and shows connected BLE pill', (tester) async {
+    testWidgets('ControlTab disables online buttons offline and shows connected BLE pill without duplicate single-point CTA', (tester) async {
       bool disconnectTapped = false;
       await tester.pumpWidget(
         MaterialApp(
@@ -329,7 +329,6 @@ void main() {
               isOfflineMode: true,
               connectedBleDeviceId: 'ESP32_SOIL_01',
               onDisconnectBle: () => disconnectTapped = true,
-              onMeasureOfflineBle: () {},
               onDeviceCommand: (_, _, _, _) async {},
               onRefresh: () async {},
             ),
@@ -339,13 +338,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Đang kết nối BLE: ESP32_SOIL_01'), findsOneWidget);
-      expect(find.text('Đo 1 điểm ngay (BLE đã kết nối)'), findsOneWidget);
+      expect(find.text('Đo 1 điểm (Offline BLE)'), findsNothing);
+      expect(find.text('Đo điểm này'), findsNothing);
       expect(find.text('Cần có mạng'), findsOneWidget);
 
-      final onlineMeasureBtn = tester.widget<ElevatedButton>(
-        find.byKey(const Key('measure-primary-cta')),
+      final continuousBtn = tester.widget<OutlinedButton>(
+        find.byKey(const Key('continuous-measure-cta')),
       );
-      expect(onlineMeasureBtn.onPressed, isNull);
+      expect(continuousBtn.onPressed, isNull);
 
       await tester.tap(find.text('Ngắt BLE'));
       expect(disconnectTapped, isTrue);

@@ -529,22 +529,15 @@ void main() {
       ),
     );
 
-    expect(find.text('Đo điểm này'), findsOneWidget);
-    expect(find.text('Tùy chỉnh'), findsOneWidget);
-    expect(find.textContaining('Máy đo vườn sầu riêng'), findsOneWidget);
-    expectNoForbiddenTechTerms();
-
-    await tester.tap(find.text('Tùy chỉnh'));
-    await tester.pumpAndSettle();
+    expect(find.text('Đo điểm này'), findsNothing);
     expect(find.text('Đo tự động tại chỗ'), findsWidgets);
     expect(
       find.text('Chỉ dùng khi cắm yên que đo 1 chỗ, không cầm đi quanh vườn'),
       findsOneWidget,
     );
+    expect(find.byKey(const Key('continuous-measure-cta')), findsOneWidget);
+    expect(find.textContaining('Máy đo vườn sầu riêng'), findsOneWidget);
     expectNoForbiddenTechTerms();
-
-    await tester.tap(find.byIcon(Icons.close_rounded));
-    await tester.pumpAndSettle();
   });
 
   testWidgets('ControlTab renders zone selector and active continuous state cleanly on 360x640',
@@ -597,9 +590,9 @@ void main() {
       ),
     );
 
-    expect(find.text('Đo điểm này'), findsOneWidget);
+    expect(find.text('Đo điểm này'), findsNothing);
     expect(find.text('Khu vực / lô đo'), findsOneWidget);
-    expect(find.text('Tùy chỉnh'), findsOneWidget);
+    expect(find.byKey(const Key('continuous-measure-cta')), findsOneWidget);
     expectNoForbiddenTechTerms();
 
     await tester.pumpWidget(

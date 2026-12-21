@@ -20,6 +20,8 @@ class ControlTab extends StatelessWidget {
   final List<FarmZoneItem> zones;
   final int? selectedZoneId;
   final ValueChanged<int?>? onZoneChanged;
+  final String? initialEnvironmentLabel;
+  final ValueChanged<String>? onEnvironmentLabelChanged;
   final String? gpsStatusText;
   final bool gpsLowConfidence;
   final String? gpsWarningText;
@@ -45,7 +47,6 @@ class ControlTab extends StatelessWidget {
   final int offlinePendingCount;
   final int offlineRejectedCount;
   final String? connectedBleDeviceId;
-  final VoidCallback? onMeasureOfflineBle;
   final VoidCallback? onDisconnectBle;
   final VoidCallback? onOpenOfflineQueue;
 
@@ -63,6 +64,8 @@ class ControlTab extends StatelessWidget {
     this.zones = const [],
     this.selectedZoneId,
     this.onZoneChanged,
+    this.initialEnvironmentLabel,
+    this.onEnvironmentLabelChanged,
     this.gpsStatusText,
     this.gpsLowConfidence = false,
     this.gpsWarningText,
@@ -78,7 +81,6 @@ class ControlTab extends StatelessWidget {
     this.offlinePendingCount = 0,
     this.offlineRejectedCount = 0,
     this.connectedBleDeviceId,
-    this.onMeasureOfflineBle,
     this.onDisconnectBle,
     this.onOpenOfflineQueue,
   });
@@ -146,8 +148,12 @@ class ControlTab extends StatelessWidget {
     }
 
     final current = activeDevice ?? (ownedDevices.isNotEmpty ? ownedDevices.first : null);
+    final bleConnected =
+        connectedBleDeviceId != null && connectedBleDeviceId!.isNotEmpty;
+    final totalQueueCount = offlinePendingCount + offlineRejectedCount;
     return SurfaceCard(
       padding: const EdgeInsets.all(14),
+      accentBorderLeft: bleConnected ? AppColors.botanical : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -175,6 +181,39 @@ class ControlTab extends StatelessWidget {
                 ),
             ],
           ),
+          if (bleConnected) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                StatusPill(
+                  label: 'Đang kết nối BLE: $connectedBleDeviceId',
+                  tone: StatusTone.optimal,
+                  showDot: true,
+                ),
+                if (onDisconnectBle != null)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.dangerInk,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      minimumSize: const Size(0, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: onDisconnectBle,
+                    icon: const Icon(Icons.bluetooth_disabled_rounded, size: 16),
+                    label: const Text(
+                      'Ngắt BLE',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+              ],
+            ),
+          ],
           if (ownedDevices.length > 1 && current != null) ...[
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
@@ -229,114 +268,8 @@ class ControlTab extends StatelessWidget {
                 ),
             ],
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildOfflineBleCard(BuildContext context) {
-    final totalQueueCount = offlinePendingCount + offlineRejectedCount;
-    final bleConnected =
-        connectedBleDeviceId != null && connectedBleDeviceId!.isNotEmpty;
-    return SurfaceCard(
-      padding: const EdgeInsets.all(14),
-      backgroundColor: isOfflineMode ? AppColors.warningBg : AppColors.surface,
-      accentBorderLeft: bleConnected
-          ? AppColors.botanical
-          : (isOfflineMode ? AppColors.warningDot : AppColors.water),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(
-                bleConnected
-                    ? Icons.bluetooth_connected_rounded
-                    : Icons.bluetooth_audio_rounded,
-                color: bleConnected
-                    ? AppColors.botanical
-                    : (isOfflineMode ? AppColors.warningDot : AppColors.water),
-                size: 20,
-              ),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text(
-                  'Đo ngoài rẫy không cần mạng (BLE)',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.inkPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (bleConnected) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                StatusPill(
-                  label: 'Đang kết nối BLE: $connectedBleDeviceId',
-                  tone: StatusTone.optimal,
-                  showDot: true,
-                ),
-                if (onDisconnectBle != null)
-                  TextButton.icon(
-                    style: TextButton.styleFrom(
-                      foregroundColor: AppColors.dangerInk,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      minimumSize: const Size(0, 32),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed: onDisconnectBle,
-                    icon: const Icon(Icons.bluetooth_disabled_rounded, size: 16),
-                    label: const Text(
-                      'Ngắt BLE',
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                    ),
-                  ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 6),
-          Text(
-            bleConnected
-                ? 'Đã giữ sẵn kết nối Bluetooth — bấm nút bên dưới để đo ngay điểm tiếp theo mà không cần quét lại.'
-                : 'Kết nối trực tiếp máy đo qua Bluetooth, lưu tạm trên điện thoại và tự động đồng bộ khi có sóng 4G/Wi-Fi.',
-            style: const TextStyle(
-              fontSize: 13,
-              color: AppColors.inkSecondary,
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 12),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              minimumSize: const Size(double.infinity, 48),
-              backgroundColor: AppColors.botanical,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: onMeasureOfflineBle,
-            icon: Icon(
-              bleConnected
-                  ? Icons.sensors_rounded
-                  : Icons.bluetooth_searching_rounded,
-              size: 20,
-            ),
-            label: Text(
-              bleConnected
-                  ? 'Đo 1 điểm ngay (BLE đã kết nối)'
-                  : 'Đo 1 điểm (Offline BLE)',
-            ),
-          ),
           if (totalQueueCount > 0 && onOpenOfflineQueue != null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
                 minimumSize: const Size(double.infinity, 44),
@@ -366,14 +299,10 @@ class ControlTab extends StatelessWidget {
       color: AppColors.botanical,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 44),
         children: [
           if (!hasActiveDevice || ownedDevices.isNotEmpty || onPairDevice != null || onUnbindDevice != null) ...[
             _buildDeviceOwnershipCard(context),
-            const SizedBox(height: 16),
-          ],
-          if (hasActiveDevice) ...[
-            _buildOfflineBleCard(context),
             const SizedBox(height: 16),
           ],
           Esp32ControlCard(
@@ -384,6 +313,8 @@ class ControlTab extends StatelessWidget {
             zones: zones,
             selectedZoneId: selectedZoneId,
             onZoneChanged: onZoneChanged,
+            initialEnvironmentLabel: initialEnvironmentLabel,
+            onEnvironmentLabelChanged: onEnvironmentLabelChanged,
             gpsStatusText: gpsStatusText,
             gpsLowConfidence: gpsLowConfidence,
             gpsWarningText: gpsWarningText,

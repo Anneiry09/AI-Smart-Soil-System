@@ -12,6 +12,8 @@ class Esp32ControlCard extends StatefulWidget {
   final List<FarmZoneItem> zones;
   final int? selectedZoneId;
   final ValueChanged<int?>? onZoneChanged;
+  final String? initialEnvironmentLabel;
+  final ValueChanged<String>? onEnvironmentLabelChanged;
   final String? gpsStatusText;
   final bool gpsLowConfidence;
   final String? gpsWarningText;
@@ -34,6 +36,8 @@ class Esp32ControlCard extends StatefulWidget {
     this.zones = const [],
     this.selectedZoneId,
     this.onZoneChanged,
+    this.initialEnvironmentLabel,
+    this.onEnvironmentLabelChanged,
     this.gpsStatusText,
     this.gpsLowConfidence = false,
     this.gpsWarningText,
@@ -60,8 +64,11 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
   @override
   void initState() {
     super.initState();
+    final initial = widget.initialEnvironmentLabel?.trim();
     _envLabelCtrl = TextEditingController(
-      text: widget.state?.currentEnvironmentLabel ?? 'Đất trồng thực tế',
+      text: (initial != null && initial.isNotEmpty)
+          ? initial
+          : (widget.state?.currentEnvironmentLabel ?? 'Đất trồng thực tế'),
     );
   }
 
@@ -110,218 +117,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
     }
   }
 
-  Future<void> _openSettingsSheet() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: AppColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (sheetCtx) {
-        return SafeArea(
-          top: false,
-          child: StatefulBuilder(
-            builder: (ctx, setSheetState) {
-            return Padding(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                12,
-                16,
-                MediaQuery.of(ctx).viewInsets.bottom + 20,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: AppColors.borderStrong,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.tune_rounded,
-                          color: AppColors.botanical,
-                          size: 22,
-                        ),
-                        const SizedBox(width: 8),
-                        const Expanded(
-                          child: Text(
-                            'Tùy chỉnh máy đo',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.inkPrimary,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Đóng',
-                          onPressed: () => Navigator.of(ctx).pop(),
-                          icon: const Icon(Icons.close_rounded),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: AppColors.canvas,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: AppColors.border),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const Text(
-                            'Đo tự động tại chỗ',
-                            style: TextStyle(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.inkPrimary,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            FarmerLabels.continuousDescription,
-                            style: TextStyle(
-                              fontSize: 15,
-                              height: 1.35,
-                              color: AppColors.inkSecondary,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(double.infinity, 48),
-                              textStyle: const TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            onPressed: widget.isBusy
-                                ? null
-                                : () {
-                                    Navigator.of(ctx).pop();
-                                    _trigger('start_continuous', null);
-                                  },
-                            icon: const Icon(Icons.play_arrow_rounded, size: 22),
-                            label: const Text('Đo tự động tại chỗ'),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    const Divider(),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: _envLabelCtrl,
-                      maxLength: 120,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        color: AppColors.inkPrimary,
-                      ),
-                      onChanged: (_) {
-                        _userDirty = true;
-                        if (mounted) {
-                          setState(() {});
-                        }
-                        setSheetState(() {});
-                      },
-                      decoration: const InputDecoration(
-                        labelText: 'Nhãn vị trí hoặc loại đất',
-                        hintText: 'Ví dụ: Gốc sầu riêng vàng lá',
-                        labelStyle: TextStyle(
-                          fontSize: 15,
-                          color: AppColors.inkSecondary,
-                        ),
-                        hintStyle: TextStyle(
-                          fontSize: 15,
-                          color: AppColors.inkMuted,
-                        ),
-                        counterText: '',
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 14,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _quickSuggestions
-                          .map(
-                            (label) => ActionChip(
-                              label: Text(
-                                label,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  color: AppColors.inkPrimary,
-                                ),
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 6,
-                              ),
-                              onPressed: (widget.isBusy || !widget.isEnabled)
-                                  ? null
-                                  : () {
-                                      if (mounted) {
-                                        setState(() {
-                                          _userDirty = true;
-                                          _envLabelCtrl.text = label;
-                                        });
-                                      }
-                                      setSheetState(() {});
-                                    },
-                            ),
-                          )
-                          .toList(),
-                    ),
-                    const SizedBox(height: 14),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        minimumSize: const Size(double.infinity, 48),
-                        textStyle: const TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      onPressed: widget.isBusy
-                          ? null
-                          : () {
-                              Navigator.of(ctx).pop();
-                              _trigger('set_environment', null);
-                            },
-                      icon: const Icon(Icons.bookmark_added_outlined, size: 20),
-                      label: const Text('Lưu nhãn môi trường'),
-                    ),
-                  ],
-                ),
-              ),
-            );
-            },
-          ),
-        );
-      },
-    );
-  }
-
   Widget _buildIdleBody(BuildContext context) {
-    final envSummary = _envLabelCtrl.text.trim().isNotEmpty
-        ? _envLabelCtrl.text.trim()
-        : 'Đất trồng thực tế';
     final bool canTrigger = widget.isEnabled && !widget.isBusy;
 
     return Column(
@@ -329,34 +125,70 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
       children: [
         Text(
           widget.isOfflineMode
-              ? 'Đang ở chế độ Ngoại tuyến — chức năng đo trực tuyến tạm khóa. Hãy dùng «Đo 1 điểm (Offline BLE)» ở thẻ phía trên.'
+              ? 'Đang ngoại tuyến — đo tự động qua mạng tạm khóa. Dùng nút Đo BLE ở chính giữa thanh dưới để đo 1 điểm.'
               : (widget.isEnabled
-                  ? FarmerLabels.measurePreHint
-                  : 'Hãy kết nối máy đo bằng mã QR trước khi bấm đo đất.'),
+                  ? 'Dùng nút Đo tròn ở chính giữa thanh dưới để đo 1 điểm nhanh. Cài đặt lô đo, nhãn mặc định hoặc bật đo liên tục tại chỗ bên dưới.'
+                  : 'Hãy kết nối máy đo bằng mã QR trước khi thao tác đo đất.'),
           style: const TextStyle(
-            fontSize: 15,
-            height: 1.35,
+            fontSize: 13.5,
+            height: 1.4,
             color: AppColors.inkSecondary,
           ),
         ),
-        const SizedBox(height: 14),
-        ElevatedButton.icon(
-          key: const Key('measure-primary-cta'),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.botanical,
-            foregroundColor: Colors.white,
-            minimumSize: const Size(double.infinity, 56),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            textStyle: const TextStyle(
-              fontSize: 17.5,
-              fontWeight: FontWeight.w700,
-            ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.canvas,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.border),
           ),
-          onPressed: canTrigger ? () => _trigger('start_batch', 10) : null,
-          icon: const Icon(Icons.sensors_rounded, size: 24),
-          label: const Text(FarmerLabels.measurePrimaryCta),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Đo tự động tại chỗ',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.inkPrimary,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                FarmerLabels.continuousDescription,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.35,
+                  color: AppColors.inkSecondary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                key: const Key('continuous-measure-cta'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 48),
+                  foregroundColor: AppColors.botanical,
+                  side: BorderSide(
+                    color: canTrigger ? AppColors.botanical : AppColors.border,
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                onPressed: canTrigger
+                    ? () => _trigger('start_continuous', null)
+                    : null,
+                icon: const Icon(Icons.play_arrow_rounded, size: 22),
+                label: Text(
+                  widget.isOfflineMode
+                      ? 'Đo tự động tại chỗ (Cần có mạng)'
+                      : 'Đo tự động tại chỗ',
+                ),
+              ),
+            ],
+          ),
         ),
         if (widget.zones.isNotEmpty) ...[
           const SizedBox(height: 14),
@@ -416,34 +248,63 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
           ),
         ],
         const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                envSummary,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 15,
-                  color: AppColors.inkSecondary,
+        TextField(
+          controller: _envLabelCtrl,
+          maxLength: 120,
+          style: const TextStyle(
+            fontSize: 14.5,
+            color: AppColors.inkPrimary,
+          ),
+          onChanged: (val) {
+            _userDirty = true;
+            widget.onEnvironmentLabelChanged?.call(val.trim());
+          },
+          decoration: const InputDecoration(
+            labelText: 'Nhãn vị trí hoặc loại đất mặc định',
+            hintText: 'Ví dụ: Gốc sầu riêng vàng lá',
+            counterText: '',
+            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: _quickSuggestions
+              .map(
+                (label) => ActionChip(
+                  label: Text(
+                    label,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      color: AppColors.inkPrimary,
+                    ),
+                  ),
+                  onPressed: widget.isBusy
+                      ? null
+                      : () {
+                          setState(() {
+                            _userDirty = true;
+                            _envLabelCtrl.text = label;
+                          });
+                          widget.onEnvironmentLabelChanged?.call(label);
+                        },
                 ),
-              ),
+              )
+              .toList(),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(double.infinity, 44),
+            textStyle: const TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w600,
             ),
-            const SizedBox(width: 10),
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(48, 48),
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                textStyle: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              onPressed: canTrigger ? _openSettingsSheet : null,
-              icon: const Icon(Icons.tune_rounded, size: 19),
-              label: const Text('Tùy chỉnh'),
-            ),
-          ],
+          ),
+          onPressed: canTrigger ? () => _trigger('set_environment', null) : null,
+          icon: const Icon(Icons.bookmark_added_outlined, size: 19),
+          label: const Text('Lưu nhãn môi trường'),
         ),
       ],
     );
@@ -680,11 +541,11 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Máy đo đất',
+                  'Đo liên tục & Mặc định đo',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 17,
+                    fontSize: 16.5,
                     fontWeight: FontWeight.w700,
                     color: AppColors.inkPrimary,
                   ),

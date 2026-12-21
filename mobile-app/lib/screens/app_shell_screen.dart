@@ -1781,7 +1781,6 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                   offlinePendingCount: _offlinePendingCount,
                   offlineRejectedCount: _offlineRejectedCount,
                   connectedBleDeviceId: _connectedBleDeviceId,
-                  onMeasureOfflineBle: _openOfflineBleMeasure,
                   onDisconnectBle:
                       _connectedBleDeviceId != null ? _disconnectBle : null,
                   onOpenOfflineQueue: _openOfflineQueue,
