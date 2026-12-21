@@ -659,7 +659,8 @@ void main() {
     expect(find.byKey(const Key('map-layer-btn')), findsOneWidget);
     expect(find.byKey(const Key('map-fit-btn')), findsOneWidget);
     expect(find.byKey(const Key('map-locate-btn')), findsOneWidget);
-    expect(find.text('Đo điểm này'), findsOneWidget);
+    expect(find.byKey(const Key('map-measure-cta')), findsNothing);
+    expect(find.text('Đo điểm này'), findsNothing);
     expect(find.text('Độ ẩm'), findsOneWidget);
     expectNoForbiddenTechTerms();
 
@@ -678,7 +679,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Độ phủ quanh mỗi điểm đo'), findsOneWidget);
     expect(find.text('Ôm sát hình dáng vườn'), findsOneWidget);
-    expect(find.text('Đo tự động tại chỗ'), findsOneWidget);
+    expect(find.text('Đo tự động tại chỗ'), findsNothing);
     expectNoForbiddenTechTerms();
 
     await tester.tap(find.byIcon(Icons.close_rounded));
@@ -724,7 +725,7 @@ void main() {
 
     expect(find.byType(SoilMapScreen), findsOneWidget);
     expect(find.byKey(const Key('map-metric-pill')), findsOneWidget);
-    expect(find.text('Đo điểm này'), findsOneWidget);
+    expect(find.byKey(const Key('map-measure-cta')), findsNothing);
     expectNoForbiddenTechTerms();
   });
 

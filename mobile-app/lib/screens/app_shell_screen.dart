@@ -1797,8 +1797,6 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                         cachedZones: _zones,
                         cachedSurveyPoints: _cachedSurveyPoints,
                         pendingOfflineBatches: _unsyncedOfflineBatches,
-                        onMeasureOfflineBle:
-                            _hasActiveDevice ? _openOfflineBleMeasure : null,
                         onSurveyPointsLoaded: _handleSurveyPointsLoaded,
                         onZoneChanged: (val) {
                           setState(() {

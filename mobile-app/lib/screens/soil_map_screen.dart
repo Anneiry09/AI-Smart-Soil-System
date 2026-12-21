@@ -1,16 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
-import '../models/device_control.dart';
 import '../models/offline_models.dart';
 import '../models/survey_map.dart';
 import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
-import '../services/gps_session_collector.dart';
 import '../services/offline_tile_cache.dart';
 import '../theme/app_theme.dart';
 import '../utils/farmer_labels.dart';
@@ -80,7 +77,6 @@ class SoilMapScreen extends StatefulWidget {
   final List<FarmZoneItem> cachedZones;
   final List<SurveyPointData> cachedSurveyPoints;
   final List<OfflineBatchRecord> pendingOfflineBatches;
-  final VoidCallback? onMeasureOfflineBle;
   final ValueChanged<List<SurveyPointData>>? onSurveyPointsLoaded;
 
   const SoilMapScreen({
@@ -99,7 +95,6 @@ class SoilMapScreen extends StatefulWidget {
     this.cachedZones = const [],
     this.cachedSurveyPoints = const [],
     this.pendingOfflineBatches = const [],
-    this.onMeasureOfflineBle,
     this.onSurveyPointsLoaded,
   });
 
@@ -115,7 +110,6 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   static const String _userAgent = 'com.smartsoil.app';
 
   final MapController _mapController = MapController();
-  final GpsSessionCollector _gpsCollector = GpsSessionCollector();
 
   bool _isSatellite = true;
   bool _showUnlocatedView = false;
@@ -131,11 +125,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   SurveyAreaData? _surveyArea;
   ZoneMapSummary? _zoneSummary;
   List<SoilBatchItem> _unlocatedBatches = [];
-  DeviceControlState? _esp32Control;
 
-  Timer? _batchPollTimer;
-  Timer? _gpsDraftTimer;
-  bool _isBatchPolling = false;
   bool _isLoadingMap = false;
   bool _isSubmitting = false;
   bool _isLocatingCamera = false;
@@ -241,12 +231,6 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   bool _isTrackingUserLocation = false;
   bool _followUserLocation = false;
   StreamSubscription<Position>? _userLocationSub;
-
-  FilteredGpsEstimate? _lastSavedDraft;
-  double? _gpsAccuracyM;
-  bool _gpsReducedAccuracy = false;
-  bool _gpsAvailable = true;
-  bool _continuousMovedHandled = false;
 
   OfflineAwareTileProvider? _onlineSatProvider;
   OfflineAwareTileProvider? _onlineStreetProvider;
@@ -424,26 +408,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   void dispose() {
     _userLocationSub?.cancel();
     _userLocationSub = null;
-    _batchPollTimer?.cancel();
-    _batchPollTimer = null;
-    _gpsDraftTimer?.cancel();
-    _gpsDraftTimer = null;
-    _gpsCollector.dispose();
     super.dispose();
-  }
-
-  Future<void> _stopGpsCollector({bool resetSignal = false}) async {
-    _gpsDraftTimer?.cancel();
-    _gpsDraftTimer = null;
-    _continuousMovedHandled = false;
-    await _gpsCollector.stop();
-    if (resetSignal && mounted) {
-      setState(() {
-        _gpsAccuracyM = null;
-        _gpsReducedAccuracy = false;
-        _gpsAvailable = true;
-      });
-    }
   }
 
   Future<void> _loadZonesAndMap() async {
@@ -521,12 +486,6 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           zoneId: _selectedZoneId,
           limit: 50,
         ).catchError((_) => <SoilBatchItem>[]),
-        if (activeDeviceId != null && activeDeviceId.isNotEmpty)
-          ApiService.fetchDeviceControl(deviceId: activeDeviceId)
-              .then<DeviceControlState?>((v) => v)
-              .catchError((_) => _esp32Control)
-        else
-          Future<DeviceControlState?>.value(null),
         if (_selectedZoneId != null)
           ApiService.fetchZoneMapSummary(_selectedZoneId!)
               .then<ZoneMapSummary?>((v) => v)
@@ -535,8 +494,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
       final survey = results[0] as SurveyAreaData;
       final unlocated = results[1] as List<SoilBatchItem>;
-      final ctrl = results[2] as DeviceControlState?;
-      final summary = results.length > 3 ? results[3] as ZoneMapSummary? : null;
+      final summary = results.length > 2 ? results[2] as ZoneMapSummary? : null;
 
       if (!mounted) return;
       LatLng? moveTarget;
@@ -544,9 +502,6 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         _detectedNetworkOffline = false;
         _surveyArea = survey;
         _unlocatedBatches = unlocated;
-        if (ctrl != null) {
-          _esp32Control = ctrl;
-        }
         _zoneSummary = _selectedZoneId == null ? null : summary;
         if (survey.sampleCount < 8 && _useConcave) {
           _useConcave = false;
@@ -777,467 +732,6 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         ),
       );
     } catch (_) {}
-  }
-
-  Future<void> _triggerQuickBatchMeasure() async {
-    if (_isSubmitting) return;
-    if (_effectiveOfflineMode && widget.onMeasureOfflineBle != null) {
-      widget.onMeasureOfflineBle!();
-      return;
-    }
-    final activeDeviceId = widget.deviceId;
-    if (activeDeviceId == null || activeDeviceId.isEmpty) {
-      _showSnack('Chưa kết nối máy đo. Hãy ghép nối máy bằng mã QR trước khi đo.', isError: true);
-      return;
-    }
-    setState(() => _isSubmitting = true);
-    try {
-      final cap = await _gpsCollector.checkGpsCapability(requestPermission: true);
-      final next = await ApiService.sendDeviceControl(
-        deviceId: activeDeviceId,
-        action: 'start_batch',
-        targetSampleCount: 10,
-        zoneId: _selectedZoneId,
-        clientHasGps: cap.hasPreciseGps,
-      );
-      if (!mounted) return;
-      _batchPollTimer?.cancel();
-      _batchPollTimer = null;
-      await _stopGpsCollector();
-      if (!mounted) return;
-      setState(() {
-        _esp32Control = next;
-        _gpsAccuracyM = null;
-        _gpsReducedAccuracy = cap.isReducedAccuracy;
-        _gpsAvailable = cap.hasPreciseGps;
-      });
-
-      final int activeEpoch = next.controlEpoch;
-      int? activeBatchId = next.activeBatchId;
-      bool draftSent = false;
-      bool updatedDraftAtNine = false;
-      bool isSendingDraft = false;
-      _lastSavedDraft = null;
-
-      Future<SoilBatchItem?> sendDraft(FilteredGpsEstimate est) async {
-        if (isSendingDraft || est.accuracyM > 25.0) return null;
-        isSendingDraft = true;
-        try {
-          final b = await ApiService.putBatchLocationDraft(
-            deviceId: activeDeviceId,
-            controlEpoch: activeEpoch,
-            lat: est.lat,
-            lon: est.lon,
-            accuracyM: est.accuracyM,
-            zoneId: _selectedZoneId,
-          );
-          activeBatchId ??= b.id;
-          draftSent = true;
-          if (_lastSavedDraft == null ||
-              est.accuracyM < _lastSavedDraft!.accuracyM) {
-            _lastSavedDraft = est;
-          }
-          return b;
-        } catch (_) {
-          return null;
-        } finally {
-          isSendingDraft = false;
-        }
-      }
-
-      if (cap.hasPreciseGps) {
-        final started = await _gpsCollector.start(
-          requestPermission: false,
-          onUpdate: (snap) {
-            if (!mounted) return;
-            final est = snap.estimate;
-            setState(() {
-              _gpsAccuracyM = est?.accuracyM ?? snap.latestAccuracyM;
-              _gpsReducedAccuracy = snap.isReducedAccuracy;
-              _gpsAvailable = !snap.isReducedAccuracy;
-              if (est != null) {
-                final livePt = LatLng(est.lat, est.lon);
-                _mapCenter = livePt;
-                _userLocation = livePt;
-                _userLocationAccuracyM = est.accuracyM;
-              }
-            });
-            if (!draftSent &&
-                est != null &&
-                est.accuracyM <= 25.0 &&
-                snap.highPrecisionCount >= 25) {
-              unawaited(sendDraft(est));
-            }
-          },
-        );
-        if (!mounted) return;
-        if (started) {
-          _gpsDraftTimer?.cancel();
-          _gpsDraftTimer = Timer(const Duration(seconds: 38), () {
-            if (!mounted || draftSent) return;
-            final est = _gpsCollector.latestEstimate;
-            if (est != null && est.accuracyM <= 25.0) {
-              unawaited(sendDraft(est));
-            }
-          });
-          _showSnack('Đang đo đất… Giữ yên máy cạnh que đo khoảng 45 giây.');
-        } else {
-          final reduced = _gpsCollector.isReducedAccuracy;
-          final signal = FarmerLabels.gpsSignal(
-            null,
-            isReducedAccuracy: reduced,
-            hasGpsCapability: false,
-          );
-          setState(() {
-            _gpsAccuracyM = null;
-            _gpsReducedAccuracy = reduced;
-            _gpsAvailable = false;
-          });
-          _showSnack(signal.hint, isError: true);
-        }
-      } else {
-        final signal = FarmerLabels.gpsSignal(
-          null,
-          isReducedAccuracy: cap.isReducedAccuracy,
-          hasGpsCapability: false,
-        );
-        _showSnack(signal.hint);
-      }
-
-      _batchPollTimer?.cancel();
-      _isBatchPolling = false;
-      int ticks = 0;
-      const int maxTicks = 45;
-      _batchPollTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
-        if (!mounted) {
-          timer.cancel();
-          return;
-        }
-        if (_isBatchPolling) return;
-        ticks++;
-        if (ticks >= maxTicks) {
-          timer.cancel();
-          await _stopGpsCollector(resetSignal: true);
-          _showSnack(
-            'Chờ máy đo quá lâu. Hãy kiểm tra nguồn điện hoặc Wi-Fi của máy đo.',
-            isError: true,
-          );
-          return;
-        }
-        _isBatchPolling = true;
-        try {
-          final ctrl =
-              await ApiService.fetchDeviceControl(deviceId: activeDeviceId);
-          if (!mounted) return;
-          setState(() => _esp32Control = ctrl);
-          activeBatchId ??= ctrl.activeBatchId;
-
-          // Cập nhật nháp 1 lần khi tiến độ chạm 9/10 nếu sóng định vị tốt hơn
-          if (ctrl.isMeasuring &&
-              ctrl.controlEpoch == activeEpoch &&
-              ctrl.collectedInBatch >= 9 &&
-              !updatedDraftAtNine) {
-            final est = _gpsCollector.latestEstimate;
-            final prevAcc = _lastSavedDraft?.accuracyM;
-            if (est != null &&
-                est.accuracyM <= 25.0 &&
-                (prevAcc == null || est.accuracyM < prevAcc)) {
-              updatedDraftAtNine = true;
-              unawaited(sendDraft(est));
-            }
-          }
-
-          if (!ctrl.isMeasuring) {
-            timer.cancel();
-            unawaited(HapticFeedback.heavyImpact());
-            final est = _gpsCollector.latestEstimate;
-            await _stopGpsCollector(resetSignal: true);
-            final double? prevAcc = _lastSavedDraft?.accuracyM;
-            if (est != null &&
-                est.accuracyM <= 25.0 &&
-                (!draftSent || (prevAcc != null && est.accuracyM < prevAcc))) {
-              await sendDraft(est);
-            }
-            final FilteredGpsEstimate? validDraft =
-                (_lastSavedDraft != null && _lastSavedDraft!.accuracyM <= 25.0)
-                    ? _lastSavedDraft
-                    : null;
-            await _refreshSurveyAndBatches();
-            if (mounted && activeBatchId != null && validDraft != null) {
-              final confirmed = await showPinConfirmationSheet(
-                context,
-                batchId: activeBatchId!,
-                title: FarmerLabels.pinSheetTitle,
-                initialLat: validDraft.lat,
-                initialLon: validDraft.lon,
-                initialAccuracyM: validDraft.accuracyM,
-                initialCoordSource: 'gps_filtered',
-                zoneId: _selectedZoneId,
-                enableTileLayer: widget.enableTileLayer,
-              );
-              if (confirmed != null) {
-                await _refreshSurveyAndBatches();
-                _showSnack(
-                  confirmed.coordSource == 'manual_pin'
-                      ? 'Đã lưu vị trí chấm tay trên bản đồ.'
-                      : 'Đã lưu vị trí đo trên bản đồ.',
-                );
-              }
-            } else if (mounted && activeBatchId != null) {
-              _showSnack(
-                'Đã đo xong. Vào mục «${FarmerLabels.unlocatedTabTitle}» để chọn vị trí trên ảnh vườn.',
-              );
-            }
-          }
-        } catch (_) {
-          // Tiếp tục kiểm tra tiến độ tới hết maxTicks
-        } finally {
-          _isBatchPolling = false;
-        }
-      });
-    } catch (e) {
-      _showSnack(ApiService.friendlyErrorMessage(e), isError: true);
-    } finally {
-      if (mounted) setState(() => _isSubmitting = false);
-    }
-  }
-
-  Future<void> _triggerContinuousMeasure() async {
-    if (_effectiveOfflineMode) {
-      _showSnack(
-        'Chức năng đo tự động qua mạng cần kết nối Wi-Fi/4G. Hãy dùng «Đo Offline (BLE)».',
-        backgroundColor: AppColors.warningDot,
-      );
-      return;
-    }
-    if (_isSubmitting) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Đo tự động tại chỗ'),
-        content: const Text(
-          '${FarmerLabels.continuousDescription}.\n\n'
-          'Nếu bạn di chuyển khỏi vị trí đo, mẫu sẽ chưa tự gắn vị trí và cần chấm tay trong mục «${FarmerLabels.unlocatedTabTitle}».',
-          style: TextStyle(fontSize: 15, height: 1.4),
-        ),
-        actions: [
-          TextButton(
-            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Hủy', style: TextStyle(fontSize: 15)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(minimumSize: const Size(48, 48)),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text(
-              'Bắt đầu đo tại chỗ',
-              style: TextStyle(fontSize: 15),
-            ),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    final activeDeviceId = widget.deviceId;
-    if (activeDeviceId == null || activeDeviceId.isEmpty) {
-      _showSnack('Chưa kết nối máy đo. Hãy ghép nối máy bằng mã QR trước khi đo.', isError: true);
-      return;
-    }
-
-    setState(() => _isSubmitting = true);
-    try {
-      final cap = await _gpsCollector.checkGpsCapability(requestPermission: true);
-      final next = await ApiService.sendDeviceControl(
-        deviceId: activeDeviceId,
-        action: 'start_continuous',
-        zoneId: _selectedZoneId,
-        clientHasGps: cap.hasPreciseGps,
-      );
-      if (!mounted) return;
-      _batchPollTimer?.cancel();
-      _batchPollTimer = null;
-      await _stopGpsCollector();
-      if (!mounted) return;
-      setState(() {
-        _esp32Control = next;
-        _gpsAccuracyM = null;
-        _gpsReducedAccuracy = cap.isReducedAccuracy;
-        _gpsAvailable = cap.hasPreciseGps;
-      });
-
-      final int activeEpoch = next.controlEpoch;
-      int? activeBatchId = next.activeBatchId;
-      bool draftSent = false;
-      bool isSendingDraft = false;
-      _lastSavedDraft = null;
-      _continuousMovedHandled = false;
-
-      Future<SoilBatchItem?> sendDraft(FilteredGpsEstimate est) async {
-        if (isSendingDraft || _continuousMovedHandled || est.accuracyM > 25.0) {
-          return null;
-        }
-        isSendingDraft = true;
-        try {
-          final b = await ApiService.putBatchLocationDraft(
-            deviceId: activeDeviceId,
-            controlEpoch: activeEpoch,
-            lat: est.lat,
-            lon: est.lon,
-            accuracyM: est.accuracyM,
-            zoneId: _selectedZoneId,
-          );
-          activeBatchId ??= b.id;
-          draftSent = true;
-          if (_lastSavedDraft == null ||
-              est.accuracyM < _lastSavedDraft!.accuracyM) {
-            _lastSavedDraft = est;
-          }
-          return b;
-        } catch (_) {
-          return null;
-        } finally {
-          isSendingDraft = false;
-        }
-      }
-
-      if (cap.hasPreciseGps) {
-        final started = await _gpsCollector.start(
-          requestPermission: false,
-          onUpdate: (snap) {
-            if (!mounted) return;
-            final est = snap.estimate;
-            setState(() {
-              _gpsAccuracyM = est?.accuracyM ?? snap.latestAccuracyM;
-              _gpsReducedAccuracy = snap.isReducedAccuracy;
-              _gpsAvailable = !snap.isReducedAccuracy;
-              if (est != null) {
-                final livePt = LatLng(est.lat, est.lon);
-                _mapCenter = livePt;
-                _userLocation = livePt;
-                _userLocationAccuracyM = est.accuracyM;
-              }
-            });
-
-            if (snap.movedTooFar && !_continuousMovedHandled) {
-              _continuousMovedHandled = true;
-              _gpsDraftTimer?.cancel();
-              _gpsDraftTimer = null;
-              unawaited(_gpsCollector.stop());
-              final int? batchIdToClear =
-                  activeBatchId ?? _esp32Control?.activeBatchId;
-              if (batchIdToClear != null) {
-                unawaited(
-                  ApiService.patchBatchLocation(
-                    batchId: batchIdToClear,
-                    locationStatus: 'UNLOCATED',
-                  ).then<void>((_) {}, onError: (_) {}),
-                );
-              }
-              _showSnack(
-                'Bạn vừa di chuyển khỏi vị trí đo nên mẫu này chưa tự gắn vị trí. Hãy chấm tay trong mục «Chưa có vị trí».',
-                backgroundColor: AppColors.warningDot,
-              );
-              return;
-            }
-
-            if (!_continuousMovedHandled &&
-                !draftSent &&
-                est != null &&
-                est.accuracyM <= 25.0 &&
-                snap.highPrecisionCount >= 25) {
-              unawaited(sendDraft(est));
-            }
-          },
-        );
-        if (!mounted) return;
-        if (started) {
-          _gpsDraftTimer?.cancel();
-          _gpsDraftTimer = Timer(const Duration(seconds: 38), () {
-            if (!mounted || draftSent || _continuousMovedHandled) return;
-            final est = _gpsCollector.latestEstimate;
-            if (est != null && est.accuracyM <= 25.0) {
-              unawaited(sendDraft(est));
-            }
-          });
-          _showSnack('Đã bật đo tự động tại chỗ. Giữ yên máy cạnh que đo.');
-        } else {
-          final reduced = _gpsCollector.isReducedAccuracy;
-          final signal = FarmerLabels.gpsSignal(
-            null,
-            isReducedAccuracy: reduced,
-            hasGpsCapability: false,
-          );
-          setState(() {
-            _gpsAccuracyM = null;
-            _gpsReducedAccuracy = reduced;
-            _gpsAvailable = false;
-          });
-          _showSnack(signal.hint, isError: true);
-        }
-      } else {
-        final signal = FarmerLabels.gpsSignal(
-          null,
-          isReducedAccuracy: cap.isReducedAccuracy,
-          hasGpsCapability: false,
-        );
-        _showSnack(signal.hint);
-      }
-
-      _batchPollTimer?.cancel();
-      _isBatchPolling = false;
-      _batchPollTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
-        if (!mounted) {
-          timer.cancel();
-          return;
-        }
-        if (_isBatchPolling) return;
-        _isBatchPolling = true;
-        try {
-          final ctrl =
-              await ApiService.fetchDeviceControl(deviceId: activeDeviceId);
-          if (!mounted) return;
-          setState(() => _esp32Control = ctrl);
-          activeBatchId ??= ctrl.activeBatchId;
-          if (!ctrl.isMeasuring) {
-            timer.cancel();
-            await _stopGpsCollector(resetSignal: true);
-            await _refreshSurveyAndBatches();
-          }
-        } catch (_) {
-        } finally {
-          _isBatchPolling = false;
-        }
-      });
-    } catch (e) {
-      _showSnack(ApiService.friendlyErrorMessage(e), isError: true);
-    } finally {
-      if (mounted) setState(() => _isSubmitting = false);
-    }
-  }
-
-  Future<void> _stopActiveMeasure() async {
-    if (_isSubmitting) return;
-    final activeDeviceId = widget.deviceId;
-    if (activeDeviceId == null || activeDeviceId.isEmpty) return;
-    setState(() => _isSubmitting = true);
-    _batchPollTimer?.cancel();
-    _batchPollTimer = null;
-    await _stopGpsCollector(resetSignal: true);
-    try {
-      final next = await ApiService.sendDeviceControl(
-        deviceId: activeDeviceId,
-        action: 'stop',
-      );
-      if (mounted) {
-        setState(() => _esp32Control = next);
-        _showSnack('Đã dừng máy đo.');
-        await _refreshSurveyAndBatches();
-      }
-    } catch (e) {
-      _showSnack(ApiService.friendlyErrorMessage(e), isError: true);
-    } finally {
-      if (mounted) setState(() => _isSubmitting = false);
-    }
   }
 
   Future<void> _saveFixedDeviceLocation() async {
@@ -2466,62 +1960,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                     ),
                     const Divider(height: 24),
 
-                    // 2. Đo tự động tại chỗ
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: AppColors.canvas,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: AppColors.border),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const Text(
-                            'Đo tự động tại chỗ',
-                            style: TextStyle(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.inkPrimary,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            FarmerLabels.continuousDescription,
-                            style: TextStyle(
-                              fontSize: 15,
-                              height: 1.35,
-                              color: AppColors.inkSecondary,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(double.infinity, 48),
-                              textStyle: const TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            onPressed: (_isSubmitting || isOffline)
-                                ? null
-                                : () {
-                                    Navigator.of(sheetCtx).pop();
-                                    _triggerContinuousMeasure();
-                                  },
-                            icon: const Icon(Icons.play_arrow_rounded, size: 22),
-                            label: Text(
-                              isOffline
-                                  ? 'Đo tự động tại chỗ (Cần mạng)'
-                                  : 'Bắt đầu đo tự động tại chỗ',
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Divider(height: 24),
-
-                    // 3. Thanh trượt Độ phủ quanh mỗi điểm đo
+                    // 2. Thanh trượt Độ phủ quanh mỗi điểm đo
                     Row(
                       children: [
                         const Expanded(
@@ -3408,7 +2847,6 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         : offlineHull.areaM2;
     final MetricDisplayInfo metricInfo =
         FarmerLabels.metricInfo(_selectedMetric);
-    final bool isMeasuring = _esp32Control?.isMeasuring == true;
 
     final cachedZonePolygons = (isOfflineCanvas && _zoneSummary == null)
         ? _cachedZoneBoundaryRings()
@@ -3801,7 +3239,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         // Cụm 3 nút công cụ gọn dọc mép phải (Lớp nền, Toàn vườn, Vị trí tôi)
         Positioned(
           right: 10,
-          bottom: isMeasuring ? 168 : 72,
+          bottom: 72,
           child: _buildFloatingSurface(
             radius: 14,
             child: Column(
@@ -3853,135 +3291,89 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           ),
         ),
 
-        // Mép dưới nổi gọn: chip thông số/sai số GPS + nút "Đo điểm này" (hoặc thẻ tiến trình khi đang đo)
-        if (!isMeasuring)
-          Positioned(
-            bottom: 12,
-            left: 10,
-            right: 10,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Flexible(
-                  child: _buildFloatingSurface(
-                    radius: 999,
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        key: const Key('map-summary-chip'),
-                        onTap: _showMetricPickerSheet,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 10,
+        // Mép dưới nổi gọn: chip thông số/sai số GPS (chừa khoảng thoáng cho nút Đo giữa thanh tab)
+        Positioned(
+          bottom: 20,
+          left: 10,
+          right: 92,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: _buildFloatingSurface(
+              radius: 999,
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: const Key('map-summary-chip'),
+                  onTap: _showMetricPickerSheet,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_isLoadingMap) ...[
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppColors.botanical,
+                            ),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (_isLoadingMap) ...[
-                                const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: AppColors.botanical,
-                                  ),
-                                ),
-                                const SizedBox(width: 7),
-                              ] else if (_userLocation != null &&
-                                  _userLocationAccuracyM != null) ...[
-                                Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    color: _accuracyToneColor(
-                                      _userLocationAccuracyM!,
-                                    ),
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                              ],
-                              Flexible(
-                                child: Text(
-                                  (_userLocation != null &&
-                                          _userLocationAccuracyM != null)
-                                      ? (sampleCount > 0
-                                          ? '${_formatAccuracyShort(_userLocationAccuracyM!)} · $sampleCount điểm'
-                                          : _formatAccuracyShort(
-                                              _userLocationAccuracyM!,
-                                            ))
-                                      : _compactAreaChipText(
-                                          sampleCount,
-                                          areaM2,
-                                        ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: (_userLocation != null &&
-                                            _userLocationAccuracyM != null)
-                                        ? FontWeight.w700
-                                        : FontWeight.w600,
-                                    color: (_userLocation != null &&
-                                            _userLocationAccuracyM != null)
-                                        ? AppColors.inkPrimary
-                                        : AppColors.inkSecondary,
-                                    fontFeatures: AppTheme.tabularFigures,
-                                  ),
-                                ),
+                          const SizedBox(width: 7),
+                        ] else if (_userLocation != null &&
+                            _userLocationAccuracyM != null) ...[
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: _accuracyToneColor(
+                                _userLocationAccuracyM!,
                               ),
-                            ],
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Flexible(
+                          child: Text(
+                            (_userLocation != null &&
+                                    _userLocationAccuracyM != null)
+                                ? (sampleCount > 0
+                                    ? '${_formatAccuracyShort(_userLocationAccuracyM!)} · $sampleCount điểm'
+                                    : _formatAccuracyShort(
+                                        _userLocationAccuracyM!,
+                                      ))
+                                : _compactAreaChipText(
+                                    sampleCount,
+                                    areaM2,
+                                  ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: (_userLocation != null &&
+                                      _userLocationAccuracyM != null)
+                                  ? FontWeight.w700
+                                  : FontWeight.w600,
+                              color: (_userLocation != null &&
+                                      _userLocationAccuracyM != null)
+                                  ? AppColors.inkPrimary
+                                  : AppColors.inkSecondary,
+                              fontFeatures: AppTheme.tabularFigures,
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
-                ElevatedButton.icon(
-                  key: const Key('map-measure-cta'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.botanical,
-                    foregroundColor: Colors.white,
-                    elevation: 4,
-                    shadowColor: const Color(0x4413221C),
-                    minimumSize: const Size(48, 48),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 12,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    textStyle: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  onPressed: _isSubmitting ? null : _triggerQuickBatchMeasure,
-                  icon: _isSubmitting
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Icon(Icons.sensors_rounded, size: 20),
-                  label: const Text(FarmerLabels.measurePrimaryCta),
-                ),
-              ],
+              ),
             ),
-          )
-        else
-          Positioned(
-            bottom: 10,
-            left: 10,
-            right: 10,
-            child: _buildFloatingMeasuringCard(),
           ),
+        ),
       ],
     );
   }
@@ -4065,145 +3457,6 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                 _refreshSurveyAndBatches();
               },
               child: Text(_excludeOutliers ? 'Hiện lại' : 'Tạm ẩn'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFloatingMeasuringCard() {
-    final ctrl = _esp32Control;
-    final int batchSize = (ctrl != null && ctrl.batchSize > 0) ? ctrl.batchSize : 10;
-    final int target =
-        (ctrl?.targetSampleCount != null && ctrl!.targetSampleCount! > 0)
-            ? ctrl.targetSampleCount!
-            : batchSize;
-    final int collected = ctrl?.collectedInBatch ?? 0;
-    final bool isContinuous = ctrl?.mode == 'CONTINUOUS';
-    final int denom = isContinuous ? batchSize : target;
-    final double progress =
-        denom > 0 ? (collected / denom).clamp(0.0, 1.0) : 0.0;
-    final String mainLine = isContinuous
-        ? 'Đang đo tự động tại chỗ… ($collected/$batchSize)'
-        : FarmerLabels.formatRemainingCountdown(
-            collected,
-            target,
-            ctrl?.sampleIntervalMs ?? 5000,
-          );
-    final gpsInfo = FarmerLabels.gpsSignal(
-      _gpsAccuracyM,
-      isReducedAccuracy: _gpsReducedAccuracy,
-      hasGpsCapability: _gpsAvailable,
-    );
-    final gpsPalette = StatusPalette.of(gpsInfo.tone);
-
-    return _buildFloatingSurface(
-      radius: 16,
-      color: const Color(0xFCFFFFFF),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    mainLine,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.inkPrimary,
-                      fontFeatures: AppTheme.tabularFigures,
-                    ),
-                  ),
-                ),
-                if (!isContinuous) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    '($collected/$target)',
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.botanical,
-                      fontFeatures: AppTheme.tabularFigures,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 7,
-                backgroundColor: AppColors.subtle,
-                valueColor: const AlwaysStoppedAnimation<Color>(
-                  AppColors.botanical,
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: gpsPalette.bg,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: gpsPalette.border),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          _gpsSignalIcon(gpsInfo.tone),
-                          size: 16,
-                          color: gpsPalette.dot,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            gpsInfo.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                              color: gpsPalette.ink,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(44, 42),
-                    foregroundColor: AppColors.dangerInk,
-                    backgroundColor: AppColors.dangerBg,
-                    side: const BorderSide(color: AppColors.dangerDot),
-                    padding: const EdgeInsets.symmetric(horizontal: 11),
-                    textStyle: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  onPressed: _isSubmitting ? null : _stopActiveMeasure,
-                  icon: const Icon(Icons.stop_rounded, size: 18),
-                  label: const Text('Dừng đo'),
-                ),
-              ],
             ),
           ],
         ),

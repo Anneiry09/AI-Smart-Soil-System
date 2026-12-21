@@ -221,7 +221,7 @@ void main() {
   );
 
   testWidgets(
-    'tapping quick measure in offline mode invokes onMeasureOfflineBle instead of online API',
+    'offline map screen omits duplicate map-measure-cta (consolidated into center bottom FAB)',
     (tester) async {
       tester.view.physicalSize = const Size(400, 760);
       tester.view.devicePixelRatio = 1.0;
@@ -231,33 +231,24 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
-      int offlineMeasureCalls = 0;
-
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.lightTheme(),
-          home: Scaffold(
+          home: const Scaffold(
             body: SoilMapScreen(
               deviceId: 'ESP32_SOIL_01',
               embeddedInTab: true,
               autoLoadOnInit: false,
               enableTileLayer: false,
               isOfflineMode: true,
-              onMeasureOfflineBle: () {
-                offlineMeasureCalls++;
-              },
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      final cta = find.byKey(const Key('map-measure-cta'));
-      expect(cta, findsOneWidget);
-      await tester.tap(cta);
-      await tester.pumpAndSettle();
-
-      expect(offlineMeasureCalls, 1);
+      expect(find.byKey(const Key('map-measure-cta')), findsNothing);
+      expect(find.byKey(const Key('map-summary-chip')), findsOneWidget);
     },
   );
 }
