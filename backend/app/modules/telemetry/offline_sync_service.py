@@ -66,15 +66,23 @@ def _resolve_existing_batch_result(
     )
 
 
-def _resolve_offline_batch_quality(used_rows: List[Dict[str, Any]], all_hw_error: bool) -> str:
+def _resolve_offline_batch_quality(
+    med_raw: Dict[str, Optional[float]],
+    all_hw_error: bool,
+    environment_type: Optional[str] = None,
+) -> str:
     if all_hw_error:
         return "HARDWARE_ERROR"
-    qualities = [r["data_quality"] for r in used_rows]
-    if all(q == "VALID" for q in qualities):
-        return "VALID"
-    if "AIR_IDLE" in qualities:
-        return "AIR_IDLE"
-    return "OUTLIER"
+    return classify_telemetry_quality(
+        moisture=float(med_raw["moisture"] or 0.0),
+        temperature=float(med_raw["temperature"] or 0.0),
+        ec=float(med_raw["ec"] or 0.0),
+        ph=float(med_raw["ph"] or 0.0),
+        n=med_raw.get("nitrogen"),
+        p=med_raw.get("phosphorus"),
+        k=med_raw.get("potassium"),
+        environment_type=environment_type,
+    )
 
 
 def _sync_single_offline_batch(
@@ -205,7 +213,11 @@ def _sync_single_offline_batch(
             "phosphorus": _median_optional([r["phosphorus"] for r in used_rows]),
             "potassium": _median_optional([r["potassium"] for r in used_rows]),
         }
-        batch_quality = _resolve_offline_batch_quality(used_rows, all_hw_error)
+        batch_quality = _resolve_offline_batch_quality(
+            med_raw,
+            all_hw_error,
+            environment_type=env_type,
+        )
         calibrated = apply_calibration(med_raw, device.calibration_config)
 
         # 6. Chốt vị trí theo ngưỡng GNSS thống nhất (<= 25m hoặc manual_pin)

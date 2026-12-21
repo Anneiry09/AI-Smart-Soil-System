@@ -545,3 +545,118 @@ def test_offline_sync_sorts_batches_chronologically_and_validates_raw_samples_bo
         headers=headers,
     )
     assert res_over.status_code == 422
+
+
+def test_offline_sync_median_quality_not_poisoned_and_air_idle_appears_on_map(client, db_session):
+    """Tái hiện bug Test 4B:
+    - Điểm #4: 9 mẫu độ ẩm 6.1% + 1 mẫu nhiễu 4.2% (EC=0) -> trung vị 6.1% phải là VALID và chạy AI.
+    - Điểm #1/#3: 10 mẫu độ ẩm 0.0% (EC=0) -> AIR_IDLE, bỏ qua AI nhưng VẪN hiển thị đầy đủ trên bản đồ.
+    - Điểm HARDWARE_ERROR -> vẫn bị loại khỏi bản đồ.
+    """
+    user, headers = create_auth_user(db_session, email="test4b-map@smartsoil.vn", role="USER")
+    dev, _ = seed_devices_for_user(db_session, user, "ESP32_OFF_4B")["ESP32_OFF_4B"]
+    farm, zone = _create_farm_and_zone(db_session, user.id, farm_name="Farm 4B", zone_name="Zone 4B")
+
+    t0 = (datetime.now(timezone.utc) - timedelta(minutes=30)).replace(microsecond=0)
+
+    # Điểm có 1 mẫu nhiễu tụt dưới 5% (AIR_IDLE) nhưng 9 mẫu còn lại là đất thật (6.1%, EC > 0)
+    noisy_borderline_samples = [
+        {"moisture": 4.2, "temperature": 32.1, "ec": 0.0, "ph": 5.8, "nitrogen": 0.0, "phosphorus": 0.0, "potassium": 0.0}
+    ] + [
+        {"moisture": 6.1, "temperature": 32.1, "ec": 120.0, "ph": 5.8, "nitrogen": 15.0, "phosphorus": 8.0, "potassium": 20.0}
+        for _ in range(9)
+    ]
+
+    # Điểm không khí 0%
+    air_samples = [
+        {"moisture": 0.0, "temperature": 32.1, "ec": 0.0, "ph": 7.9, "nitrogen": 0.0, "phosphorus": 0.0, "potassium": 0.0}
+        for _ in range(10)
+    ]
+
+    # Điểm lỗi phần cứng
+    hw_samples = [
+        {"moisture": 150.0, "temperature": -45.0, "ec": 25000.0, "ph": 15.0}
+        for _ in range(6)
+    ]
+
+    res = client.post(
+        "/api/v1/telemetry/offline-sync",
+        json={
+            "batches": [
+                {
+                    "client_batch_uuid": str(uuid.uuid4()),
+                    "device_id": dev.device_id,
+                    "farm_id": farm.id,
+                    "zone_id": zone.id,
+                    "measured_at": t0.isoformat(),
+                    "latitude": 10.8230,
+                    "longitude": 106.6290,
+                    "accuracy_m": 6.0,
+                    "coord_source": "gps_filtered",
+                    "point_label": "Điểm 4 độ ẩm sát ngưỡng",
+                    "raw_samples": noisy_borderline_samples,
+                },
+                {
+                    "client_batch_uuid": str(uuid.uuid4()),
+                    "device_id": dev.device_id,
+                    "farm_id": farm.id,
+                    "zone_id": zone.id,
+                    "measured_at": (t0 + timedelta(minutes=2)).isoformat(),
+                    "latitude": 10.8235,
+                    "longitude": 106.6295,
+                    "accuracy_m": 7.0,
+                    "coord_source": "gps_filtered",
+                    "point_label": "Điểm không khí",
+                    "environment_label": "không khí test3",
+                    "raw_samples": air_samples,
+                },
+                {
+                    "client_batch_uuid": str(uuid.uuid4()),
+                    "device_id": dev.device_id,
+                    "farm_id": farm.id,
+                    "zone_id": zone.id,
+                    "measured_at": (t0 + timedelta(minutes=4)).isoformat(),
+                    "latitude": 10.8240,
+                    "longitude": 106.6300,
+                    "accuracy_m": 5.0,
+                    "coord_source": "gps_filtered",
+                    "point_label": "Điểm lỗi cảm biến",
+                    "raw_samples": hw_samples,
+                },
+            ]
+        },
+        headers=headers,
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["synced"] == 3
+
+    r_noisy, r_air, r_hw = body["results"]
+    assert r_noisy["data_quality"] == "VALID"
+    assert r_air["data_quality"] == "AIR_IDLE"
+    assert r_hw["data_quality"] == "HARDWARE_ERROR"
+
+    db_session.expire_all()
+    assert db_session.query(AIEvaluation).filter(AIEvaluation.telemetry_id == r_noisy["telemetry_record_id"]).count() == 1
+    assert db_session.query(AIEvaluation).filter(AIEvaluation.telemetry_id == r_air["telemetry_record_id"]).count() == 0
+    assert db_session.query(AIEvaluation).filter(AIEvaluation.telemetry_id == r_hw["telemetry_record_id"]).count() == 0
+
+    # Cả Điểm 4 (VALID) và Điểm không khí (AIR_IDLE) đều phải xuất hiện trên bản đồ; chỉ loại HARDWARE_ERROR
+    survey_res = client.get(f"/api/v1/map/survey-area?zone_id={zone.id}", headers=headers)
+    assert survey_res.status_code == 200
+    survey_body = survey_res.json()
+    survey_batch_ids = {p["batch_id"] for p in survey_body["points"]}
+    assert r_noisy["batch_id"] in survey_batch_ids
+    assert r_air["batch_id"] in survey_batch_ids
+    assert r_hw["batch_id"] not in survey_batch_ids
+
+    geo_res = client.get(f"/api/v1/map/geojson?device_id={dev.device_id}", headers=headers)
+    assert geo_res.status_code == 200
+    geo_rec_ids = {
+        f["properties"]["id"]
+        for f in geo_res.json()["geojson"]["features"]
+        if f["geometry"]["type"] == "Point"
+    }
+    assert r_noisy["telemetry_record_id"] in geo_rec_ids
+    assert r_air["telemetry_record_id"] in geo_rec_ids
+    assert r_hw["telemetry_record_id"] not in geo_rec_ids

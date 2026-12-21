@@ -405,7 +405,7 @@ def test_api_get_survey_area_integration(client, db_session):
     _add_batch(6, 3.0, 3.0, location_status="UNLOCATED", coord_source=None)  # UNLOCATED
     _add_batch(7, 4.0, 4.0, location_status="DRAFT", accuracy_m=5.0)  # DRAFT
     _add_batch(8, 5.0, 5.0, sample_status="COLLECTING", accuracy_m=5.0)  # COLLECTING
-    _add_batch(9, 6.0, 6.0, data_quality="AIR_IDLE", accuracy_m=5.0)  # AIR_IDLE
+    _add_batch(9, 6.0, 6.0, data_quality="HARDWARE_ERROR", accuracy_m=5.0)  # HARDWARE_ERROR
 
     db_session.commit()
 

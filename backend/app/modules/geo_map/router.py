@@ -242,7 +242,7 @@ def get_soil_map_geojson(
             TelemetryRecord.is_field_soil.is_(True),
             TelemetryRecord.latitude.is_not(None),
             TelemetryRecord.longitude.is_not(None),
-            TelemetryRecord.data_quality.notin_(["HARDWARE_ERROR", "AIR_IDLE"]),
+            TelemetryRecord.data_quality != "HARDWARE_ERROR",
         )
         .order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id))
     )
@@ -381,7 +381,7 @@ def get_survey_area(
             SoilBatch.lat.is_not(None),
             SoilBatch.lon.is_not(None),
             SoilBatch.coord_source.in_(["gps_filtered", "gps_web", "manual_pin"]),
-            TelemetryRecord.data_quality.notin_(["HARDWARE_ERROR", "AIR_IDLE"]),
+            TelemetryRecord.data_quality != "HARDWARE_ERROR",
             or_(
                 SoilBatch.coord_source == "manual_pin",
                 and_(SoilBatch.accuracy_m.is_not(None), SoilBatch.accuracy_m <= 25.0),

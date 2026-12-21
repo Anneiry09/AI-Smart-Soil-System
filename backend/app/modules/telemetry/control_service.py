@@ -519,13 +519,20 @@ def apply_device_control_command(
     return _serialize_control_state(device, now, active_batch_id=active_batch_id)
 
 
-def _resolve_batch_quality(rows: List[RawTelemetryRecord]) -> str:
-    qualities = [r.data_quality for r in rows]
-    if all(q == "VALID" for q in qualities):
-        return "VALID"
-    if "AIR_IDLE" in qualities:
-        return "AIR_IDLE"
-    return "OUTLIER"
+def _resolve_batch_quality(
+    med_raw: Dict[str, Optional[float]],
+    environment_type: Optional[str] = None,
+) -> str:
+    return classify_telemetry_quality(
+        moisture=float(med_raw["moisture"] or 0.0),
+        temperature=float(med_raw["temperature"] or 0.0),
+        ec=float(med_raw["ec"] or 0.0),
+        ph=float(med_raw["ph"] or 0.0),
+        n=med_raw.get("nitrogen"),
+        p=med_raw.get("phosphorus"),
+        k=med_raw.get("potassium"),
+        environment_type=environment_type,
+    )
 
 
 def _build_duplicate_response(
@@ -1222,7 +1229,7 @@ def ingest_raw_sample(
                 "phosphorus": _median_optional([r.phosphorus for r in batch_rows]),
                 "potassium": _median_optional([r.potassium for r in batch_rows]),
             }
-            batch_quality = _resolve_batch_quality(batch_rows)
+            batch_quality = _resolve_batch_quality(med_raw, environment_type=env_type)
             batch_is_field_soil = all(bool(r.is_field_soil) for r in batch_rows)
             calibrated = apply_calibration(med_raw, device.calibration_config)
 
