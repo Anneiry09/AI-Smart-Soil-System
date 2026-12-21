@@ -345,9 +345,10 @@ void main() {
         home: const AppShellScreen(enableAutoFetch: false),
       ),
     );
-    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byKey(const Key('unified-bottom-nav')), findsOneWidget);
+    expect(find.byKey(const Key('center-measure-fab')), findsOneWidget);
     expect(find.text('Tổng quan'), findsOneWidget);
-    expect(find.text('Đo & ESP32'), findsOneWidget);
+    expect(find.text('Thiết bị'), findsOneWidget);
     expect(find.text('Bản đồ'), findsOneWidget);
     expect(find.text('Lịch sử'), findsOneWidget);
 

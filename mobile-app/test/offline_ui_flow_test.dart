@@ -285,12 +285,12 @@ void main() {
       expect(logoutCalled, isFalse);
       expect(find.text('Chế độ Ngoại tuyến (Offline)'), findsOneWidget);
 
-      await tester.tap(find.text('Đo & ESP32'));
+      await tester.tap(find.text('Thiết bị'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Máy đo Sầu Riêng A'), findsOneWidget);
       expect(find.textContaining('Lô Sầu Riêng Bắc'), findsOneWidget);
-      expect(find.text('Đo ngoài rẫy không cần mạng (BLE)'), findsOneWidget);
+      expect(find.text('Đo BLE'), findsOneWidget);
     },
   );
 

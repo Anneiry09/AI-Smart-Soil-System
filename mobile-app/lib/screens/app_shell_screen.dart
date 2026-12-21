@@ -17,10 +17,12 @@ import '../services/offline_local_store.dart';
 import '../services/offline_sync_manager.dart';
 import '../theme/app_theme.dart';
 import '../utils/farmer_labels.dart';
+import '../widgets/active_measure_mini_bar.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/offline_ble_sheet.dart';
 import '../widgets/offline_queue_sheet.dart';
 import '../widgets/pin_confirmation_sheet.dart';
+import '../widgets/unified_measure_dock.dart';
 import 'control_tab.dart';
 import 'device_claim_screen.dart';
 import 'history_tab.dart';
@@ -43,6 +45,7 @@ class AppShellScreen extends StatefulWidget {
   final OfflineLocalStore? offlineStore;
   final OfflineSyncManager? syncManager;
   final BleSoilService? bleService;
+  final GpsSessionCollector? gpsCollector;
 
   const AppShellScreen({
     super.key,
@@ -60,6 +63,7 @@ class AppShellScreen extends StatefulWidget {
     this.offlineStore,
     this.syncManager,
     this.bleService,
+    this.gpsCollector,
   });
 
   @override
@@ -82,6 +86,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   List<RawSoilData> _rawHistory = [];
   DeviceControlState? _controlState;
   bool _isControlBusy = false;
+  bool _isStopDialogOpen = false;
+  String _defaultEnvironmentLabel = 'Đất trồng thực tế';
   AiRecommendation? _aiRecommendation;
   WifiOverview? _wifiOverview;
   bool _isWifiBusy = false;
@@ -90,7 +96,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   bool _isAppForeground = true;
   String? _errorMessage;
   Timer? _autoRefreshTimer;
-  final GpsSessionCollector _gpsCollector = GpsSessionCollector();
+  late final GpsSessionCollector _gpsCollector;
+  late final bool _ownsGpsCollector;
   Timer? _draftFallbackTimer;
   int? _trackingEpoch;
   int? _trackingBatchId;
@@ -160,11 +167,27 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     return _ownedDevices.isNotEmpty ? _ownedDevices.first : null;
   }
 
+  bool get _isActiveDeviceOnline =>
+      _controlState?.isOnline ??
+      _activeDevice?.isOnline ??
+      (_latestData?.isOnline ?? false);
+
+  CenterMeasureMode _resolveCurrentCenterMode() => resolveCenterMeasureMode(
+        hasActiveDevice: _hasActiveDevice,
+        isPhoneOffline: _isOfflineMode,
+        isDeviceOnline: _isActiveDeviceOnline,
+        isBleConnected:
+            _connectedBleDeviceId != null && _connectedBleDeviceId!.isNotEmpty,
+        isMeasuringOnline: _controlState?.isMeasuring == true,
+      );
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _offlineStore = widget.offlineStore ?? OfflineLocalStore();
+    _ownsGpsCollector = widget.gpsCollector == null;
+    _gpsCollector = widget.gpsCollector ?? GpsSessionCollector();
     _ownsBleService = widget.bleService == null;
     _bleService = widget.bleService ?? BleSoilService();
     _connectedBleDeviceId =
@@ -180,6 +203,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     _lastMedianRecordId = widget.initialLatest?.id;
     _aiRecommendation = widget.initialAi;
     _controlState = widget.initialControl;
+    final initialLabel = widget.initialControl?.currentEnvironmentLabel?.trim();
+    if (initialLabel != null && initialLabel.isNotEmpty) {
+      _defaultEnvironmentLabel = initialLabel;
+    }
     _wifiOverview = widget.initialWifiOverview;
     _history = List<SoilData>.from(widget.initialHistory ?? const []);
     _rawHistory = List<RawSoilData>.from(widget.initialRawHistory ?? const []);
@@ -218,7 +245,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     }
     _draftFallbackTimer?.cancel();
     _draftFallbackTimer = null;
-    _gpsCollector.dispose();
+    if (_ownsGpsCollector) {
+      _gpsCollector.dispose();
+    }
     _autoRefreshTimer?.cancel();
     _autoRefreshTimer = null;
     super.dispose();
@@ -448,6 +477,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       onBatchSaved: (_) {
         unawaited(_reloadOfflineQueue());
         unawaited(_syncManager?.refreshCounts());
+        if (_hasOpenedMapTab && mounted) {
+          setState(() => _mapRefreshToken++);
+        }
       },
     );
     await _reloadOfflineQueue();
@@ -458,6 +490,87 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         'Đã lưu điểm đo ngoại tuyến vào hàng đợi đồng bộ.',
         tone: AppToastTone.success,
       );
+    }
+  }
+
+  Future<void> _confirmStopActiveMeasurement() async {
+    if (_isStopDialogOpen || !mounted) return;
+    _isStopDialogOpen = true;
+    try {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Dừng đo đất?'),
+          content: const Text(
+            'Quá trình gom mẫu hiện tại sẽ dừng lại và không chốt lô trung vị cho lượt này.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Tiếp tục đo'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.dangerDot,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Dừng đo'),
+            ),
+          ],
+        ),
+      );
+      if (ok == true && mounted) {
+        await _handleDeviceCommand('stop', null, true, _defaultEnvironmentLabel);
+      }
+    } finally {
+      _isStopDialogOpen = false;
+    }
+  }
+
+  Future<void> _handleCenterMeasureTap() async {
+    if (_isControlBusy) return;
+
+    final mode = _resolveCurrentCenterMode();
+    if (mode == CenterMeasureMode.measuringOnline) {
+      await _confirmStopActiveMeasurement();
+      return;
+    }
+
+    if (!AppToast.allowAction(
+      'center_measure_cta',
+      cooldown: const Duration(milliseconds: 500),
+    )) {
+      return;
+    }
+
+    switch (mode) {
+      case CenterMeasureMode.noDevice:
+        if (_isOfflineMode) {
+          AppToast.show(
+            context,
+            'Chưa có máy đo được ghép nối. Cần có mạng để quét mã QR ghép máy.',
+            tone: AppToastTone.warning,
+          );
+          return;
+        }
+        await _openClaimScreen();
+        return;
+      case CenterMeasureMode.measuringOnline:
+        await _confirmStopActiveMeasurement();
+        return;
+      case CenterMeasureMode.offlineBle:
+      case CenterMeasureMode.offlineBleConnected:
+        await _openOfflineBleMeasure();
+        return;
+      case CenterMeasureMode.onlineWifi:
+        await _handleDeviceCommand(
+          'start_batch',
+          10,
+          true,
+          _defaultEnvironmentLabel,
+        );
+        return;
     }
   }
 
@@ -1148,7 +1261,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     if (_isOfflineMode) {
       AppToast.show(
         context,
-        'Đang ngoại tuyến — không thể gửi lệnh qua mạng. Hãy dùng «Đo 1 điểm (Offline BLE)».',
+        'Đang ngoại tuyến — không thể gửi lệnh qua mạng. Hãy dùng nút «Đo BLE» ở giữa màn hình.',
         tone: AppToastTone.warning,
       );
       return;
@@ -1293,7 +1406,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             );
           }
         }
-        _loadData(silent: true);
+        if (widget.enableAutoFetch) {
+          _loadData(silent: true);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -1388,7 +1503,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       await ApiService.deleteRawRecord(rawId);
       if (mounted) {
         AppToast.show(context, 'Đã xóa mẫu thô #$rawId', tone: AppToastTone.success);
-        _loadData(silent: true);
+        if (widget.enableAutoFetch) {
+          _loadData(silent: true);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -1432,7 +1549,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       );
       if (mounted) {
         AppToast.show(context, 'Đã xóa $count mẫu đo thô', tone: AppToastTone.success);
-        _loadData(silent: true);
+        if (widget.enableAutoFetch) {
+          _loadData(silent: true);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -1563,8 +1682,16 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
 
   @override
   Widget build(BuildContext context) {
-    final isOnline = _controlState?.isOnline ?? _activeDevice?.isOnline ?? (_latestData?.isOnline ?? false);
+    final isOnline = _isActiveDeviceOnline;
     final hasDevice = _hasActiveDevice;
+    final centerMode = _resolveCurrentCenterMode();
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final int targetSamples = (_controlState?.targetSampleCount != null &&
+            _controlState!.targetSampleCount! > 0)
+        ? _controlState!.targetSampleCount!
+        : ((_controlState?.batchSize ?? 10) > 0
+            ? (_controlState?.batchSize ?? 10)
+            : 10);
 
     return Scaffold(
       appBar: PreferredSize(
@@ -1766,6 +1893,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                       _selectedZoneId = val;
                     });
                   },
+                  initialEnvironmentLabel: _defaultEnvironmentLabel,
+                  onEnvironmentLabelChanged: (val) {
+                    _defaultEnvironmentLabel = val;
+                  },
                   gpsStatusText: _gpsStatusText,
                   gpsLowConfidence: _gpsLowConfidence,
                   gpsWarningText: _gpsWarningText,
@@ -1816,47 +1947,45 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
               ],
             ),
           ),
+          if (_controlState?.isMeasuring == true)
+            ActiveMeasureMiniBar(
+              controlState: _controlState!,
+              isBusy: _isControlBusy,
+              gpsAccuracyM: _gpsAccuracyM,
+              gpsReducedAccuracy: _gpsReducedAccuracy,
+              gpsAvailable: _gpsAvailable,
+              onStop: () => _handleDeviceCommand(
+                'stop',
+                null,
+                true,
+                _defaultEnvironmentLabel,
+              ),
+            ),
         ],
       ),
-      bottomNavigationBar: Container(
-        decoration: const BoxDecoration(
-          color: AppColors.surface,
-          border: Border(top: BorderSide(color: AppColors.border)),
-        ),
-        child: NavigationBar(
-          selectedIndex: _selectedTabIndex,
-          onDestinationSelected: (idx) {
-            setState(() {
-              _selectedTabIndex = idx;
-              if (idx == 2) _hasOpenedMapTab = true;
-            });
-            if (widget.enableAutoFetch) {
-              _loadData(silent: true);
-            }
-          },
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.dashboard_outlined),
-              selectedIcon: Icon(Icons.dashboard_rounded),
-              label: 'Tổng quan',
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
+      floatingActionButton: keyboardOpen
+          ? null
+          : CenterMeasureFab(
+              mode: centerMode,
+              collectedSamples: _controlState?.collectedInBatch ?? 0,
+              targetSamples: targetSamples,
+              isBusy: _isControlBusy,
+              onPressed: _handleCenterMeasureTap,
             ),
-            NavigationDestination(
-              icon: Icon(Icons.tune_outlined),
-              selectedIcon: Icon(Icons.tune_rounded),
-              label: 'Đo & ESP32',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.map_outlined),
-              selectedIcon: Icon(Icons.map_rounded),
-              label: 'Bản đồ',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.history_outlined),
-              selectedIcon: Icon(Icons.history_rounded),
-              label: 'Lịch sử',
-            ),
-          ],
-        ),
+      bottomNavigationBar: UnifiedBottomBar(
+        selectedIndex: _selectedTabIndex,
+        centerCaption: centerMeasureCaption(centerMode),
+        centerCaptionColor: centerMeasureCaptionColor(centerMode),
+        onDestinationSelected: (idx) {
+          setState(() {
+            _selectedTabIndex = idx;
+            if (idx == 2) _hasOpenedMapTab = true;
+          });
+          if (widget.enableAutoFetch) {
+            _loadData(silent: true);
+          }
+        },
       ),
     );
   }

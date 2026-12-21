@@ -257,8 +257,8 @@ class OverviewTab extends StatelessWidget {
                     !hasActiveDevice
                         ? 'Hãy quét mã QR trên hộp máy đo hoặc nhập mã ghép nối để bắt đầu thu thập dữ liệu thổ nhưỡng.'
                         : (isOfflineMode
-                            ? 'Chưa có bản ghi trực tuyến lưu đệm. Bạn có thể chuyển sang tab Đo & ESP32 để đo trực tiếp qua Bluetooth (BLE) mà không cần mạng.'
-                            : 'Chưa có bản ghi cảm biến nào. Hãy chuyển sang tab Đo & ESP32 để bắt đầu lấy mẫu hoặc kéo xuống để làm mới.'),
+                            ? 'Chưa có bản ghi trực tuyến lưu đệm. Bạn có thể bấm nút «Đo BLE» ở giữa màn hình để đo trực tiếp qua Bluetooth mà không cần mạng.'
+                            : 'Chưa có bản ghi cảm biến nào. Hãy bấm nút «Đo» ở giữa màn hình để bắt đầu lấy mẫu hoặc kéo xuống để làm mới.'),
                     style: const TextStyle(
                       fontSize: 13.5,
                       color: AppColors.inkSecondary,
@@ -295,7 +295,7 @@ class OverviewTab extends StatelessWidget {
       color: AppColors.botanical,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 44),
         children: [
           if (latestOfflineBatch != null) ...[
             _buildOfflinePreviewCard(latestOfflineBatch!),

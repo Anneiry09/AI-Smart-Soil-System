@@ -175,16 +175,16 @@ void main() {
     expect(find.text('61.5'), findsOneWidget);
     expect(find.text('Kết nối thiết bị (Quét QR)'), findsWidgets);
 
-    // Chuyển sang tab Đo & ESP32: không còn chọn phiên thử nghiệm & khóa nút đo
-    await tester.tap(find.text('Đo & ESP32'));
+    // Chuyển sang tab Thiết bị: không còn chọn phiên thử nghiệm & khóa nút đo liên tục
+    await tester.tap(find.text('Thiết bị'));
     await tester.pumpAndSettle();
     expect(find.text('Quản lý phiên đo thực tế'), findsNothing);
     expect(find.text('Kết nối thiết bị (Quét QR)'), findsWidgets);
 
-    final measureBtn = tester.widget<ElevatedButton>(
-      find.byKey(const Key('measure-primary-cta')),
+    final continuousBtn = tester.widget<OutlinedButton>(
+      find.byKey(const Key('continuous-measure-cta')),
     );
-    expect(measureBtn.onPressed, isNull);
+    expect(continuousBtn.onPressed, isNull);
   });
 
   testWidgets('ControlTab does not contain test-session widget or test-mode switch', (tester) async {
@@ -222,10 +222,10 @@ void main() {
     );
 
     expect(find.text('Quản lý phiên đo thực tế'), findsNothing);
-    await tester.tap(find.text('Tùy chỉnh'));
-    await tester.pumpAndSettle();
     expect(find.text('Đất trồng thực tế (chạy AI)'), findsNothing);
     expect(find.text('Nước cất'), findsNothing);
+    expect(find.byKey(const Key('continuous-measure-cta')), findsOneWidget);
+    expect(find.text('Nhãn vị trí hoặc loại đất mặc định'), findsOneWidget);
   });
 
   testWidgets(

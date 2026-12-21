@@ -37,7 +37,7 @@ class _HistoryTabState extends State<HistoryTab> {
       color: AppColors.botanical,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 44),
         children: [
           Row(
             children: [
@@ -112,7 +112,7 @@ class _HistoryTabState extends State<HistoryTab> {
           if (_tabIndex == 0) ...[
             if (widget.medianHistory.isEmpty)
               _EmptyHistoryCard(
-                message: 'Chưa có bản ghi trung vị nào. Hãy bấm Đo 1 lô (10 mẫu) ở tab Đo & ESP32.',
+                message: 'Chưa có bản ghi trung vị nào. Hãy bấm nút Đo tròn ở giữa màn hình để bắt đầu đo 1 điểm.',
               )
             else
               ...widget.medianHistory.map((item) {
@@ -194,7 +194,7 @@ class _HistoryTabState extends State<HistoryTab> {
           ] else ...[
             if (widget.rawHistory.isEmpty)
               _EmptyHistoryCard(
-                message: 'Chưa có mẫu đo thô. Hãy chọn môi trường rồi bấm Đo 1 lô (10 mẫu) ở tab Đo & ESP32.',
+                message: 'Chưa có mẫu đo thô. Hãy bấm nút Đo tròn ở giữa màn hình để bắt đầu lấy mẫu.',
               )
             else
               ...widget.rawHistory.map((raw) {
