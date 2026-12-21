@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_soil_app/main.dart';
@@ -1318,5 +1319,47 @@ void main() {
         AppToast.resetForTest();
       },
     );
+  });
+
+  testWidgets(
+      'AuthScreen hides Google button on iOS when GOOGLE_IOS_CLIENT_ID is absent and shows it when configured',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    try {
+      const configWithGoogle = AuthConfig(
+        emailEnabled: true,
+        smsEnabled: false,
+        googleEnabled: true,
+        googleWebClientId: 'web-client.apps.googleusercontent.com',
+      );
+
+      // Without iOS Client ID -> button hidden to prevent native GIDSignIn NSException crash
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme(),
+          home: AuthScreen(
+            initialAuthConfig: configWithGoogle,
+            iosGoogleClientIdOverride: '',
+            onAuthenticated: (_) {},
+          ),
+        ),
+      );
+      expect(find.byKey(const Key('auth-google-btn')), findsNothing);
+
+      // With iOS Client ID configured -> button visible
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme(),
+          home: AuthScreen(
+            initialAuthConfig: configWithGoogle,
+            iosGoogleClientIdOverride: '1234567890-ios.apps.googleusercontent.com',
+            onAuthenticated: (_) {},
+          ),
+        ),
+      );
+      expect(find.byKey(const Key('auth-google-btn')), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 }

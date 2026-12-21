@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -17,6 +19,7 @@ class AuthScreen extends StatefulWidget {
   final bool initialIsRegister;
   final VoidCallback? onBack;
   final AuthConfig? initialAuthConfig;
+  final String? iosGoogleClientIdOverride;
   final Future<String?> Function(String? serverClientId)? googleIdTokenProvider;
   final Future<FirebasePhoneSendResult> Function(
     String phoneE164,
@@ -47,6 +50,7 @@ class AuthScreen extends StatefulWidget {
     this.initialIsRegister = false,
     this.onBack,
     this.initialAuthConfig,
+    this.iosGoogleClientIdOverride,
     this.googleIdTokenProvider,
     this.onFirebaseSendSms,
     this.onFirebaseConfirmSms,
@@ -98,10 +102,30 @@ class _AuthScreenState extends State<AuthScreen> {
       _firebaseAutoVerifiedIdToken != null &&
       _firebaseAutoVerifiedIdToken!.isNotEmpty;
 
+  static const String _compiledIosGoogleClientId = String.fromEnvironment(
+    'GOOGLE_IOS_CLIENT_ID',
+    defaultValue: '',
+  );
+
+  bool get _isIosNative =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  String get _effectiveIosGoogleClientId =>
+      (widget.iosGoogleClientIdOverride ?? _compiledIosGoogleClientId).trim();
+
+  bool get _isGoogleConfiguredForCurrentPlatform {
+    if (_isIosNative) {
+      return widget.googleIdTokenProvider != null ||
+          _effectiveIosGoogleClientId.isNotEmpty;
+    }
+    return true;
+  }
+
   bool get _showGoogleButton =>
       _authConfig.googleEnabled &&
       _authConfig.googleWebClientId != null &&
-      _authConfig.googleWebClientId!.isNotEmpty;
+      _authConfig.googleWebClientId!.isNotEmpty &&
+      _isGoogleConfiguredForCurrentPlatform;
 
   @override
   void initState() {
@@ -829,7 +853,16 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<String?> _defaultGoogleIdToken(String? serverClientId) async {
-    final googleSignIn = GoogleSignIn(serverClientId: serverClientId);
+    final iosClientId = _effectiveIosGoogleClientId;
+    if (_isIosNative && iosClientId.isEmpty) {
+      throw Exception(
+        'Bản cài đặt iOS này chưa được cấu hình Google iOS Client ID.',
+      );
+    }
+    final googleSignIn = GoogleSignIn(
+      clientId: _isIosNative ? iosClientId : null,
+      serverClientId: serverClientId,
+    );
     final account = await googleSignIn.signIn();
     if (account == null) return null;
     final auth = await account.authentication;

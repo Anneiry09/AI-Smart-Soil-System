@@ -13,6 +13,11 @@ on:
         required: false
         default: ''
         type: string
+      google_ios_client_id:
+        description: 'Google iOS OAuth Client ID (tùy chọn, mặc định đọc từ secret GOOGLE_IOS_CLIENT_ID)'
+        required: false
+        default: ''
+        type: string
       runner:
         description: 'macOS runner (mặc định macos-15-intel để tránh nghẽn hàng chờ arm64)'
         required: false
@@ -61,15 +66,48 @@ jobs:
           flutter analyze
           flutter test
 
+      - name: Configure Google Sign-In URL scheme in iOS Info.plist (if provided)
+        env:
+          GOOGLE_IOS_CLIENT_ID: ${{ inputs.google_ios_client_id || secrets.GOOGLE_IOS_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GOOGLE_IOS_CLIENT_ID}" ]; then
+            echo "GOOGLE_IOS_CLIENT_ID chưa được cấu hình — nút Google Sign-In sẽ tự ẩn an toàn trên bản iOS này."
+            exit 0
+          fi
+          case "${GOOGLE_IOS_CLIENT_ID}" in
+            *.apps.googleusercontent.com) ;;
+            *)
+              echo "GOOGLE_IOS_CLIENT_ID phải kết thúc bằng .apps.googleusercontent.com" >&2
+              exit 1
+              ;;
+          esac
+          PREFIX="${GOOGLE_IOS_CLIENT_ID%.apps.googleusercontent.com}"
+          REVERSED_CLIENT_ID="com.googleusercontent.apps.${PREFIX}"
+          PLIST="ios/Runner/Info.plist"
+          /usr/libexec/PlistBuddy -c "Delete :GIDClientID" "${PLIST}" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :GIDClientID string ${GOOGLE_IOS_CLIENT_ID}" "${PLIST}"
+          /usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "${PLIST}" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" "${PLIST}"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0 dict" "${PLIST}"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleTypeRole string Editor" "${PLIST}"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "${PLIST}"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string ${REVERSED_CLIENT_ID}" "${PLIST}"
+          echo "Đã cấu hình GIDClientID và URL scheme vào ${PLIST}."
+
       - name: Build iOS release (no codesign)
         env:
           API_ROOT: ${{ inputs.api_root || 'https://smartsoil.duckdns.org/api/v1' }}
           FALLBACK_API_ROOT: ${{ inputs.fallback_api_root || '' }}
+          GOOGLE_IOS_CLIENT_ID: ${{ inputs.google_ios_client_id || secrets.GOOGLE_IOS_CLIENT_ID }}
         run: |
           set -euo pipefail
           DART_DEFINES=(--dart-define="API_ROOT=${API_ROOT}")
           if [ -n "${FALLBACK_API_ROOT}" ]; then
             DART_DEFINES+=(--dart-define="FALLBACK_API_ROOT=${FALLBACK_API_ROOT}")
+          fi
+          if [ -n "${GOOGLE_IOS_CLIENT_ID}" ]; then
+            DART_DEFINES+=(--dart-define="GOOGLE_IOS_CLIENT_ID=${GOOGLE_IOS_CLIENT_ID}")
           fi
           flutter build ios --release --no-codesign "${DART_DEFINES[@]}"
 
