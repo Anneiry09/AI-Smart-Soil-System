@@ -9,6 +9,7 @@ import '../utils/qr_matrix.dart';
 class WifiControlCard extends StatefulWidget {
   final WifiOverview? overview;
   final bool isBusy;
+  final bool isOfflineMode;
   final Future<bool> Function(
     String action,
     String ssid,
@@ -20,6 +21,7 @@ class WifiControlCard extends StatefulWidget {
     super.key,
     required this.overview,
     required this.isBusy,
+    this.isOfflineMode = false,
     required this.onWifiCommand,
   });
 
@@ -165,13 +167,16 @@ class _WifiControlCardState extends State<WifiControlCard> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: AppColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
-        return StatefulBuilder(
-          builder: (sheetCtx, setSheetState) {
+        return SafeArea(
+          top: false,
+          child: StatefulBuilder(
+            builder: (sheetCtx, setSheetState) {
             final apSsid = apSsidCtrl.text.trim().isEmpty
                 ? 'SmartSoil-Setup-0000'
                 : apSsidCtrl.text.trim();
@@ -285,7 +290,8 @@ class _WifiControlCardState extends State<WifiControlCard> {
                 ),
               ),
             );
-          },
+            },
+          ),
         );
       },
     ).whenComplete(() {
@@ -341,9 +347,11 @@ class _WifiControlCardState extends State<WifiControlCard> {
             : null);
 
     final connectedSsid = status?.connectedSsid;
-    final subtitleText = connectedSsid != null && connectedSsid.isNotEmpty
-        ? 'Đang kết nối: $connectedSsid${status?.rssi != null ? " (${status!.rssi} dBm)" : ""}'
-        : 'Mở để đổi Wi-Fi từ xa hoặc cài đặt ngoại tuyến qua QR';
+    final subtitleText = widget.isOfflineMode
+        ? 'Cần có mạng để đổi Wi-Fi từ xa · vẫn dùng được cài đặt qua QR ngoại tuyến'
+        : (connectedSsid != null && connectedSsid.isNotEmpty
+            ? 'Đang kết nối: $connectedSsid${status?.rssi != null ? " (${status!.rssi} dBm)" : ""}'
+            : 'Mở để đổi Wi-Fi từ xa hoặc cài đặt ngoại tuyến qua QR');
 
     return SurfaceCard(
       padding: EdgeInsets.zero,

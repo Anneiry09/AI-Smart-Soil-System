@@ -385,6 +385,8 @@ class BleSoilService {
   StreamSubscription<bool>? _connectionSub;
   StreamController<BleMeasurementEvent>? _measurementController;
   BleDiscoveredSoilDevice? _connectedDevice;
+  final ValueNotifier<BleDiscoveredSoilDevice?> _connectedDeviceNotifier =
+      ValueNotifier<BleDiscoveredSoilDevice?>(null);
   bool _isConnected = false;
   bool _disposed = false;
 
@@ -394,6 +396,9 @@ class BleSoilService {
   bool get isConnected => _isConnected;
 
   BleDiscoveredSoilDevice? get connectedDevice => _connectedDevice;
+
+  ValueListenable<BleDiscoveredSoilDevice?> get connectedDeviceListenable =>
+      _connectedDeviceNotifier;
 
   static String? extractDeviceId(String advertisedName) {
     final trimmed = advertisedName.trim();
@@ -505,6 +510,9 @@ class BleSoilService {
 
     _connectedDevice = device;
     _isConnected = true;
+    if (!_disposed) {
+      _connectedDeviceNotifier.value = device;
+    }
 
     _notificationSub = _transport.notifications.listen(
       _handleNotificationBytes,
@@ -567,6 +575,9 @@ class BleSoilService {
   Future<void> disconnect() async {
     _isConnected = false;
     _connectedDevice = null;
+    if (!_disposed) {
+      _connectedDeviceNotifier.value = null;
+    }
     await _cancelTransportSubscriptions();
     _closeActiveMeasurementController();
     await _transport.disconnect();
@@ -577,6 +588,7 @@ class BleSoilService {
     _disposed = true;
     _isConnected = false;
     _connectedDevice = null;
+    _connectedDeviceNotifier.dispose();
     unawaited(_cancelTransportSubscriptions());
     _closeActiveMeasurementController();
     _transport.dispose();
@@ -585,6 +597,10 @@ class BleSoilService {
   void _handleConnectionState(bool connected) {
     _isConnected = connected;
     if (!connected) {
+      _connectedDevice = null;
+      if (!_disposed) {
+        _connectedDeviceNotifier.value = null;
+      }
       final controller = _measurementController;
       if (controller != null && !controller.isClosed) {
         controller.add(

@@ -32,6 +32,7 @@ Future<OfflineBatchRecord?> showOfflineBleMeasureSheet(
   required List<OwnedDevice> ownedDevices,
   List<FarmZoneItem> zones = const [],
   int? initialZoneId,
+  List<OfflineReferencePoint> existingMapPoints = const [],
   required OfflineLocalStore store,
   BleSoilService? bleService,
   GpsSessionCollector? gpsCollector,
@@ -41,6 +42,7 @@ Future<OfflineBatchRecord?> showOfflineBleMeasureSheet(
   return showModalBottomSheet<OfflineBatchRecord>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: AppColors.surface,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
@@ -56,6 +58,7 @@ Future<OfflineBatchRecord?> showOfflineBleMeasureSheet(
           ownedDevices: ownedDevices,
           zones: zones,
           initialZoneId: initialZoneId,
+          existingMapPoints: existingMapPoints,
           store: store,
           bleService: bleService,
           gpsCollector: gpsCollector,
@@ -72,6 +75,7 @@ class OfflineBleMeasureSheet extends StatefulWidget {
   final List<OwnedDevice> ownedDevices;
   final List<FarmZoneItem> zones;
   final int? initialZoneId;
+  final List<OfflineReferencePoint> existingMapPoints;
   final OfflineLocalStore store;
   final BleSoilService? bleService;
   final GpsSessionCollector? gpsCollector;
@@ -84,6 +88,7 @@ class OfflineBleMeasureSheet extends StatefulWidget {
     required this.ownedDevices,
     this.zones = const [],
     this.initialZoneId,
+    this.existingMapPoints = const [],
     required this.store,
     this.bleService,
     this.gpsCollector,
@@ -128,6 +133,7 @@ class _OfflineBleMeasureSheetState extends State<OfflineBleMeasureSheet> {
 
   OfflineBatchRecord? _savedRecord;
   OfflineAgronomicPreview? _savedPreview;
+  late final List<OfflineReferencePoint> _sessionMapPoints;
 
   @override
   void initState() {
@@ -137,6 +143,9 @@ class _OfflineBleMeasureSheetState extends State<OfflineBleMeasureSheet> {
     _ownsGpsCollector = widget.gpsCollector == null;
     _gpsCollector = widget.gpsCollector ?? GpsSessionCollector();
     _envCtrl = TextEditingController();
+    _sessionMapPoints = List<OfflineReferencePoint>.from(
+      widget.existingMapPoints,
+    );
 
     if (widget.initialZoneId != null &&
         widget.zones.any((z) => z.id == widget.initialZoneId)) {
@@ -145,11 +154,42 @@ class _OfflineBleMeasureSheetState extends State<OfflineBleMeasureSheet> {
       _selectedZoneId = widget.zones.first.id;
     }
 
-    _checkBluetoothAndScan();
+    _bleService.connectedDeviceListenable.addListener(_onBleConnectionChanged);
+
+    // Tái sử dụng kết nối BLE đang sống xuyên suốt phiên mà không cần quét/kết nối lại.
+    final activeConnected =
+        _bleService.isConnected ? _bleService.connectedDevice : null;
+    if (activeConnected != null) {
+      _connectedDevice = activeConnected;
+      _checkingBluetooth = false;
+      _isScanning = false;
+    } else {
+      _checkBluetoothAndScan();
+    }
+  }
+
+  void _onBleConnectionChanged() {
+    if (!mounted) return;
+    final current = _bleService.isConnected ? _bleService.connectedDevice : null;
+    if (current == null && _connectedDevice != null && !_isMeasuring && !_isFinalizing) {
+      setState(() {
+        _connectedDevice = null;
+      });
+    } else if (current != null && _connectedDevice == null) {
+      setState(() {
+        _connectedDevice = current;
+        _checkingBluetooth = false;
+        _isScanning = false;
+      });
+    }
   }
 
   @override
   void dispose() {
+    _bleService.connectedDeviceListenable.removeListener(_onBleConnectionChanged);
+    if (_isMeasuring) {
+      unawaited(_bleService.stopMeasurement().catchError((_) {}));
+    }
     unawaited(_scanSub?.cancel());
     unawaited(_measureSub?.cancel());
     unawaited(_gpsCollector.stop());
@@ -517,6 +557,7 @@ class _OfflineBleMeasureSheetState extends State<OfflineBleMeasureSheet> {
         initialAccuracyM: finalEst?.accuracyM,
         initialCoordSource: finalEst != null ? 'gps_filtered' : null,
         cachedZonePolygons: polygons,
+        existingPoints: _sessionMapPoints,
       );
     }
 
@@ -553,6 +594,15 @@ class _OfflineBleMeasureSheetState extends State<OfflineBleMeasureSheet> {
     );
 
     await widget.store.upsertBatch(record);
+    if (record.lat != null && record.lon != null) {
+      _sessionMapPoints.add(
+        OfflineReferencePoint(
+          point: LatLng(record.lat!, record.lon!),
+          label: record.pointLabel ?? record.environmentLabel,
+          isPending: true,
+        ),
+      );
+    }
     widget.onBatchSaved?.call(record);
 
     if (!mounted) return;
@@ -1113,18 +1163,56 @@ class _OfflineBleMeasureSheetState extends State<OfflineBleMeasureSheet> {
           ),
         ),
         const SizedBox(height: 14),
-        ElevatedButton.icon(
-          style: ElevatedButton.styleFrom(
-            minimumSize: const Size(double.infinity, 48),
+        if (_bleService.isConnected && _connectedDevice != null) ...[
+          ElevatedButton.icon(
+            key: const Key('ble-measure-next-point-btn'),
+            style: ElevatedButton.styleFrom(
+              minimumSize: const Size(double.infinity, 50),
+              backgroundColor: AppColors.botanical,
+              foregroundColor: Colors.white,
+              textStyle: const TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            onPressed: () {
+              setState(() {
+                _savedRecord = null;
+                _savedPreview = null;
+                _samples.clear();
+                _measureError = null;
+                _sensorWarning = null;
+              });
+            },
+            icon: const Icon(Icons.add_location_alt_rounded, size: 20),
+            label: const Text('Đo điểm tiếp theo (giữ kết nối BLE)'),
           ),
-          onPressed: () {
-            if (Navigator.of(context).canPop()) {
-              Navigator.of(context).pop(record);
-            }
-          },
-          icon: const Icon(Icons.done_rounded, size: 20),
-          label: const Text('Hoàn tất'),
-        ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(double.infinity, 46),
+            ),
+            onPressed: () {
+              if (Navigator.of(context).canPop()) {
+                Navigator.of(context).pop(record);
+              }
+            },
+            icon: const Icon(Icons.done_rounded, size: 20),
+            label: const Text('Hoàn tất'),
+          ),
+        ] else
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              minimumSize: const Size(double.infinity, 48),
+            ),
+            onPressed: () {
+              if (Navigator.of(context).canPop()) {
+                Navigator.of(context).pop(record);
+              }
+            },
+            icon: const Icon(Icons.done_rounded, size: 20),
+            label: const Text('Hoàn tất'),
+          ),
       ],
     );
   }

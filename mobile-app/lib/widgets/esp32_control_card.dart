@@ -8,6 +8,7 @@ class Esp32ControlCard extends StatefulWidget {
   final DeviceControlState? state;
   final bool isBusy;
   final bool isEnabled;
+  final bool isOfflineMode;
   final List<FarmZoneItem> zones;
   final int? selectedZoneId;
   final ValueChanged<int?>? onZoneChanged;
@@ -29,6 +30,7 @@ class Esp32ControlCard extends StatefulWidget {
     required this.state,
     required this.isBusy,
     this.isEnabled = true,
+    this.isOfflineMode = false,
     this.zones = const [],
     this.selectedZoneId,
     this.onZoneChanged,
@@ -112,13 +114,16 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: AppColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (sheetCtx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
+        return SafeArea(
+          top: false,
+          child: StatefulBuilder(
+            builder: (ctx, setSheetState) {
             return Padding(
               padding: EdgeInsets.fromLTRB(
                 16,
@@ -306,7 +311,8 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
                 ),
               ),
             );
-          },
+            },
+          ),
         );
       },
     );
@@ -322,9 +328,11 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          widget.isEnabled
-              ? FarmerLabels.measurePreHint
-              : 'Hãy kết nối máy đo bằng mã QR trước khi bấm đo đất.',
+          widget.isOfflineMode
+              ? 'Đang ở chế độ Ngoại tuyến — chức năng đo trực tuyến tạm khóa. Hãy dùng «Đo 1 điểm (Offline BLE)» ở thẻ phía trên.'
+              : (widget.isEnabled
+                  ? FarmerLabels.measurePreHint
+                  : 'Hãy kết nối máy đo bằng mã QR trước khi bấm đo đất.'),
           style: const TextStyle(
             fontSize: 15,
             height: 1.35,
@@ -639,7 +647,10 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
 
     final String statusLabel;
     final StatusTone statusTone;
-    if (s == null) {
+    if (widget.isOfflineMode) {
+      statusLabel = 'Cần có mạng';
+      statusTone = StatusTone.warning;
+    } else if (s == null) {
       statusLabel = 'Chờ kết nối máy';
       statusTone = StatusTone.neutral;
     } else if (isMeasuring) {

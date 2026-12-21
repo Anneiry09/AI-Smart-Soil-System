@@ -131,7 +131,7 @@ class _ProfilePrivacyScreenState extends State<ProfilePrivacyScreen> {
       if (!mounted) return;
       AppToast.show(
         context,
-        e.toString().replaceAll('Exception: ', ''),
+        ApiService.friendlyErrorMessage(e),
         tone: AppToastTone.error,
       );
     } finally {
@@ -236,7 +236,7 @@ class _ProfilePrivacyScreenState extends State<ProfilePrivacyScreen> {
       if (!mounted) return;
       AppToast.show(
         context,
-        e.toString().replaceAll('Exception: ', ''),
+        ApiService.friendlyErrorMessage(e),
         tone: AppToastTone.error,
       );
     } finally {
@@ -273,7 +273,7 @@ class _ProfilePrivacyScreenState extends State<ProfilePrivacyScreen> {
       setState(() => _isDeleting = false);
       AppToast.show(
         context,
-        e.toString().replaceAll('Exception: ', ''),
+        ApiService.friendlyErrorMessage(e),
         tone: AppToastTone.error,
       );
     }

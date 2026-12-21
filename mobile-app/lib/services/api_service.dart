@@ -67,13 +67,47 @@ class ApiService {
     }
     final msg = error.toString().toLowerCase();
     return msg.contains('socketexception') ||
+        msg.contains('socketfailed') ||
         msg.contains('timeoutexception') ||
         msg.contains('clientexception') ||
         msg.contains('failed host lookup') ||
         msg.contains('network is unreachable') ||
         msg.contains('connection refused') ||
         msg.contains('connection reset') ||
+        msg.contains('connection closed') ||
+        msg.contains('connection timed out') ||
         msg.contains('no route to host');
+  }
+
+  /// Middleware chuẩn hóa lỗi mạng/HTTP tập trung để không bao giờ lộ mã lỗi kỹ thuật
+  /// (`ClientException`, `SocketException`, `FormatException`...) ra giao diện người dùng.
+  static String friendlyErrorMessage(
+    Object error, {
+    String fallback = 'Có lỗi xảy ra. Vui lòng thử lại.',
+  }) {
+    if (error is AuthVerificationRequiredException) {
+      return error.message;
+    }
+    if (isNetworkOfflineError(error)) {
+      return 'Không có kết nối mạng. Vui lòng kiểm tra Wi-Fi/4G hoặc dùng chế độ Đo Offline (BLE).';
+    }
+    if (error is FormatException) {
+      return 'Dữ liệu từ máy chủ không hợp lệ. Vui lòng thử lại sau.';
+    }
+    final cleaned = error
+        .toString()
+        .replaceFirst(RegExp(r'^(Exception|StateError|HttpException|FormatException):\s*'), '')
+        .trim();
+    if (cleaned.isEmpty) return fallback;
+    final lower = cleaned.toLowerCase();
+    if (lower.contains('handshakeexception') ||
+        lower.contains('tlsexception') ||
+        lower.contains('os error') ||
+        lower.contains('errno =') ||
+        lower.contains('xmlhttprequest')) {
+      return 'Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng và thử lại.';
+    }
+    return cleaned;
   }
 
   static void configureAuth({

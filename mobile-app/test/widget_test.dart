@@ -884,7 +884,7 @@ void main() {
       ),
     );
 
-    expect(find.text('TV #12'), findsOneWidget);
+    expect(find.textContaining('Mã #12'), findsOneWidget);
     expect(find.textContaining('101'), findsOneWidget);
 
     await tester.tap(find.text('Dữ liệu đo thô'));

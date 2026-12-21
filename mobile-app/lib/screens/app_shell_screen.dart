@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:latlong2/latlong.dart';
 import '../models/ai_recommendation.dart';
 import '../models/auth_models.dart';
 import '../models/device_control.dart';
@@ -110,6 +111,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   bool _isAutoRefresh = true;
   final Set<String> _completedActionKeys = {};
   late final OfflineLocalStore _offlineStore;
+  late final BleSoilService _bleService;
+  late final bool _ownsBleService;
+  String? _connectedBleDeviceId;
   OfflineSyncManager? _syncManager;
   bool _ownsSyncManager = false;
   bool _isOfflineMode = false;
@@ -161,6 +165,11 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _offlineStore = widget.offlineStore ?? OfflineLocalStore();
+    _ownsBleService = widget.bleService == null;
+    _bleService = widget.bleService ?? BleSoilService();
+    _connectedBleDeviceId =
+        _bleService.isConnected ? _bleService.connectedDevice?.deviceId : null;
+    _bleService.connectedDeviceListenable.addListener(_onBleConnectionChanged);
     _ownedDevices = List<OwnedDevice>.from(widget.initialOwnedDevices ?? const []);
     _hasHistoricalData = widget.initialHasHistoricalData ||
         widget.initialLatest != null ||
@@ -199,6 +208,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _bleService.connectedDeviceListenable.removeListener(_onBleConnectionChanged);
+    if (_ownsBleService) {
+      _bleService.dispose();
+    }
     _syncManager?.state.removeListener(_onSyncStateChanged);
     if (_ownsSyncManager) {
       _syncManager?.dispose();
@@ -354,6 +367,73 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     return created;
   }
 
+  void _onBleConnectionChanged() {
+    if (!mounted) return;
+    final nextId =
+        _bleService.isConnected ? _bleService.connectedDevice?.deviceId : null;
+    if (nextId != _connectedBleDeviceId) {
+      setState(() {
+        _connectedBleDeviceId = nextId;
+      });
+    }
+  }
+
+  Future<void> _disconnectBle() async {
+    await _bleService.disconnect();
+    if (!mounted) return;
+    AppToast.show(
+      context,
+      'Đã ngắt kết nối Bluetooth với máy đo.',
+      tone: AppToastTone.info,
+    );
+  }
+
+  List<OfflineReferencePoint> _buildOfflineReferencePoints() {
+    final refs = <OfflineReferencePoint>[];
+    for (final pt in _cachedSurveyPoints) {
+      if (_selectedZoneId != null &&
+          _zones.any((z) => z.id == _selectedZoneId) &&
+          pt.lat.isFinite &&
+          pt.lon.isFinite) {
+        refs.add(
+          OfflineReferencePoint(
+            point: LatLng(pt.lat, pt.lon),
+            label: pt.pointLabel,
+            isPending: false,
+          ),
+        );
+      } else if (_selectedZoneId == null &&
+          pt.lat.isFinite &&
+          pt.lon.isFinite) {
+        refs.add(
+          OfflineReferencePoint(
+            point: LatLng(pt.lat, pt.lon),
+            label: pt.pointLabel,
+            isPending: false,
+          ),
+        );
+      }
+    }
+    for (final batch in _unsyncedOfflineBatches) {
+      final lat = batch.lat;
+      final lon = batch.lon;
+      if (lat == null || lon == null || !lat.isFinite || !lon.isFinite) {
+        continue;
+      }
+      if (_selectedZoneId != null && batch.zoneId != _selectedZoneId) {
+        continue;
+      }
+      refs.add(
+        OfflineReferencePoint(
+          point: LatLng(lat, lon),
+          label: batch.pointLabel ?? batch.environmentLabel,
+          isPending: true,
+        ),
+      );
+    }
+    return refs;
+  }
+
   Future<void> _openOfflineBleMeasure() async {
     final userId = widget.currentUser?.id ?? 0;
     final saved = await showOfflineBleMeasureSheet(
@@ -362,8 +442,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       ownedDevices: _ownedDevices,
       zones: _zones,
       initialZoneId: _selectedZoneId,
+      existingMapPoints: _buildOfflineReferencePoints(),
       store: _offlineStore,
-      bleService: widget.bleService,
+      bleService: _bleService,
       onBatchSaved: (_) {
         unawaited(_reloadOfflineQueue());
         unawaited(_syncManager?.refreshCounts());
@@ -661,7 +742,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       if (!mounted) return;
       AppToast.show(
         context,
-        e.toString().replaceAll('Exception: ', ''),
+        ApiService.friendlyErrorMessage(e),
         tone: AppToastTone.error,
       );
     }
@@ -1045,7 +1126,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             _isOfflineMode = true;
           }
           if (_latestData == null && !(isOfflineErr && hasCachedUi)) {
-            _errorMessage = e.toString().replaceAll('Exception: ', '');
+            _errorMessage = ApiService.friendlyErrorMessage(e);
           } else if (isOfflineErr && hasCachedUi) {
             _errorMessage = null;
           }
@@ -1064,6 +1145,14 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     bool isFieldSoil,
     String envLabel,
   ) async {
+    if (_isOfflineMode) {
+      AppToast.show(
+        context,
+        'Đang ngoại tuyến — không thể gửi lệnh qua mạng. Hãy dùng «Đo 1 điểm (Offline BLE)».',
+        tone: AppToastTone.warning,
+      );
+      return;
+    }
     final activeId = _activeDeviceId;
     if (activeId == null || activeId.isEmpty) {
       AppToast.show(
@@ -1210,7 +1299,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       if (mounted) {
         AppToast.show(
           context,
-          e.toString().replaceAll('Exception: ', ''),
+          ApiService.friendlyErrorMessage(e),
           tone: AppToastTone.error,
         );
       }
@@ -1225,6 +1314,14 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     String? password,
     bool confirmDisconnect,
   ) async {
+    if (_isOfflineMode) {
+      AppToast.show(
+        context,
+        'Đang ngoại tuyến — không thể đổi Wi-Fi từ xa. Hãy dùng nút cài đặt Wi-Fi qua mã QR.',
+        tone: AppToastTone.warning,
+      );
+      return false;
+    }
     final activeId = _activeDeviceId;
     if (activeId == null || activeId.isEmpty) {
       AppToast.show(
@@ -1257,7 +1354,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       if (mounted) {
         AppToast.show(
           context,
-          e.toString().replaceAll('Exception: ', ''),
+          ApiService.friendlyErrorMessage(e),
           tone: AppToastTone.error,
         );
       }
@@ -1297,7 +1394,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       if (mounted) {
         AppToast.show(
           context,
-          e.toString().replaceAll('Exception: ', ''),
+          ApiService.friendlyErrorMessage(e),
           tone: AppToastTone.error,
         );
       }
@@ -1341,7 +1438,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       if (mounted) {
         AppToast.show(
           context,
-          e.toString().replaceAll('Exception: ', ''),
+          ApiService.friendlyErrorMessage(e),
           tone: AppToastTone.error,
         );
       }
@@ -1683,7 +1780,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                   isOfflineMode: _isOfflineMode,
                   offlinePendingCount: _offlinePendingCount,
                   offlineRejectedCount: _offlineRejectedCount,
+                  connectedBleDeviceId: _connectedBleDeviceId,
                   onMeasureOfflineBle: _openOfflineBleMeasure,
+                  onDisconnectBle:
+                      _connectedBleDeviceId != null ? _disconnectBle : null,
                   onOpenOfflineQueue: _openOfflineQueue,
                 ),
                 _hasOpenedMapTab

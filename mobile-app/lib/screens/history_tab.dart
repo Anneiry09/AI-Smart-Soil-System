@@ -117,8 +117,24 @@ class _HistoryTabState extends State<HistoryTab> {
             else
               ...widget.medianHistory.map((item) {
                 final rangeText = (item.rawStartId != null && item.rawEndId != null)
-                    ? 'Từ #${item.rawStartId} đến #${item.rawEndId} (${item.sampleCount} mẫu)'
-                    : '${item.sampleCount} mẫu';
+                    ? 'Mã #${item.id ?? "-"} · mẫu thô #${item.rawStartId}–#${item.rawEndId} (${item.sampleCount} mẫu)'
+                    : 'Mã #${item.id ?? "-"} · ${item.sampleCount} mẫu';
+                final quality = item.dataQuality;
+                final String? qualityLabel;
+                final StatusTone qualityTone;
+                if (quality == 'AIR_IDLE') {
+                  qualityLabel = 'Ngoài không khí · không chạy AI';
+                  qualityTone = StatusTone.warning;
+                } else if (quality == 'HARDWARE_ERROR') {
+                  qualityLabel = 'Lỗi cảm biến · không lên bản đồ';
+                  qualityTone = StatusTone.danger;
+                } else if (quality == 'OUTLIER') {
+                  qualityLabel = 'Giá trị bất thường';
+                  qualityTone = StatusTone.warning;
+                } else {
+                  qualityLabel = null;
+                  qualityTone = StatusTone.optimal;
+                }
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: SurfaceCard(
@@ -129,24 +145,15 @@ class _HistoryTabState extends State<HistoryTab> {
                       children: [
                         Row(
                           children: [
-                            Text(
-                              'TV #${item.id ?? "-"}',
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.water,
-                                fontFeatures: AppTheme.tabularFigures,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 fullFmt.format(item.createdAt),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.inkSecondary,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.inkPrimary,
                                   fontFeatures: AppTheme.tabularFigures,
                                 ),
                               ),
@@ -162,8 +169,16 @@ class _HistoryTabState extends State<HistoryTab> {
                         const SizedBox(height: 4),
                         Text(
                           rangeText,
-                          style: const TextStyle(fontSize: 12, color: AppColors.inkMuted),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.inkMuted,
+                            fontFeatures: AppTheme.tabularFigures,
+                          ),
                         ),
+                        if (qualityLabel != null) ...[
+                          const SizedBox(height: 6),
+                          StatusPill(label: qualityLabel, tone: qualityTone),
+                        ],
                         const SizedBox(height: 10),
                         _MetricSummaryStrip(
                           moisture: '${item.moisture.toStringAsFixed(1)}%',

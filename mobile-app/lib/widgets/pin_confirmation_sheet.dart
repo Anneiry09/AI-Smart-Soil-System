@@ -5,8 +5,24 @@ import 'package:latlong2/latlong.dart';
 import '../models/survey_map.dart';
 import '../services/api_service.dart';
 import '../services/gps_session_collector.dart';
+import '../services/offline_tile_cache.dart';
 import '../theme/app_theme.dart';
 import '../utils/farmer_labels.dart';
+import '../utils/offline_geo_utils.dart';
+
+/// Điểm tham chiếu hiển thị sẵn trên khung ghim vị trí ngoại tuyến
+/// giúp người dùng đối chiếu vị trí tương đối với các điểm vừa đo.
+class OfflineReferencePoint {
+  final LatLng point;
+  final String? label;
+  final bool isPending;
+
+  const OfflineReferencePoint({
+    required this.point,
+    this.label,
+    this.isPending = true,
+  });
+}
 
 /// Kết quả xác nhận vị trí cục bộ khi đo ngoại tuyến (không gọi API máy chủ).
 class OfflinePinResult {
@@ -43,28 +59,33 @@ Future<SoilBatchItem?> showPinConfirmationSheet(
   return showModalBottomSheet<SoilBatchItem>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: AppColors.surface,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
-    builder: (ctx) => _PinConfirmationSheetBody(
-      batchId: batchId,
-      offlineMode: false,
-      title: title.trim().isEmpty ? FarmerLabels.pinSheetTitle : title,
-      initialLat: initialLat,
-      initialLon: initialLon,
-      initialAccuracyM: initialAccuracyM,
-      initialCoordSource: initialCoordSource,
-      initialPointLabel: initialPointLabel,
-      zoneId: zoneId,
-      startLiveGps: startLiveGps,
-      enableTileLayer: enableTileLayer,
-      cachedZonePolygons: cachedZonePolygons,
+    builder: (ctx) => SafeArea(
+      top: false,
+      child: _PinConfirmationSheetBody(
+        batchId: batchId,
+        offlineMode: false,
+        title: title.trim().isEmpty ? FarmerLabels.pinSheetTitle : title,
+        initialLat: initialLat,
+        initialLon: initialLon,
+        initialAccuracyM: initialAccuracyM,
+        initialCoordSource: initialCoordSource,
+        initialPointLabel: initialPointLabel,
+        zoneId: zoneId,
+        startLiveGps: startLiveGps,
+        enableTileLayer: enableTileLayer,
+        cachedZonePolygons: cachedZonePolygons,
+      ),
     ),
   );
 }
 
-/// Bottom sheet xác nhận ghim vị trí cục bộ ngoại tuyến trên nền lưới tọa độ + ranh giới lô đã lưu cache.
+/// Bottom sheet xác nhận ghim vị trí cục bộ ngoại tuyến trên nền ảnh vệ tinh tải trước (nếu có)
+/// hoặc lưới tọa độ + ranh giới lô + các điểm vừa đo.
 Future<OfflinePinResult?> showOfflinePinConfirmationSheet(
   BuildContext context, {
   String title = FarmerLabels.pinSheetTitle,
@@ -74,27 +95,33 @@ Future<OfflinePinResult?> showOfflinePinConfirmationSheet(
   String? initialCoordSource,
   String? initialPointLabel,
   List<List<LatLng>> cachedZonePolygons = const [],
+  List<OfflineReferencePoint> existingPoints = const [],
   bool startLiveGps = false,
 }) {
   return showModalBottomSheet<OfflinePinResult>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: AppColors.surface,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
-    builder: (ctx) => _PinConfirmationSheetBody(
-      batchId: null,
-      offlineMode: true,
-      title: title.trim().isEmpty ? FarmerLabels.pinSheetTitle : title,
-      initialLat: initialLat,
-      initialLon: initialLon,
-      initialAccuracyM: initialAccuracyM,
-      initialCoordSource: initialCoordSource,
-      initialPointLabel: initialPointLabel,
-      startLiveGps: startLiveGps,
-      enableTileLayer: false,
-      cachedZonePolygons: cachedZonePolygons,
+    builder: (ctx) => SafeArea(
+      top: false,
+      child: _PinConfirmationSheetBody(
+        batchId: null,
+        offlineMode: true,
+        title: title.trim().isEmpty ? FarmerLabels.pinSheetTitle : title,
+        initialLat: initialLat,
+        initialLon: initialLon,
+        initialAccuracyM: initialAccuracyM,
+        initialCoordSource: initialCoordSource,
+        initialPointLabel: initialPointLabel,
+        startLiveGps: startLiveGps,
+        enableTileLayer: false,
+        cachedZonePolygons: cachedZonePolygons,
+        existingPoints: existingPoints,
+      ),
     ),
   );
 }
@@ -112,6 +139,7 @@ class _PinConfirmationSheetBody extends StatefulWidget {
   final bool startLiveGps;
   final bool enableTileLayer;
   final List<List<LatLng>> cachedZonePolygons;
+  final List<OfflineReferencePoint> existingPoints;
 
   const _PinConfirmationSheetBody({
     this.batchId,
@@ -126,6 +154,7 @@ class _PinConfirmationSheetBody extends StatefulWidget {
     this.startLiveGps = false,
     this.enableTileLayer = true,
     this.cachedZonePolygons = const [],
+    this.existingPoints = const [],
   });
 
   @override
@@ -143,7 +172,9 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
   late final TextEditingController _labelCtrl;
 
   late LatLng _pinCenter;
+  double _currentZoom = 19.0;
   LatLng? _gpsAnchorCenter;
+  OfflineAwareTileProvider? _offlineCachedTileProvider;
   double? _accuracyM;
   bool _hasGpsPosition = false;
   bool _hasGpsCapability = true;
@@ -168,9 +199,36 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
           widget.initialAccuracyM != null &&
           widget.initialAccuracyM! <= 25.0;
     } else {
-      final fallbackCenter = _centroidOfPolygons(widget.cachedZonePolygons);
+      final fallbackCenter = _centroidOfPolygons(widget.cachedZonePolygons) ??
+          (widget.existingPoints.isNotEmpty
+              ? widget.existingPoints.last.point
+              : null);
       _pinCenter = fallbackCenter ?? const LatLng(10.8231, 106.6297);
       _isManuallyMoved = !widget.startLiveGps;
+    }
+
+    if (widget.offlineMode) {
+      if (OfflineTileCache.instance.cachedRootPath != null) {
+        _offlineCachedTileProvider = OfflineAwareTileProvider(
+          cache: OfflineTileCache.instance,
+          layerId: OfflineTileCache.esriSatelliteLayerId,
+          offlineOnly: true,
+        );
+      } else {
+        unawaited(
+          OfflineTileCache.instance.ensureInitialized().then((dir) {
+            if (dir != null && mounted && _offlineCachedTileProvider == null) {
+              setState(() {
+                _offlineCachedTileProvider = OfflineAwareTileProvider(
+                  cache: OfflineTileCache.instance,
+                  layerId: OfflineTileCache.esriSatelliteLayerId,
+                  offlineOnly: true,
+                );
+              });
+            }
+          }),
+        );
+      }
     }
 
     if (widget.startLiveGps) {
@@ -362,7 +420,7 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
       if (mounted) {
         setState(() {
           _isSaving = false;
-          _errorText = e.toString().replaceAll('Exception: ', '');
+          _errorText = ApiService.friendlyErrorMessage(e);
         });
       }
     }
@@ -587,16 +645,32 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                         minZoom: 5.0,
                         maxZoom: 22.0,
                         onPositionChanged: (camera, hasGesture) {
+                          final zoomChanged =
+                              (camera.zoom - _currentZoom).abs() > 0.12;
                           if (hasGesture) {
                             setState(() {
                               _pinCenter = camera.center;
+                              _currentZoom = camera.zoom;
                               _isManuallyMoved = true;
+                            });
+                          } else if (zoomChanged) {
+                            setState(() {
+                              _currentZoom = camera.zoom;
                             });
                           }
                         },
                       ),
                       children: [
-                        if (!widget.offlineMode && widget.enableTileLayer)
+                        if (widget.offlineMode &&
+                            _offlineCachedTileProvider != null)
+                          TileLayer(
+                            urlTemplate: _esriSatelliteUrl,
+                            userAgentPackageName: _userAgent,
+                            tileProvider: _offlineCachedTileProvider,
+                            maxNativeZoom: 17,
+                            maxZoom: 22,
+                          )
+                        else if (!widget.offlineMode && widget.enableTileLayer)
                           TileLayer(
                             urlTemplate: _esriSatelliteUrl,
                             userAgentPackageName: _userAgent,
@@ -617,6 +691,65 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                                   ),
                                 )
                                 .toList(),
+                          ),
+                        if (widget.existingPoints.isNotEmpty)
+                          MarkerLayer(
+                            markers: [
+                              for (int i = 0; i < widget.existingPoints.length; i++)
+                                Marker(
+                                  point: widget.existingPoints[i].point,
+                                  width: 68,
+                                  height: 36,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 12,
+                                        height: 12,
+                                        decoration: BoxDecoration(
+                                          color: widget.existingPoints[i].isPending
+                                              ? AppColors.warningDot
+                                              : AppColors.botanical,
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: Colors.white,
+                                            width: 2,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 1),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.surface
+                                              .withValues(alpha: 0.88),
+                                          borderRadius: BorderRadius.circular(4),
+                                          border: Border.all(
+                                            color: AppColors.border,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          (widget.existingPoints[i].label ?? '')
+                                                  .trim()
+                                                  .isNotEmpty
+                                              ? widget.existingPoints[i].label!.trim()
+                                              : '#${i + 1}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppColors.inkPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
                           ),
                         if (_gpsAnchorCenter != null &&
                             _accuracyM != null &&
@@ -650,18 +783,20 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(color: AppColors.border),
                           ),
-                          child: const Row(
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(
+                              const Icon(
                                 Icons.grid_4x4_rounded,
                                 size: 14,
                                 color: AppColors.botanical,
                               ),
-                              SizedBox(width: 4),
+                              const SizedBox(width: 4),
                               Text(
-                                'Lưới tọa độ ngoại tuyến',
-                                style: TextStyle(
+                                widget.existingPoints.isNotEmpty
+                                    ? 'Ngoại tuyến · ${widget.existingPoints.length} điểm đã đo'
+                                    : 'Lưới tọa độ ngoại tuyến',
+                                style: const TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w600,
                                   color: AppColors.inkPrimary,
@@ -671,6 +806,55 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                           ),
                         ),
                       ),
+                    Positioned(
+                      bottom: 8,
+                      left: 8,
+                      child: Builder(
+                        builder: (_) {
+                          final scale = computeMapScaleBar(
+                            latitude: _pinCenter.latitude,
+                            zoom: _currentZoom,
+                          );
+                          return IgnorePointer(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.surface.withValues(alpha: 0.9),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: AppColors.border),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    scale.label,
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.inkPrimary,
+                                      fontFeatures: AppTheme.tabularFigures,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Container(
+                                    width: scale.barWidthPx,
+                                    height: 4,
+                                    decoration: BoxDecoration(
+                                      color: AppColors.botanical,
+                                      borderRadius: BorderRadius.circular(2),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                     IgnorePointer(
                       child: Center(
                         child: Container(

@@ -11,8 +11,10 @@ import '../models/survey_map.dart';
 import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
 import '../services/gps_session_collector.dart';
+import '../services/offline_tile_cache.dart';
 import '../theme/app_theme.dart';
 import '../utils/farmer_labels.dart';
+import '../utils/offline_geo_utils.dart';
 import '../utils/offline_soil_preview.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/offline_grid_layer.dart';
@@ -246,6 +248,15 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   bool _gpsAvailable = true;
   bool _continuousMovedHandled = false;
 
+  OfflineAwareTileProvider? _onlineSatProvider;
+  OfflineAwareTileProvider? _onlineStreetProvider;
+  OfflineAwareTileProvider? _offlineSatProvider;
+  bool _isPrecachingTiles = false;
+  bool _precacheCancelled = false;
+  int _precacheDone = 0;
+  int _precacheTotal = 0;
+  OfflineTileCacheStats? _tileCacheStats;
+
   @override
   void initState() {
     super.initState();
@@ -263,9 +274,119 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         _mapCenter = offlineCenter;
       }
     }
+    unawaited(_initOfflineTileCache());
     if (widget.autoLoadOnInit) {
       _loadZonesAndMap();
     }
+  }
+
+  Future<void> _initOfflineTileCache() async {
+    final dir = await OfflineTileCache.instance.ensureInitialized();
+    if (dir == null || !mounted) return;
+    final stats = await OfflineTileCache.instance.getStats();
+    if (!mounted) return;
+    setState(() {
+      _onlineSatProvider ??= OfflineAwareTileProvider(
+        cache: OfflineTileCache.instance,
+        layerId: OfflineTileCache.esriSatelliteLayerId,
+        offlineOnly: false,
+      );
+      _onlineStreetProvider ??= OfflineAwareTileProvider(
+        cache: OfflineTileCache.instance,
+        layerId: OfflineTileCache.osmStreetLayerId,
+        offlineOnly: false,
+      );
+      _offlineSatProvider ??= OfflineAwareTileProvider(
+        cache: OfflineTileCache.instance,
+        layerId: OfflineTileCache.esriSatelliteLayerId,
+        offlineOnly: true,
+      );
+      _tileCacheStats = stats;
+    });
+  }
+
+  Future<void> _precacheOfflineSatelliteTiles({
+    void Function(VoidCallback)? updateSheetState,
+  }) async {
+    if (_effectiveOfflineMode) {
+      _showSnack(
+        'Cần có kết nối Wi-Fi/4G để tải trước ảnh vệ tinh ngoại tuyến.',
+        backgroundColor: AppColors.warningDot,
+      );
+      return;
+    }
+    if (_isPrecachingTiles) return;
+    final center = _userLocation ?? _mapCenter;
+    setState(() {
+      _isPrecachingTiles = true;
+      _precacheCancelled = false;
+      _precacheDone = 0;
+      _precacheTotal = 0;
+    });
+    updateSheetState?.call(() {});
+
+    try {
+      final result = await OfflineTileCache.instance.precacheRegion(
+        center: center,
+        radiusMeters: 350.0,
+        minZoom: 15,
+        maxZoom: 17,
+        layerId: OfflineTileCache.esriSatelliteLayerId,
+        urlTemplate: _esriSatelliteUrl,
+        maxTiles: 240,
+        onProgress: (done, total) {
+          if (!mounted) return;
+          setState(() {
+            _precacheDone = done;
+            _precacheTotal = total;
+          });
+          updateSheetState?.call(() {});
+        },
+        isCancelled: () => _precacheCancelled || !mounted,
+      );
+      final stats = await OfflineTileCache.instance.getStats();
+      if (!mounted) return;
+      setState(() {
+        _isPrecachingTiles = false;
+        _tileCacheStats = stats;
+        _offlineSatProvider ??= OfflineAwareTileProvider(
+          cache: OfflineTileCache.instance,
+          layerId: OfflineTileCache.esriSatelliteLayerId,
+          offlineOnly: true,
+        );
+      });
+      updateSheetState?.call(() {});
+
+      if (result.cancelled) {
+        _showSnack('Đã hủy tải ảnh vệ tinh ngoại tuyến.');
+      } else if (result.availableTiles > 0) {
+        _showSnack(
+          'Đã tải sẵn ${result.availableTiles}/${result.totalTiles} ô ảnh vệ tinh (${stats.formattedSize}) để xem ngoại tuyến.',
+          backgroundColor: AppColors.botanical,
+        );
+      } else {
+        _showSnack(
+          'Không tải được ảnh vệ tinh. Hãy kiểm tra kết nối mạng và thử lại.',
+          isError: true,
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isPrecachingTiles = false);
+      updateSheetState?.call(() {});
+      _showSnack(ApiService.friendlyErrorMessage(e), isError: true);
+    }
+  }
+
+  Future<void> _clearOfflineSatelliteCache({
+    void Function(VoidCallback)? updateSheetState,
+  }) async {
+    await OfflineTileCache.instance.clearCache();
+    final stats = await OfflineTileCache.instance.getStats();
+    if (!mounted) return;
+    setState(() => _tileCacheStats = stats);
+    updateSheetState?.call(() {});
+    _showSnack('Đã xóa bộ nhớ đệm ảnh vệ tinh ngoại tuyến.');
   }
 
   @override
@@ -368,7 +489,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       }
       setState(() => _isLoadingMap = false);
       _showSnack(
-        'Không tải được bản đồ: ${e.toString().replaceAll('Exception: ', '')}',
+        ApiService.friendlyErrorMessage(e, fallback: 'Không tải được bản đồ.'),
         isError: true,
       );
     }
@@ -458,7 +579,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       }
       setState(() => _isLoadingMap = false);
       _showSnack(
-        'Không tải được bản đồ đất: ${e.toString().replaceAll('Exception: ', '')}',
+        ApiService.friendlyErrorMessage(e, fallback: 'Không tải được bản đồ đất.'),
         isError: true,
       );
     }
@@ -875,13 +996,20 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         }
       });
     } catch (e) {
-      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+      _showSnack(ApiService.friendlyErrorMessage(e), isError: true);
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
   Future<void> _triggerContinuousMeasure() async {
+    if (_effectiveOfflineMode) {
+      _showSnack(
+        'Chức năng đo tự động qua mạng cần kết nối Wi-Fi/4G. Hãy dùng «Đo Offline (BLE)».',
+        backgroundColor: AppColors.warningDot,
+      );
+      return;
+    }
     if (_isSubmitting) return;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1081,7 +1209,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         }
       });
     } catch (e) {
-      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+      _showSnack(ApiService.friendlyErrorMessage(e), isError: true);
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
@@ -1106,13 +1234,20 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         await _refreshSurveyAndBatches();
       }
     } catch (e) {
-      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+      _showSnack(ApiService.friendlyErrorMessage(e), isError: true);
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
   Future<void> _saveFixedDeviceLocation() async {
+    if (_effectiveOfflineMode) {
+      _showSnack(
+        'Chức năng lưu vị trí cắm cố định cần kết nối mạng.',
+        backgroundColor: AppColors.warningDot,
+      );
+      return;
+    }
     if (_isSubmitting) return;
     final activeDeviceId = widget.deviceId;
     if (activeDeviceId == null || activeDeviceId.isEmpty) {
@@ -1131,13 +1266,20 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       _showSnack('Đã lưu vị trí đặt máy cố định tại tâm bản đồ.');
       await _refreshSurveyAndBatches();
     } catch (e) {
-      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+      _showSnack(ApiService.friendlyErrorMessage(e), isError: true);
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
   Future<void> _rebuildBoundary() async {
+    if (_effectiveOfflineMode) {
+      _showSnack(
+        'Cập nhật viền khu đất lên máy chủ cần kết nối mạng.',
+        backgroundColor: AppColors.warningDot,
+      );
+      return;
+    }
     if (_isSubmitting) return;
     if (_selectedZoneId == null) {
       _showSnack(
@@ -1165,13 +1307,20 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       );
       await _refreshSurveyAndBatches();
     } catch (e) {
-      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+      _showSnack(ApiService.friendlyErrorMessage(e), isError: true);
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
   Future<bool> _setBoundaryLock(bool locked) async {
+    if (_effectiveOfflineMode) {
+      _showSnack(
+        'Khóa/mở khóa viền khu đất cần kết nối mạng.',
+        backgroundColor: AppColors.warningDot,
+      );
+      return false;
+    }
     if (_selectedZoneId == null || _isSubmitting) return false;
     setState(() => _isSubmitting = true);
     try {
@@ -1185,7 +1334,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       );
       return true;
     } catch (e) {
-      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+      _showSnack(ApiService.friendlyErrorMessage(e), isError: true);
       return false;
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
@@ -1193,6 +1342,13 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   }
 
   Future<void> _showCreateZoneDialog() async {
+    if (_effectiveOfflineMode) {
+      _showSnack(
+        'Tạo khu vực / lô mới cần kết nối mạng.',
+        backgroundColor: AppColors.warningDot,
+      );
+      return;
+    }
     final ctrl = TextEditingController();
     final name = await showDialog<String>(
       context: context,
@@ -1233,7 +1389,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       await _loadZonesAndMap();
       _showSnack('Đã tạo khu vực «${created.name}».');
     } catch (e) {
-      _showSnack(e.toString().replaceAll('Exception: ', ''), isError: true);
+      _showSnack(ApiService.friendlyErrorMessage(e), isError: true);
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
@@ -1389,18 +1545,21 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: AppColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          18,
-          12,
-          18,
-          MediaQuery.of(ctx).viewInsets.bottom + 20,
-        ),
-        child: SingleChildScrollView(
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            18,
+            12,
+            18,
+            MediaQuery.of(ctx).viewInsets.bottom + 20,
+          ),
+          child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1684,28 +1843,31 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                 ),
                 icon: const Icon(Icons.location_off_outlined, size: 20),
                 label: const Text('Gỡ vị trí'),
-                onPressed: () async {
-                  Navigator.of(ctx).pop();
-                  try {
-                    await ApiService.patchBatchLocation(
-                      batchId: pt.batchId,
-                      locationStatus: 'UNLOCATED',
-                    );
-                    _showSnack(
-                      'Đã chuyển điểm đo sang mục «${FarmerLabels.unlocatedTabTitle}».',
-                    );
-                    await _refreshSurveyAndBatches();
-                  } catch (e) {
-                    _showSnack(
-                      e.toString().replaceAll('Exception: ', ''),
-                      isError: true,
-                    );
-                  }
-                },
+                onPressed: _effectiveOfflineMode
+                    ? null
+                    : () async {
+                        Navigator.of(ctx).pop();
+                        try {
+                          await ApiService.patchBatchLocation(
+                            batchId: pt.batchId,
+                            locationStatus: 'UNLOCATED',
+                          );
+                          _showSnack(
+                            'Đã chuyển điểm đo sang mục «${FarmerLabels.unlocatedTabTitle}».',
+                          );
+                          await _refreshSurveyAndBatches();
+                        } catch (e) {
+                          _showSnack(
+                            ApiService.friendlyErrorMessage(e),
+                            isError: true,
+                          );
+                        }
+                      },
               ),
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -1748,18 +1910,21 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: AppColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          18,
-          12,
-          18,
-          MediaQuery.of(ctx).viewInsets.bottom + 20,
-        ),
-        child: SingleChildScrollView(
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            18,
+            12,
+            18,
+            MediaQuery.of(ctx).viewInsets.bottom + 20,
+          ),
+          child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1975,6 +2140,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           ),
         ),
       ),
+      ),
     );
   }
 
@@ -1982,69 +2148,104 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: AppColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
-        return StatefulBuilder(
-          builder: (sheetCtx, setSheetState) {
-            final int sampleCount = _surveyArea?.sampleCount ?? 0;
-            final bool canUseConcave = sampleCount >= 8;
-            final effectiveZoneId =
-                _zones.any((z) => z.id == _selectedZoneId)
-                    ? _selectedZoneId
-                    : null;
+        return SafeArea(
+          top: false,
+          child: StatefulBuilder(
+            builder: (sheetCtx, setSheetState) {
+              final bool isOffline = _effectiveOfflineMode;
+              final int sampleCount = _surveyArea?.sampleCount ?? 0;
+              final bool canUseConcave = sampleCount >= 8;
+              final effectiveZoneId =
+                  _zones.any((z) => z.id == _selectedZoneId)
+                      ? _selectedZoneId
+                      : null;
 
-            return Padding(
-              padding: EdgeInsets.fromLTRB(
-                18,
-                12,
-                18,
-                MediaQuery.of(sheetCtx).viewInsets.bottom + 20,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: AppColors.borderStrong,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.tune_rounded,
-                          color: AppColors.botanical,
-                          size: 22,
-                        ),
-                        const SizedBox(width: 8),
-                        const Expanded(
-                          child: Text(
-                            'Tùy chỉnh bản đồ',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.inkPrimary,
-                            ),
+              return Padding(
+                padding: EdgeInsets.fromLTRB(
+                  18,
+                  12,
+                  18,
+                  MediaQuery.of(sheetCtx).viewInsets.bottom + 20,
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: AppColors.borderStrong,
+                            borderRadius: BorderRadius.circular(999),
                           ),
                         ),
-                        IconButton(
-                          tooltip: 'Đóng',
-                          onPressed: () => Navigator.of(sheetCtx).pop(),
-                          icon: const Icon(Icons.close_rounded),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.tune_rounded,
+                            color: AppColors.botanical,
+                            size: 22,
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'Tùy chỉnh bản đồ',
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.inkPrimary,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Đóng',
+                            onPressed: () => Navigator.of(sheetCtx).pop(),
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                        ],
+                      ),
+                      if (isOffline) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppColors.warningBg,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: AppColors.warningBorder),
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(
+                                Icons.cloud_off_rounded,
+                                size: 18,
+                                color: AppColors.warningDot,
+                              ),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Đang ngoại tuyến — các thao tác cần kết nối máy chủ tạm khóa.',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.warningInk,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 12),
+                      const SizedBox(height: 12),
 
                     // 1. Chọn khu vực / Tạo lô mới & Ảnh vệ tinh
                     DropdownButtonFormField<int?>(
@@ -2104,12 +2305,16 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      onPressed: () {
-                        Navigator.of(sheetCtx).pop();
-                        _showCreateZoneDialog();
-                      },
+                      onPressed: isOffline
+                          ? null
+                          : () {
+                              Navigator.of(sheetCtx).pop();
+                              _showCreateZoneDialog();
+                            },
                       icon: const Icon(Icons.add_location_alt_outlined, size: 20),
-                      label: const Text('Tạo lô mới'),
+                      label: Text(
+                        isOffline ? 'Tạo lô mới (Cần có mạng)' : 'Tạo lô mới',
+                      ),
                     ),
                     const SizedBox(height: 6),
                     SwitchListTile.adaptive(
@@ -2137,6 +2342,127 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                         setState(() => _isSatellite = val);
                         setSheetState(() {});
                       },
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AppColors.canvas,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.download_for_offline_outlined,
+                                size: 20,
+                                color: AppColors.botanical,
+                              ),
+                              const SizedBox(width: 8),
+                              const Expanded(
+                                child: Text(
+                                  'Ảnh vệ tinh ngoại tuyến',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.inkPrimary,
+                                  ),
+                                ),
+                              ),
+                              if (_tileCacheStats != null &&
+                                  _tileCacheStats!.tileCount > 0)
+                                StatusPill(
+                                  label: _tileCacheStats!.formattedSize,
+                                  tone: StatusTone.optimal,
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _tileCacheStats != null &&
+                                    _tileCacheStats!.tileCount > 0
+                                ? 'Đã lưu ${_tileCacheStats!.tileCount} ô ảnh vệ tinh quanh vườn để xem khi mất sóng.'
+                                : 'Tải trước ảnh vệ tinh bán kính 350 m quanh vị trí hiện tại để thấy ảnh thật khi ra rẫy mất mạng.',
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              height: 1.35,
+                              color: AppColors.inkSecondary,
+                            ),
+                          ),
+                          if (_isPrecachingTiles) ...[
+                            const SizedBox(height: 10),
+                            LinearProgressIndicator(
+                              value: _precacheTotal > 0
+                                  ? (_precacheDone / _precacheTotal).clamp(0.0, 1.0)
+                                  : null,
+                              minHeight: 6,
+                              backgroundColor: AppColors.subtle,
+                              color: AppColors.botanical,
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _precacheTotal > 0
+                                        ? 'Đang tải $_precacheDone/$_precacheTotal ô ảnh...'
+                                        : 'Đang chuẩn bị tải ảnh...',
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.inkSecondary,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    _precacheCancelled = true;
+                                  },
+                                  child: const Text('Hủy'),
+                                ),
+                              ],
+                            ),
+                          ] else ...[
+                            const SizedBox(height: 10),
+                            ElevatedButton.icon(
+                              key: const Key('map-precache-tiles-btn'),
+                              style: ElevatedButton.styleFrom(
+                                minimumSize: const Size(double.infinity, 46),
+                                backgroundColor: AppColors.botanical,
+                                foregroundColor: Colors.white,
+                              ),
+                              onPressed: isOffline
+                                  ? null
+                                  : () => _precacheOfflineSatelliteTiles(
+                                        updateSheetState: setSheetState,
+                                      ),
+                              icon: const Icon(Icons.satellite_alt_rounded, size: 19),
+                              label: Text(
+                                isOffline
+                                    ? 'Tải ảnh vệ tinh (Cần có mạng)'
+                                    : 'Tải trước ảnh vệ tinh vùng này',
+                              ),
+                            ),
+                            if (_tileCacheStats != null &&
+                                _tileCacheStats!.tileCount > 0) ...[
+                              const SizedBox(height: 4),
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: AppColors.dangerInk,
+                                ),
+                                onPressed: () => _clearOfflineSatelliteCache(
+                                  updateSheetState: setSheetState,
+                                ),
+                                icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                                label: const Text('Xóa ảnh vệ tinh đã tải'),
+                              ),
+                            ],
+                          ],
+                        ],
+                      ),
                     ),
                     const Divider(height: 24),
 
@@ -2177,14 +2503,18 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                            onPressed: _isSubmitting
+                            onPressed: (_isSubmitting || isOffline)
                                 ? null
                                 : () {
                                     Navigator.of(sheetCtx).pop();
                                     _triggerContinuousMeasure();
                                   },
                             icon: const Icon(Icons.play_arrow_rounded, size: 22),
-                            label: const Text('Bắt đầu đo tự động tại chỗ'),
+                            label: Text(
+                              isOffline
+                                  ? 'Đo tự động tại chỗ (Cần mạng)'
+                                  : 'Bắt đầu đo tự động tại chỗ',
+                            ),
                           ),
                         ],
                       ),
@@ -2337,14 +2667,18 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        onPressed: _isSubmitting
+                        onPressed: (_isSubmitting || isOffline)
                             ? null
                             : () {
                                 Navigator.of(sheetCtx).pop();
                                 _saveFixedDeviceLocation();
                               },
                         icon: const Icon(Icons.push_pin_rounded, size: 20),
-                        label: const Text('Lưu vị trí cắm cố định'),
+                        label: Text(
+                          isOffline
+                              ? 'Lưu vị trí cắm cố định (Cần mạng)'
+                              : 'Lưu vị trí cắm cố định',
+                        ),
                       ),
                     ],
                     const SizedBox(height: 12),
@@ -2369,7 +2703,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                         ),
                       ),
                       value: _zoneSummary?.boundaryLocked == true,
-                      onChanged: (_selectedZoneId == null || _isSubmitting)
+                      onChanged: (_selectedZoneId == null || _isSubmitting || isOffline)
                           ? null
                           : (val) async {
                               final future = _setBoundaryLock(val);
@@ -2430,6 +2764,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                         ),
                       ),
                       onPressed: (_isSubmitting ||
+                              isOffline ||
                               _zoneSummary?.boundaryLocked == true)
                           ? null
                           : () {
@@ -2437,13 +2772,18 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                               _rebuildBoundary();
                             },
                       icon: const Icon(Icons.pentagon_outlined, size: 20),
-                      label: const Text('Cập nhật viền khu đất'),
+                      label: Text(
+                        isOffline
+                            ? 'Cập nhật viền khu đất (Cần mạng)'
+                            : 'Cập nhật viền khu đất',
+                      ),
                     ),
                   ],
                 ),
               ),
             );
-          },
+            },
+          ),
         );
       },
     );
@@ -2642,6 +2982,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: AppColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
@@ -2650,8 +2991,18 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         return StatefulBuilder(
           builder: (sheetCtx, setSheetState) {
             final area = _surveyArea;
-            final int sampleCount = area?.sampleCount ?? 0;
-            final double areaM2 = area?.areaM2 ?? 0.0;
+            final pendingBatches = _visiblePendingOfflineBatches();
+            final localPoints = <LatLng>[
+              ...(area != null ? area.points : widget.cachedSurveyPoints)
+                  .map((p) => LatLng(p.lat, p.lon)),
+              ...pendingBatches.map((b) => LatLng(b.lat!, b.lon!)),
+            ];
+            final localHull = computeOfflineSurveyHull(localPoints);
+            final int sampleCount =
+                area?.sampleCount ?? localPoints.length;
+            final double areaM2 = (area != null && area.areaM2 > 0)
+                ? area.areaM2
+                : localHull.areaM2;
             final metricInfo = FarmerLabels.metricInfo(_selectedMetric);
             final legend = metricInfo.legend;
 
@@ -3042,9 +3393,19 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     final List<OfflineBatchRecord> pendingBatches =
         _visiblePendingOfflineBatches();
     final outlierIds = area?.outlierBatchIds ?? const <int>[];
+    final localSurveyCoords = <LatLng>[
+      for (final pt in points) LatLng(pt.lat, pt.lon),
+      for (final b in pendingBatches) LatLng(b.lat!, b.lon!),
+    ];
+    final OfflineSurveyHull offlineHull =
+        (isOfflineCanvas || (pendingBatches.isNotEmpty && boundaryPolys.isEmpty))
+            ? computeOfflineSurveyHull(localSurveyCoords)
+            : const OfflineSurveyHull();
     final int sampleCount =
         area?.sampleCount ?? (points.length + pendingBatches.length);
-    final double areaM2 = area?.areaM2 ?? 0.0;
+    final double areaM2 = (area != null && area.areaM2 > 0)
+        ? area.areaM2
+        : offlineHull.areaM2;
     final MetricDisplayInfo metricInfo =
         FarmerLabels.metricInfo(_selectedMetric);
     final bool isMeasuring = _esp32Control?.isMeasuring == true;
@@ -3061,6 +3422,27 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
             )
             .toList(growable: false)
         : const <Polygon>[];
+
+    final offlineHullPolygons = offlineHull.hasPolygon
+        ? <Polygon>[
+            Polygon(
+              points: offlineHull.polygonRing,
+              color: AppColors.warningDot.withValues(alpha: 0.16),
+              borderColor: AppColors.warningDot,
+              borderStrokeWidth: 2.4,
+            ),
+          ]
+        : const <Polygon>[];
+
+    final offlineHullPolylines = offlineHull.hasPolyline
+        ? <Polyline>[
+            Polyline(
+              points: offlineHull.polyline,
+              color: AppColors.warningDot,
+              strokeWidth: 2.6,
+            ),
+          ]
+        : const <Polyline>[];
 
     final voronoiPolygons = <Polygon>[];
     for (final cell in voronoiCells) {
@@ -3117,17 +3499,32 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
             },
           ),
           children: [
-            if (isOfflineCanvas)
-              const OfflineGridLayer()
-            else if (widget.enableTileLayer)
+            if (isOfflineCanvas) ...[
+              const OfflineGridLayer(),
+              if (_offlineSatProvider != null && widget.enableTileLayer)
+                TileLayer(
+                  urlTemplate: _esriSatelliteUrl,
+                  userAgentPackageName: _userAgent,
+                  tileProvider: _offlineSatProvider,
+                  maxNativeZoom: 17,
+                  maxZoom: 22,
+                ),
+            ] else if (widget.enableTileLayer)
               TileLayer(
                 urlTemplate: _isSatellite ? _esriSatelliteUrl : _osmStreetUrl,
                 userAgentPackageName: _userAgent,
+                tileProvider: _isSatellite
+                    ? _onlineSatProvider
+                    : _onlineStreetProvider,
                 maxNativeZoom: _isSatellite ? 17 : 19,
                 maxZoom: 22,
               ),
             if (cachedZonePolygons.isNotEmpty)
               PolygonLayer(polygons: cachedZonePolygons),
+            if (offlineHullPolygons.isNotEmpty)
+              PolygonLayer(polygons: offlineHullPolygons),
+            if (offlineHullPolylines.isNotEmpty)
+              PolylineLayer(polylines: offlineHullPolylines),
             if (voronoiPolygons.isNotEmpty)
               PolygonLayer(polygons: voronoiPolygons),
             if (boundaryOverlayPolygons.isNotEmpty)

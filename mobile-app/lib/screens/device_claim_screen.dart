@@ -81,7 +81,7 @@ class _DeviceClaimScreenState extends State<DeviceClaimScreen> {
       Navigator.of(context).pop<OwnedDevice>(device);
     } catch (e) {
       if (!mounted) return;
-      final msg = e.toString().replaceAll('Exception: ', '');
+      final msg = ApiService.friendlyErrorMessage(e);
       setState(() {
         _errorText = msg;
         _scannerPaused = false;
