@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -21,12 +22,86 @@ from app.modules.geo_map.geometry import (
 )
 from app.modules.geo_map.schemas import MapCheckinRequest, MapCheckinResponse
 from app.modules.geo_map.survey_geometry import SurveyInputPoint, build_survey_area_geometry
+from app.modules.recommendations.service import evaluate_and_persist_single_record_ai_in_session
 from app.modules.soil_ai.models import AIEvaluation
 from app.modules.telemetry.models import SoilBatch, TelemetryRecord
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/map", tags=["Soil Geospatial Map"])
 
-SUPPORTED_METRICS = {"moisture", "temperature", "ec", "ph", "nitrogen", "phosphorus", "potassium"}
+SUPPORTED_METRICS = {
+    "health_score",
+    "moisture",
+    "temperature",
+    "ec",
+    "ph",
+    "nitrogen",
+    "phosphorus",
+    "potassium",
+}
+MAX_MAP_AI_BACKFILL_PER_REQUEST = 20
+
+_HEALTH_CODE_FALLBACK_LABELS = {
+    "TOT": "Đất phì nhiêu tốt",
+    "GOOD": "Đất phì nhiêu tốt",
+    "TRUNG_BINH": "Đất trung bình – Cần bổ sung cân đối",
+    "MODERATE": "Đất trung bình – Cần bổ sung cân đối",
+    "KEM": "Đất kém dinh dưỡng – Cần cải tạo",
+    "POOR": "Đất kém dinh dưỡng – Cần cải tạo",
+}
+
+
+def _serialize_ai_summary(eval_row: AIEvaluation) -> Dict[str, Any]:
+    snapshot = eval_row.payload_snapshot if isinstance(eval_row.payload_snapshot, dict) else {}
+    ai_eval = snapshot.get("ai_evaluation") if isinstance(snapshot.get("ai_evaluation"), dict) else {}
+    soil_health = ai_eval.get("soil_health") if isinstance(ai_eval.get("soil_health"), dict) else {}
+    soil_profile = ai_eval.get("soil_profile") if isinstance(ai_eval.get("soil_profile"), dict) else {}
+
+    code_upper = (eval_row.health_code or "").strip().upper()
+    fallback_label = _HEALTH_CODE_FALLBACK_LABELS.get(code_upper)
+    if fallback_label is None and eval_row.health_score is not None:
+        if eval_row.health_score >= 75:
+            fallback_label = _HEALTH_CODE_FALLBACK_LABELS["TOT"]
+        elif eval_row.health_score >= 45:
+            fallback_label = _HEALTH_CODE_FALLBACK_LABELS["TRUNG_BINH"]
+        else:
+            fallback_label = _HEALTH_CODE_FALLBACK_LABELS["KEM"]
+
+    health_label_vi = (
+        str(soil_health.get("label_vi")).strip()
+        if soil_health.get("label_vi")
+        else (fallback_label or eval_row.health_code)
+    )
+    profile_name = (
+        str(soil_profile.get("profile_name")).strip()
+        if soil_profile.get("profile_name")
+        else None
+    )
+    overall_title = (
+        str(ai_eval.get("overall_title")).strip()
+        if ai_eval.get("overall_title")
+        else (health_label_vi or profile_name)
+    )
+    overall_summary = (
+        str(ai_eval.get("overall_summary")).strip()
+        if ai_eval.get("overall_summary")
+        else None
+    )
+
+    return {
+        "evaluation_id": eval_row.id,
+        "health_code": eval_row.health_code,
+        "health_score": eval_row.health_score,
+        "health_label_vi": health_label_vi,
+        "soil_profile_code": eval_row.soil_profile_code,
+        "profile_name": profile_name,
+        "risk_level": eval_row.risk_level,
+        "overall_title": overall_title,
+        "overall_summary": overall_summary,
+        "recommended_crops": eval_row.recommended_crops,
+        "action_plan": eval_row.action_plan,
+    }
 
 
 @router.post(
@@ -408,28 +483,42 @@ def get_survey_area(
                 AIEvaluation.telemetry_id.in_(telemetry_ids),
                 AIEvaluation.owner_user_id == current_user.id,
             )
-            .distinct(AIEvaluation.telemetry_id)
             .order_by(AIEvaluation.telemetry_id, desc(AIEvaluation.created_at), desc(AIEvaluation.id))
             .all()
         )
-        eval_by_telemetry = {e.telemetry_id: e for e in tel_evals if e.telemetry_id is not None}
+        for e in tel_evals:
+            if e.telemetry_id is not None and e.telemetry_id not in eval_by_telemetry:
+                eval_by_telemetry[e.telemetry_id] = e
+
+    # Tự động chấm bù AI cho các điểm VALID (đã đồng bộ trước đó nhưng thiếu AIEvaluation)
+    weather_cache: Dict[Tuple[float, float], Dict[str, Any]] = {}
+    backfilled_count = 0
+    for _, rec in rows:
+        if backfilled_count >= MAX_MAP_AI_BACKFILL_PER_REQUEST:
+            break
+        if (
+            rec.id in eval_by_telemetry
+            or rec.data_quality != "VALID"
+            or rec.is_field_soil is not True
+        ):
+            continue
+        try:
+            created_eval = evaluate_and_persist_single_record_ai_in_session(
+                db,
+                rec,
+                weather_cache=weather_cache,
+            )
+            if created_eval is not None:
+                eval_by_telemetry[rec.id] = created_eval
+                backfilled_count += 1
+        except Exception as exc:
+            logger.warning("Map AI backfill failed for telemetry %s: %s", rec.id, exc)
+            db.rollback()
 
     survey_points: List[SurveyInputPoint] = []
     for batch, rec in rows:
         eval_row = eval_by_telemetry.get(rec.id)
-        ai_summary = (
-            {
-                "evaluation_id": eval_row.id,
-                "health_code": eval_row.health_code,
-                "health_score": eval_row.health_score,
-                "soil_profile_code": eval_row.soil_profile_code,
-                "risk_level": eval_row.risk_level,
-                "recommended_crops": eval_row.recommended_crops,
-                "action_plan": eval_row.action_plan,
-            }
-            if eval_row
-            else None
-        )
+        ai_summary = _serialize_ai_summary(eval_row) if eval_row else None
         measured_dt = batch.completed_at or rec.created_at
         survey_points.append(
             SurveyInputPoint(
@@ -452,6 +541,7 @@ def get_survey_area(
                 ai_summary=ai_summary,
                 environment_label=rec.environment_label,
                 point_label=rec.point_label or rec.location_label or f"Lô #{batch.id}",
+                data_quality=rec.data_quality,
             )
         )
 

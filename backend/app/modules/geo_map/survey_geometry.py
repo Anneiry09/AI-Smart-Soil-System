@@ -42,6 +42,7 @@ class SurveyInputPoint:
     environment_label: Optional[str] = None
     point_label: Optional[str] = None
     telemetry_record_id: Optional[int] = None
+    data_quality: Optional[str] = None
 
 
 def _parse_measured_at_ts(measured_at: Optional[str]) -> float:
@@ -218,6 +219,7 @@ def build_survey_area_geometry(
             "point_label": pt.point_label,
             "metrics": dict(pt.metrics) if pt.metrics is not None else {},
             "ai_summary": pt.ai_summary,
+            "data_quality": pt.data_quality,
             "is_outlier": (not is_low_acc) and (pt.batch_id in outlier_set),
             "excluded_low_accuracy": is_low_acc,
         }
@@ -346,9 +348,17 @@ def build_survey_area_geometry(
     for pt_meta, cell_geom in voronoi_entries:
         cell_geojson = _to_wgs84_geojson(cell_geom)
         if cell_geojson is not None:
+            if metric == "health_score":
+                cell_val = (
+                    pt_meta.ai_summary.get("health_score")
+                    if isinstance(pt_meta.ai_summary, dict)
+                    else None
+                )
+            else:
+                cell_val = pt_meta.metrics.get(metric) if pt_meta.metrics else None
             voronoi_cells_out.append({
                 "batch_id": pt_meta.batch_id,
-                "value": pt_meta.metrics.get(metric) if pt_meta.metrics else None,
+                "value": cell_val,
                 "geometry": cell_geojson,
             })
 

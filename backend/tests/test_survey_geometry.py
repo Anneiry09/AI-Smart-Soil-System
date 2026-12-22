@@ -286,7 +286,11 @@ def test_survey_geometry_accuracy_threshold_15m_vs_25m():
     assert by_id[3]["excluded_low_accuracy"] is False
 
 
-def test_api_get_survey_area_integration(client, db_session):
+def test_api_get_survey_area_integration(client, db_session, monkeypatch):
+    monkeypatch.setattr(
+        "app.modules.recommendations.service.get_weather_by_coords",
+        lambda lat, lon: {"humidity": 75.0, "rainfall": 0.0, "source": "mock"},
+    )
     now = datetime.now(timezone.utc)
     owner, auth_headers = create_auth_user(db_session, email="survey.owner@smartsoil.vn")
 
@@ -441,4 +445,175 @@ def test_api_get_survey_area_integration(client, db_session):
     assert ai_sum["health_code"] == "GOOD"
     assert ai_sum["health_score"] == 88.5
     assert ai_sum["soil_profile_code"] == "ALLUVIAL"
-    assert points_by_id[b2.id]["ai_summary"] is None
+    assert ai_sum["overall_title"]
+    assert ai_sum["health_label_vi"]
+    # b2 là mẫu VALID chưa có AIEvaluation -> tự động chấm bù khi tải bản đồ
+    assert points_by_id[b2.id]["ai_summary"] is not None
+    assert points_by_id[b2.id]["ai_summary"]["health_score"] is not None
+    assert points_by_id[b2.id]["data_quality"] == "VALID"
+
+
+def test_survey_geometry_health_score_metric_and_data_quality():
+    pts = [
+        SurveyInputPoint(
+            batch_id=1,
+            lat=10.8230,
+            lon=106.6290,
+            accuracy_m=4.0,
+            coord_source="gps_filtered",
+            measured_at="2026-12-22T01:00:00+00:00",
+            metrics={"moisture": 55.0},
+            ai_summary={"health_score": 84.0, "overall_title": "Đất phì nhiêu tốt"},
+            data_quality="VALID",
+        ),
+        SurveyInputPoint(
+            batch_id=2,
+            lat=10.8230,
+            lon=106.6291,
+            accuracy_m=4.0,
+            coord_source="gps_filtered",
+            measured_at="2026-12-22T01:05:00+00:00",
+            metrics={"moisture": 32.0},
+            ai_summary={"health_score": 52.0, "overall_title": "Đất trung bình"},
+            data_quality="VALID",
+        ),
+        SurveyInputPoint(
+            batch_id=3,
+            lat=10.8231,
+            lon=106.62905,
+            accuracy_m=4.0,
+            coord_source="gps_filtered",
+            measured_at="2026-12-22T01:10:00+00:00",
+            metrics={"moisture": 3.0},
+            ai_summary=None,
+            data_quality="AIR_IDLE",
+        ),
+    ]
+    res = build_survey_area_geometry(pts, buffer_m=1.5, metric="health_score")
+    vals_by_batch = {c["batch_id"]: c["value"] for c in res["voronoi_cells"]}
+    assert vals_by_batch == {1: 84.0, 2: 52.0, 3: None}
+    qual_by_batch = {p["batch_id"]: p["data_quality"] for p in res["points"]}
+    assert qual_by_batch == {1: "VALID", 2: "VALID", 3: "AIR_IDLE"}
+
+
+def test_api_survey_area_health_score_enriches_ai_summary_and_skips_air_idle_backfill(
+    client, db_session, monkeypatch
+):
+    weather_calls = []
+
+    def _mock_weather(lat: float, lon: float):
+        weather_calls.append((lat, lon))
+        return {"humidity": 76.0, "rainfall": 1.5, "source": "mock"}
+
+    monkeypatch.setattr("app.modules.recommendations.service.get_weather_by_coords", _mock_weather)
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    owner, auth_headers = create_auth_user(db_session, email="survey.ai.backfill@smartsoil.vn")
+    farm = Farm(owner_user_id=owner.id, name="Trang trại AI Map")
+    db_session.add(farm)
+    db_session.flush()
+    zone = Zone(farm_id=farm.id, name="Lô AI Map", crop_type="Sầu riêng")
+    db_session.add(zone)
+    db_session.flush()
+    device = Device(device_id="ESP32_SURVEY_AI_01", name="Probe AI", zone_id=zone.id, owner_user_id=owner.id, claimed_at=now)
+    db_session.add(device)
+    db_session.flush()
+
+    def _seed(seq, dx, dy, *, moisture=55.0, ec=700.0, ph=6.5, dq="VALID"):
+        lat, lon = _xy_to_latlon(dx, dy)
+        rec = TelemetryRecord(
+            device_id=device.device_id,
+            owner_user_id=owner.id,
+            zone_id=zone.id,
+            moisture=moisture,
+            temperature=27.0,
+            ec=ec,
+            ph=ph,
+            nitrogen=80.0 if ec > 0 else 0.0,
+            phosphorus=35.0 if ec > 0 else 0.0,
+            potassium=120.0 if ec > 0 else 0.0,
+            data_quality=dq,
+            is_field_soil=True,
+            latitude=lat,
+            longitude=lon,
+            point_label=f"Điểm {seq}",
+            created_at=now + timedelta(minutes=seq),
+        )
+        db_session.add(rec)
+        db_session.flush()
+        batch = SoilBatch(
+            device_id=device.device_id,
+            owner_user_id=owner.id,
+            control_epoch=0,
+            batch_seq=seq,
+            mode="SINGLE_BATCH",
+            zone_id=zone.id,
+            telemetry_record_id=rec.id,
+            sample_status="READY",
+            location_status="CONFIRMED",
+            lat=lat,
+            lon=lon,
+            accuracy_m=5.0,
+            coord_source="gps_filtered",
+            completed_at=now + timedelta(minutes=seq),
+        )
+        db_session.add(batch)
+        db_session.flush()
+        return batch, rec
+
+    # 1. Điểm cũ có AIEvaluation legacy (payload_snapshot=None)
+    b_legacy, r_legacy = _seed(1, 0.0, 0.0, moisture=30.0, ph=4.7)
+    db_session.add(
+        AIEvaluation(
+            telemetry_id=r_legacy.id,
+            device_id=device.device_id,
+            owner_user_id=owner.id,
+            health_code="KEM",
+            health_score=34.0,
+            soil_profile_code="ACID_POOR",
+            risk_level="HIGH",
+            payload_snapshot=None,
+            created_at=now + timedelta(minutes=1),
+        )
+    )
+    # 2. Điểm VALID đã đồng bộ trước đó nhưng thiếu AIEvaluation -> cần tự chấm bù
+    b_missing, r_missing = _seed(2, 8.0, 0.0, moisture=58.0, ph=6.6, ec=820.0)
+    # 3. Điểm AIR_IDLE (< 5% ẩm, EC/NPK=0) -> giữ trên bản đồ nhưng KHÔNG chấm AI
+    b_air, r_air = _seed(3, 4.0, 7.0, moisture=2.5, ec=0.0, ph=6.8, dq="AIR_IDLE")
+    db_session.commit()
+
+    resp = client.get(
+        "/api/v1/map/survey-area",
+        params={"zone_id": zone.id, "metric": "health_score"},
+        headers=auth_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["metric"] == "health_score"
+    pts_by_id = {p["batch_id"]: p for p in body["points"]}
+    cells_by_id = {c["batch_id"]: c for c in body["voronoi_cells"]}
+
+    # Legacy row vẫn có fallback overall_title & health_label_vi rõ ràng
+    legacy_ai = pts_by_id[b_legacy.id]["ai_summary"]
+    assert legacy_ai["health_score"] == 34.0
+    assert legacy_ai["health_label_vi"]
+    assert legacy_ai["overall_title"]
+    assert cells_by_id[b_legacy.id]["value"] == 34.0
+
+    # Điểm VALID thiếu AI đã được chấm bù đầy đủ và lưu xuống DB
+    backfilled_ai = pts_by_id[b_missing.id]["ai_summary"]
+    assert backfilled_ai is not None
+    assert backfilled_ai["health_score"] is not None
+    assert backfilled_ai["overall_title"]
+    assert backfilled_ai["overall_summary"]
+    assert backfilled_ai["health_label_vi"]
+    assert cells_by_id[b_missing.id]["value"] == backfilled_ai["health_score"]
+    db_session.expire_all()
+    assert db_session.query(AIEvaluation).filter(AIEvaluation.telemetry_id == r_missing.id).count() == 1
+
+    # Điểm AIR_IDLE không chấm AI và mang đúng data_quality
+    assert pts_by_id[b_air.id]["ai_summary"] is None
+    assert pts_by_id[b_air.id]["data_quality"] == "AIR_IDLE"
+    assert cells_by_id[b_air.id]["value"] is None
+    assert db_session.query(AIEvaluation).filter(AIEvaluation.telemetry_id == r_air.id).count() == 0
+    assert len(weather_calls) == 1
