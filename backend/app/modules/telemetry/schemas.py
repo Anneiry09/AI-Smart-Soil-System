@@ -392,6 +392,9 @@ class OfflineSyncItemResult(BaseModel):
     telemetry_record_id: Optional[int] = None
     data_quality: Optional[str] = None
     location_status: Optional[str] = None
+    ai_health_score: Optional[float] = None
+    ai_health_code: Optional[str] = None
+    ai_overall_title: Optional[str] = None
     message: Optional[str] = None
 
 

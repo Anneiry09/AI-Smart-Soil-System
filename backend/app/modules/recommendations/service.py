@@ -261,8 +261,9 @@ def run_and_persist_ai_evaluation(
 def compute_ai_evaluation_for_single_record(
     db: Session,
     record: TelemetryRecord,
+    weather_cache: Optional[Dict[Tuple[float, float], Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Chạy SoilAIEvaluator độc lập cho đúng 1 bản ghi trung vị (dùng cho đồng bộ BLE offline)."""
+    """Chạy SoilAIEvaluator độc lập cho đúng 1 bản ghi trung vị (dùng cho đồng bộ BLE offline & backfill bản đồ)."""
     if record.is_field_soil is not True or record.data_quality != "VALID":
         return None
 
@@ -287,7 +288,14 @@ def compute_ai_evaluation_for_single_record(
             record.device_id,
             owner_user_id=record.owner_user_id,
         )
-    weather = get_weather_by_coords(lat, lon)
+
+    cache_key = (round(lat, 2), round(lon, 2))
+    if weather_cache is not None and cache_key in weather_cache:
+        weather = weather_cache[cache_key]
+    else:
+        weather = get_weather_by_coords(lat, lon)
+        if weather_cache is not None:
+            weather_cache[cache_key] = weather
 
     analysis_meta = {
         "device_id": record.device_id,
@@ -328,11 +336,76 @@ def compute_ai_evaluation_for_single_record(
     }
 
 
+def evaluate_and_persist_single_record_ai_in_session(
+    db: Session,
+    record: TelemetryRecord,
+    weather_cache: Optional[Dict[Tuple[float, float], Dict[str, Any]]] = None,
+) -> Optional[AIEvaluation]:
+    """
+    Chạy và lưu AIEvaluation ngay trong session hiện tại (idempotent theo telemetry_id),
+    giữ đúng thời điểm đo gốc (record.created_at) để không ghi đè chẩn đoán Online mới hơn.
+    """
+    existing = (
+        db.query(AIEvaluation)
+        .filter(AIEvaluation.telemetry_id == record.id)
+        .order_by(desc(AIEvaluation.created_at), desc(AIEvaluation.id))
+        .first()
+    )
+    if existing is not None:
+        return existing
+
+    computed = compute_ai_evaluation_for_single_record(
+        db,
+        record,
+        weather_cache=weather_cache,
+    )
+    if not computed:
+        return None
+
+    ai_res = computed["ai_evaluation"]
+    if ai_res.get("is_hardware_error"):
+        return None
+
+    soil_health = ai_res.get("soil_health") or {}
+    soil_profile = ai_res.get("soil_profile") or {}
+    anomaly = ai_res.get("anomaly_detection") or {}
+
+    eval_created_at = record.created_at
+    if eval_created_at is None:
+        eval_created_at = datetime.now(timezone.utc)
+    elif eval_created_at.tzinfo is None:
+        eval_created_at = eval_created_at.replace(tzinfo=timezone.utc)
+
+    eval_row = AIEvaluation(
+        telemetry_id=record.id,
+        device_id=record.device_id,
+        owner_user_id=record.owner_user_id,
+        model_a_version=soil_health.get("model_version"),
+        model_b_version=ai_res.get("model_b_version", "rf-crop-v1.0"),
+        health_code=str(soil_health.get("code", "UNKNOWN")),
+        health_score=soil_health.get("health_score"),
+        soil_profile_code=soil_profile.get("profile_code"),
+        risk_level=ai_res.get("risk_level"),
+        is_anomaly=bool(anomaly.get("is_anomaly", False)),
+        weather_snapshot=computed["weather"],
+        shap_explanation=ai_res.get("shap_top_factors") or soil_health.get("top_influencing_factors"),
+        recommended_crops=ai_res.get("crop_recommendations"),
+        action_plan=ai_res.get("action_plan"),
+        payload_snapshot=computed,
+        created_at=eval_created_at,
+    )
+    db.add(eval_row)
+    db.commit()
+    db.refresh(eval_row)
+    return eval_row
+
+
 def evaluate_and_persist_single_record_ai(
     telemetry_id: int,
     device_id: str,
     db_bind: Any,
     owner_user_id: int,
+    weather_cache: Optional[Dict[Tuple[float, float], Dict[str, Any]]] = None,
 ) -> bool:
     """
     Chạy và lưu AIEvaluation cho 1 bản ghi offline đơn lẻ theo thời điểm đo gốc (record.created_at),
@@ -353,45 +426,12 @@ def evaluate_and_persist_single_record_ai(
             if record is None:
                 return False
 
-            computed = compute_ai_evaluation_for_single_record(db, record)
-            if not computed:
-                return False
-
-            ai_res = computed["ai_evaluation"]
-            if ai_res.get("is_hardware_error"):
-                return False
-
-            soil_health = ai_res.get("soil_health") or {}
-            soil_profile = ai_res.get("soil_profile") or {}
-            anomaly = ai_res.get("anomaly_detection") or {}
-
-            eval_created_at = record.created_at
-            if eval_created_at is None:
-                eval_created_at = datetime.now(timezone.utc)
-            elif eval_created_at.tzinfo is None:
-                eval_created_at = eval_created_at.replace(tzinfo=timezone.utc)
-
-            eval_row = AIEvaluation(
-                telemetry_id=record.id,
-                device_id=record.device_id,
-                owner_user_id=owner_user_id,
-                model_a_version=soil_health.get("model_version"),
-                model_b_version=ai_res.get("model_b_version", "rf-crop-v1.0"),
-                health_code=str(soil_health.get("code", "UNKNOWN")),
-                health_score=soil_health.get("health_score"),
-                soil_profile_code=soil_profile.get("profile_code"),
-                risk_level=ai_res.get("risk_level"),
-                is_anomaly=bool(anomaly.get("is_anomaly", False)),
-                weather_snapshot=computed["weather"],
-                shap_explanation=ai_res.get("shap_top_factors") or soil_health.get("top_influencing_factors"),
-                recommended_crops=ai_res.get("crop_recommendations"),
-                action_plan=ai_res.get("action_plan"),
-                payload_snapshot=computed,
-                created_at=eval_created_at,
+            eval_row = evaluate_and_persist_single_record_ai_in_session(
+                db,
+                record,
+                weather_cache=weather_cache,
             )
-            db.add(eval_row)
-            db.commit()
-            return True
+            return eval_row is not None
         except Exception as exc:
             logger.warning("Offline single-record AI evaluation failed for telemetry %s: %s", telemetry_id, exc)
             db.rollback()
@@ -403,10 +443,12 @@ def run_sequential_offline_ai_evaluations(
     db_bind: Any,
 ) -> None:
     """Chạy tuần tự các lượt đánh giá AI đơn điểm trên 1 luồng để bảo vệ CPU trên VPS."""
+    weather_cache: Dict[Tuple[float, float], Dict[str, Any]] = {}
     for telemetry_id, device_id, owner_user_id in items:
         evaluate_and_persist_single_record_ai(
             telemetry_id=telemetry_id,
             device_id=device_id,
             db_bind=db_bind,
             owner_user_id=owner_user_id,
+            weather_cache=weather_cache,
         )

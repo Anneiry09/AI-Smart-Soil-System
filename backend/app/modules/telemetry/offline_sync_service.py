@@ -4,14 +4,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from fastapi import BackgroundTasks
-from sqlalchemy import func
+from sqlalchemy import desc, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.auth.models import User
 from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
 from app.modules.farms.models import Device, Farm, Zone
-from app.modules.recommendations.service import run_sequential_offline_ai_evaluations
+from app.modules.recommendations.service import evaluate_and_persist_single_record_ai_in_session
+from app.modules.soil_ai.models import AIEvaluation
 from app.modules.telemetry.control_service import (
     MAX_AUTO_GPS_ACCURACY_M,
     _median_optional,
@@ -29,6 +30,25 @@ from app.modules.telemetry.schemas import (
 logger = logging.getLogger(__name__)
 
 
+def _extract_ai_sync_fields(
+    eval_row: Optional[AIEvaluation],
+) -> Tuple[Optional[float], Optional[str], Optional[str]]:
+    if eval_row is None:
+        return None, None, None
+    ai_eval = (eval_row.payload_snapshot or {}).get("ai_evaluation") or {}
+    soil_health = ai_eval.get("soil_health") or {}
+    title = (
+        ai_eval.get("overall_title")
+        or soil_health.get("label_vi")
+        or eval_row.health_code
+    )
+    return (
+        eval_row.health_score,
+        eval_row.health_code,
+        str(title) if title else None,
+    )
+
+
 def _resolve_existing_batch_result(
     db: Session,
     existing: SoilBatch,
@@ -37,6 +57,9 @@ def _resolve_existing_batch_result(
 ) -> OfflineSyncItemResult:
     if existing.owner_user_id == current_user.id:
         existing_quality: Optional[str] = None
+        ai_score: Optional[float] = None
+        ai_code: Optional[str] = None
+        ai_title: Optional[str] = None
         if existing.telemetry_record_id is not None:
             row = (
                 db.query(TelemetryRecord.data_quality)
@@ -45,6 +68,13 @@ def _resolve_existing_batch_result(
             )
             if row is not None:
                 existing_quality = row[0]
+            eval_row = (
+                db.query(AIEvaluation)
+                .filter(AIEvaluation.telemetry_id == existing.telemetry_record_id)
+                .order_by(desc(AIEvaluation.created_at), desc(AIEvaluation.id))
+                .first()
+            )
+            ai_score, ai_code, ai_title = _extract_ai_sync_fields(eval_row)
         return OfflineSyncItemResult(
             client_batch_uuid=batch_uuid,
             status="DUPLICATE_IGNORED",
@@ -52,6 +82,9 @@ def _resolve_existing_batch_result(
             telemetry_record_id=existing.telemetry_record_id,
             data_quality=existing_quality,
             location_status=existing.location_status,
+            ai_health_score=ai_score,
+            ai_health_code=ai_code,
+            ai_overall_title=ai_title,
             message="Lô đo đã được đồng bộ trước đó.",
         )
 
@@ -89,7 +122,8 @@ def _sync_single_offline_batch(
     db: Session,
     item: OfflineBatchSyncItem,
     current_user: User,
-) -> Tuple[OfflineSyncItemResult, Optional[Tuple[int, str, int]]]:
+    weather_cache: Optional[Dict[Tuple[float, float], Dict[str, Any]]] = None,
+) -> OfflineSyncItemResult:
     now = datetime.now(timezone.utc)
     batch_uuid = item.client_batch_uuid
     measured_at_utc = _normalize_utc(item.measured_at)
@@ -102,7 +136,7 @@ def _sync_single_offline_batch(
             .first()
         )
         if existing is not None:
-            return _resolve_existing_batch_result(db, existing, current_user, batch_uuid), None
+            return _resolve_existing_batch_result(db, existing, current_user, batch_uuid)
 
         # 2. Khóa Device (SELECT ... FOR UPDATE) và xác thực quyền sở hữu
         device = (
@@ -113,13 +147,10 @@ def _sync_single_offline_batch(
         )
         if device is None or not device.is_active or device.owner_user_id != current_user.id:
             db.rollback()
-            return (
-                OfflineSyncItemResult(
-                    client_batch_uuid=batch_uuid,
-                    status="REJECTED_OWNERSHIP",
-                    message="Thiết bị không tồn tại, đã bị khóa hoặc không thuộc quyền sở hữu của bạn.",
-                ),
-                None,
+            return OfflineSyncItemResult(
+                client_batch_uuid=batch_uuid,
+                status="REJECTED_OWNERSHIP",
+                message="Thiết bị không tồn tại, đã bị khóa hoặc không thuộc quyền sở hữu của bạn.",
             )
 
         # 3. Xác thực quyền sở hữu Zone (nếu có)
@@ -138,13 +169,10 @@ def _sync_single_offline_batch(
             zone = zone_q.first()
             if zone is None:
                 db.rollback()
-                return (
-                    OfflineSyncItemResult(
-                        client_batch_uuid=batch_uuid,
-                        status="REJECTED_ZONE",
-                        message="Khu vực (zone) không hợp lệ hoặc không thuộc quyền sở hữu của bạn.",
-                    ),
-                    None,
+                return OfflineSyncItemResult(
+                    client_batch_uuid=batch_uuid,
+                    status="REJECTED_ZONE",
+                    message="Khu vực (zone) không hợp lệ hoặc không thuộc quyền sở hữu của bạn.",
                 )
             resolved_zone_id = zone.id
 
@@ -348,22 +376,37 @@ def _sync_single_offline_batch(
 
         db.commit()
 
-        ai_target: Optional[Tuple[int, str, int]] = (
-            (median_rec.id, device.device_id, current_user.id)
-            if batch_quality == "VALID" and is_field_soil
-            else None
-        )
-        return (
-            OfflineSyncItemResult(
-                client_batch_uuid=batch_uuid,
-                status="SYNCED",
-                batch_id=batch.id,
-                telemetry_record_id=median_rec.id,
-                data_quality=batch_quality,
-                location_status=location_status,
-                message="Đồng bộ lô đo offline thành công.",
-            ),
-            ai_target,
+        ai_score: Optional[float] = None
+        ai_code: Optional[str] = None
+        ai_title: Optional[str] = None
+        if batch_quality == "VALID" and is_field_soil:
+            try:
+                eval_row = evaluate_and_persist_single_record_ai_in_session(
+                    db,
+                    median_rec,
+                    weather_cache=weather_cache,
+                )
+                ai_score, ai_code, ai_title = _extract_ai_sync_fields(eval_row)
+            except Exception as ai_exc:
+                logger.warning(
+                    "Synchronous offline AI evaluation failed for telemetry %s (batch %s already committed): %s",
+                    median_rec.id,
+                    batch.id,
+                    ai_exc,
+                )
+                db.rollback()
+
+        return OfflineSyncItemResult(
+            client_batch_uuid=batch_uuid,
+            status="SYNCED",
+            batch_id=batch.id,
+            telemetry_record_id=median_rec.id,
+            data_quality=batch_quality,
+            location_status=location_status,
+            ai_health_score=ai_score,
+            ai_health_code=ai_code,
+            ai_overall_title=ai_title,
+            message="Đồng bộ lô đo offline thành công.",
         )
 
     except IntegrityError as exc:
@@ -374,26 +417,20 @@ def _sync_single_offline_batch(
             .first()
         )
         if existing is not None:
-            return _resolve_existing_batch_result(db, existing, current_user, batch_uuid), None
+            return _resolve_existing_batch_result(db, existing, current_user, batch_uuid)
         logger.warning("Offline sync IntegrityError for batch %s: %s", batch_uuid, exc)
-        return (
-            OfflineSyncItemResult(
-                client_batch_uuid=batch_uuid,
-                status="FAILED",
-                message="Lỗi ràng buộc dữ liệu khi đồng bộ lô đo.",
-            ),
-            None,
+        return OfflineSyncItemResult(
+            client_batch_uuid=batch_uuid,
+            status="FAILED",
+            message="Lỗi ràng buộc dữ liệu khi đồng bộ lô đo.",
         )
     except Exception as exc:
         db.rollback()
         logger.warning("Offline sync failed for batch %s: %s", batch_uuid, exc)
-        return (
-            OfflineSyncItemResult(
-                client_batch_uuid=batch_uuid,
-                status="FAILED",
-                message="Lỗi hệ thống khi đồng bộ lô đo.",
-            ),
-            None,
+        return OfflineSyncItemResult(
+            client_batch_uuid=batch_uuid,
+            status="FAILED",
+            message="Lỗi hệ thống khi đồng bộ lô đo.",
         )
 
 
@@ -403,24 +440,20 @@ def sync_offline_batches(
     current_user: User,
     background_tasks: BackgroundTasks,
 ) -> OfflineSyncResponse:
-    """Đồng bộ idempotent danh sách lô đo BLE offline theo đúng thứ tự thời gian đo."""
+    """Đồng bộ idempotent danh sách lô đo BLE offline theo đúng thứ tự thời gian đo và chấm AI ngay."""
+    _ = background_tasks
     indexed = list(enumerate(payload.batches))
     indexed.sort(key=lambda pair: (_normalize_utc(pair[1].measured_at), pair[0]))
 
     results_by_idx: List[Optional[OfflineSyncItemResult]] = [None] * len(payload.batches)
-    ai_targets: List[Tuple[int, str, int]] = []
+    weather_cache: Dict[Tuple[float, float], Dict[str, Any]] = {}
 
     for orig_idx, item in indexed:
-        res, ai_target = _sync_single_offline_batch(db, item, current_user)
-        results_by_idx[orig_idx] = res
-        if ai_target is not None:
-            ai_targets.append(ai_target)
-
-    if ai_targets:
-        background_tasks.add_task(
-            run_sequential_offline_ai_evaluations,
-            ai_targets,
-            db.get_bind(),
+        results_by_idx[orig_idx] = _sync_single_offline_batch(
+            db,
+            item,
+            current_user,
+            weather_cache=weather_cache,
         )
 
     ordered_results: List[OfflineSyncItemResult] = [r for r in results_by_idx if r is not None]

@@ -458,17 +458,20 @@ def test_offline_sync_sorts_batches_chronologically_and_validates_raw_samples_bo
     user, headers = create_auth_user(db_session, email="chrono@smartsoil.vn", role="USER")
     dev, _ = seed_devices_for_user(db_session, user, "ESP32_OFF_CHRONO")["ESP32_OFF_CHRONO"]
 
-    # Bắt thứ tự ai_targets truyền vào run_sequential_offline_ai_evaluations
+    # Bắt thứ tự chấm AI đồng bộ trong offline_sync_service
     captured_ai_order: list[int] = []
     from app.modules.recommendations import service as rec_service
 
-    orig_runner = rec_service.run_sequential_offline_ai_evaluations
+    orig_eval = rec_service.evaluate_and_persist_single_record_ai_in_session
 
-    def _spy_runner(items, db_bind):
-        captured_ai_order.extend([tid for tid, _did, _uid in items])
-        return orig_runner(items, db_bind)
+    def _spy_eval(db, record, weather_cache=None):
+        captured_ai_order.append(record.id)
+        return orig_eval(db, record, weather_cache=weather_cache)
 
-    monkeypatch.setattr("app.modules.telemetry.offline_sync_service.run_sequential_offline_ai_evaluations", _spy_runner)
+    monkeypatch.setattr(
+        "app.modules.telemetry.offline_sync_service.evaluate_and_persist_single_record_ai_in_session",
+        _spy_eval,
+    )
 
     now = datetime.now(timezone.utc).replace(microsecond=0)
     t2 = now - timedelta(hours=1)
@@ -660,3 +663,108 @@ def test_offline_sync_median_quality_not_poisoned_and_air_idle_appears_on_map(cl
     assert r_noisy["telemetry_record_id"] in geo_rec_ids
     assert r_air["telemetry_record_id"] in geo_rec_ids
     assert r_hw["telemetry_record_id"] not in geo_rec_ids
+
+
+def test_offline_sync_evaluates_ai_synchronously_caches_weather_and_returns_ai_fields(
+    client, db_session, monkeypatch
+):
+    user, headers = create_auth_user(db_session, email="sync-ai-now@smartsoil.vn", role="USER")
+    dev, _ = seed_devices_for_user(db_session, user, "ESP32_SYNC_AI_01")["ESP32_SYNC_AI_01"]
+    farm, zone = _create_farm_and_zone(db_session, user.id, farm_name="Farm Sync AI", zone_name="Zone Sync AI")
+
+    weather_calls = []
+
+    def _counting_weather(lat: float, lon: float):
+        weather_calls.append((lat, lon))
+        return {"humidity": 75.0, "rainfall": 0.0, "source": "mock"}
+
+    monkeypatch.setattr("app.modules.recommendations.service.get_weather_by_coords", _counting_weather)
+
+    t0 = (datetime.now(timezone.utc) - timedelta(minutes=25)).replace(microsecond=0)
+    uuid1 = str(uuid.uuid4())
+    uuid2 = str(uuid.uuid4())
+    payload = {
+        "batches": [
+            {
+                "client_batch_uuid": uuid1,
+                "device_id": dev.device_id,
+                "farm_id": farm.id,
+                "zone_id": zone.id,
+                "measured_at": t0.isoformat(),
+                "latitude": 10.8231,
+                "longitude": 106.6291,
+                "accuracy_m": 6.0,
+                "coord_source": "gps_filtered",
+                "point_label": "Điểm tốt",
+                "raw_samples": _make_valid_raw_samples(5, base_moisture=58.0, base_ph=6.5, base_ec=800.0),
+            },
+            {
+                "client_batch_uuid": uuid2,
+                "device_id": dev.device_id,
+                "farm_id": farm.id,
+                "zone_id": zone.id,
+                "measured_at": (t0 + timedelta(minutes=2)).isoformat(),
+                "latitude": 10.8233,
+                "longitude": 106.6294,
+                "accuracy_m": 6.0,
+                "coord_source": "gps_filtered",
+                "point_label": "Điểm chua",
+                "raw_samples": _make_valid_raw_samples(5, base_moisture=30.0, base_ph=4.6, base_ec=1900.0),
+            },
+        ]
+    }
+
+    res = client.post("/api/v1/telemetry/offline-sync", json=payload, headers=headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["synced"] == 2
+    assert len(weather_calls) == 1
+
+    for item in body["results"]:
+        assert item["ai_health_score"] is not None
+        assert item["ai_health_code"] in {"TOT", "TRUNG_BINH", "KEM"}
+        assert isinstance(item["ai_overall_title"], str) and len(item["ai_overall_title"].strip()) > 0
+
+    # Gửi lại trùng UUID -> DUPLICATE_IGNORED vẫn giữ ai_health_score và không nhân bản AIEvaluation
+    res_dup = client.post("/api/v1/telemetry/offline-sync", json={"batches": [payload["batches"][0]]}, headers=headers)
+    assert res_dup.status_code == 200
+    dup_item = res_dup.json()["results"][0]
+    assert dup_item["status"] == "DUPLICATE_IGNORED"
+    assert dup_item["ai_health_score"] == body["results"][0]["ai_health_score"]
+    db_session.expire_all()
+    assert db_session.query(AIEvaluation).filter(AIEvaluation.device_id == dev.device_id).count() == 2
+
+
+def test_offline_sync_ai_exception_does_not_rollback_synced_batch(client, db_session, monkeypatch):
+    user, headers = create_auth_user(db_session, email="sync-ai-fail@smartsoil.vn", role="USER")
+    dev, _ = seed_devices_for_user(db_session, user, "ESP32_SYNC_AI_ERR")["ESP32_SYNC_AI_ERR"]
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("AI model failure")
+
+    monkeypatch.setattr("app.modules.recommendations.service.compute_ai_evaluation_for_single_record", _boom)
+
+    t0 = (datetime.now(timezone.utc) - timedelta(minutes=10)).replace(microsecond=0)
+    res = client.post(
+        "/api/v1/telemetry/offline-sync",
+        json={
+            "batches": [
+                {
+                    "client_batch_uuid": str(uuid.uuid4()),
+                    "device_id": dev.device_id,
+                    "measured_at": t0.isoformat(),
+                    "raw_samples": _make_valid_raw_samples(5),
+                }
+            ]
+        },
+        headers=headers,
+    )
+    assert res.status_code == 200
+    item = res.json()["results"][0]
+    assert item["status"] == "SYNCED"
+    assert item["telemetry_record_id"] is not None
+    assert item["ai_health_score"] is None
+    db_session.expire_all()
+    assert db_session.query(SoilBatch).filter(SoilBatch.id == item["batch_id"]).count() == 1
+    assert db_session.query(TelemetryRecord).filter(TelemetryRecord.id == item["telemetry_record_id"]).count() == 1
+    assert db_session.query(AIEvaluation).filter(AIEvaluation.device_id == dev.device_id).count() == 0

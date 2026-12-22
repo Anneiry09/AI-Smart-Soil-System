@@ -283,3 +283,67 @@ def test_late_offline_ai_preserves_measured_at_and_does_not_override_newer_onlin
     )
     assert latest is not None
     assert latest.id == online_eval.id
+
+
+def test_single_record_ai_in_session_caches_weather_and_is_idempotent(
+    db_session, monkeypatch, seeded_user_and_device
+):
+    from app.modules.recommendations.service import evaluate_and_persist_single_record_ai_in_session
+
+    user, dev = seeded_user_and_device
+    weather_calls = []
+
+    def _mock_weather(lat: float, lon: float):
+        weather_calls.append((lat, lon))
+        return {"humidity": 74.0, "rainfall": 2.0, "source": "mock"}
+
+    monkeypatch.setattr("app.modules.recommendations.service.get_weather_by_coords", _mock_weather)
+
+    t0 = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+    rec1 = TelemetryRecord(
+        device_id=dev.device_id,
+        owner_user_id=user.id,
+        moisture=52.0,
+        temperature=27.0,
+        ec=760.0,
+        ph=6.4,
+        nitrogen=95.0,
+        phosphorus=40.0,
+        potassium=140.0,
+        data_quality="VALID",
+        is_field_soil=True,
+        latitude=10.8231,
+        longitude=106.6297,
+        created_at=t0,
+    )
+    rec2 = TelemetryRecord(
+        device_id=dev.device_id,
+        owner_user_id=user.id,
+        moisture=38.0,
+        temperature=28.0,
+        ec=620.0,
+        ph=5.1,
+        nitrogen=50.0,
+        phosphorus=20.0,
+        potassium=80.0,
+        data_quality="VALID",
+        is_field_soil=True,
+        latitude=10.8234,  # cùng ô lưới 0.01 độ (~30m)
+        longitude=106.6299,
+        created_at=t0 + timedelta(minutes=3),
+    )
+    db_session.add_all([rec1, rec2])
+    db_session.commit()
+    db_session.refresh(rec1)
+    db_session.refresh(rec2)
+
+    weather_cache = {}
+    ev1 = evaluate_and_persist_single_record_ai_in_session(db_session, rec1, weather_cache=weather_cache)
+    ev2 = evaluate_and_persist_single_record_ai_in_session(db_session, rec2, weather_cache=weather_cache)
+    ev1_again = evaluate_and_persist_single_record_ai_in_session(db_session, rec1, weather_cache=weather_cache)
+
+    assert ev1 is not None and ev1.health_score is not None
+    assert ev2 is not None and ev2.health_score is not None
+    assert ev1_again is not None and ev1_again.id == ev1.id
+    assert len(weather_calls) == 1
+    assert db_session.query(AIEvaluation).filter(AIEvaluation.device_id == dev.device_id).count() == 2
