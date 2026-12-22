@@ -416,8 +416,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // PolygonLayer connecting the 4 pending points must exist
-      expect(find.byType(PolygonLayer), findsOneWidget);
+      // PolygonLayer connecting the 4 pending points (Voronoi cells + boundary) must exist
+      expect(find.byType(PolygonLayer), findsWidgets);
+      final totalPolygons = tester
+          .widgetList<PolygonLayer>(find.byType(PolygonLayer))
+          .fold<int>(0, (sum, layer) => sum + layer.polygons.length);
+      expect(totalPolygons, greaterThanOrEqualTo(4));
       // Summary chip must NOT show "0 m²"
       expect(find.textContaining('khoảng 0 m²'), findsNothing);
     });
