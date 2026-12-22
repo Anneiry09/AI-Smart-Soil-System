@@ -232,7 +232,23 @@ class FarmerLabels {
     'temperature',
   ];
 
+  static const List<String> mapMetricKeys = [
+    'health_score',
+    ...metricKeys,
+  ];
+
   static const Map<String, MetricDisplayInfo> _metrics = {
+    'health_score': MetricDisplayInfo(
+      key: 'health_score',
+      label: 'Sức khỏe đất (AI)',
+      unit: '/100',
+      extraNote: 'Tổng hợp đánh giá tình trạng đất của AI tại từng điểm đo',
+      legend: ThresholdLegendInfo(
+        goodRange: '75–100',
+        watchRange: '45–74',
+        actionRange: '< 45',
+      ),
+    ),
     'moisture': MetricDisplayInfo(
       key: 'moisture',
       label: 'Độ ẩm',

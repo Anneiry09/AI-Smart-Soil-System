@@ -190,6 +190,15 @@ void main() {
 
       expect(FarmerLabels.metricInfo('temperature').label, 'Nhiệt độ');
       expect(FarmerLabels.metricInfo('temperature').unit, '°C');
+
+      expect(FarmerLabels.mapMetricKeys.first, 'health_score');
+      expect(FarmerLabels.mapMetricKeys.length, 8);
+      final aiMetric = FarmerLabels.metricInfo('health_score');
+      expect(aiMetric.label, 'Sức khỏe đất (AI)');
+      expect(aiMetric.unit, '/100');
+      expect(aiMetric.legend.goodRange, '75–100');
+      expect(aiMetric.legend.watchRange, '45–74');
+      expect(aiMetric.legend.actionRange, '< 45');
     });
 
     test('ngưỡng 3 mức luôn có đủ biểu tượng ✓ Tốt, ! Theo dõi, ✕ Cần xử lý', () {

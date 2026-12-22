@@ -195,6 +195,7 @@ class SurveyPointData {
   final String? pointLabel;
   final Map<String, double?> metrics;
   final Map<String, dynamic>? aiSummary;
+  final String? dataQuality;
   final bool isOutlier;
   final bool excludedLowAccuracy;
 
@@ -210,11 +211,45 @@ class SurveyPointData {
     this.pointLabel,
     required this.metrics,
     this.aiSummary,
+    this.dataQuality,
     this.isOutlier = false,
     this.excludedLowAccuracy = false,
   });
 
   double? metricValue(String key) => metrics[key];
+
+  String? _aiString(String key) {
+    final raw = aiSummary?[key];
+    if (raw == null) return null;
+    final text = raw.toString().trim();
+    return text.isEmpty ? null : text;
+  }
+
+  double? get aiHealthScore => (aiSummary?['health_score'] as num?)?.toDouble();
+  String? get aiHealthCode => _aiString('health_code');
+  String? get aiRiskLevel => _aiString('risk_level');
+  String? get aiHealthLabelVi => _aiString('health_label_vi');
+  String? get aiProfileName => _aiString('profile_name');
+  String? get aiOverallTitle => _aiString('overall_title');
+  String? get aiOverallSummary => _aiString('overall_summary');
+
+  List<Map<String, dynamic>> get aiRecommendedCrops {
+    final raw = aiSummary?['recommended_crops'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList(growable: false);
+  }
+
+  List<Map<String, dynamic>> get aiActionPlan {
+    final raw = aiSummary?['action_plan'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList(growable: false);
+  }
 
   String get coordSourceLabelVi {
     switch (coordSource) {
@@ -249,6 +284,7 @@ class SurveyPointData {
       pointLabel: json['point_label']?.toString(),
       metrics: parsedMetrics,
       aiSummary: rawAi is Map ? Map<String, dynamic>.from(rawAi) : null,
+      dataQuality: json['data_quality']?.toString(),
       isOutlier: json['is_outlier'] == true,
       excludedLowAccuracy: json['excluded_low_accuracy'] == true,
     );

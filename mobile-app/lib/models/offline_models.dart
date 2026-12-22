@@ -289,6 +289,7 @@ Map<String, dynamic> _surveyPointToJson(SurveyPointData pt) => {
   'point_label': pt.pointLabel,
   'metrics': pt.metrics,
   'ai_summary': pt.aiSummary,
+  'data_quality': pt.dataQuality,
   'is_outlier': pt.isOutlier,
   'excluded_low_accuracy': pt.excludedLowAccuracy,
 };

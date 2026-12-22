@@ -173,13 +173,66 @@ class OfflineAgronomicPreview {
   final String disclaimer;
   final String overallLabel;
   final StatusTone overallTone;
+  final double? estimatedHealthScore;
 
   const OfflineAgronomicPreview({
     required this.items,
     required this.disclaimer,
     required this.overallLabel,
     required this.overallTone,
+    this.estimatedHealthScore,
   });
+}
+
+/// Ước lượng điểm sức khỏe đất tạm thời (10..95) khi đang ngoại tuyến,
+/// đồng bộ thang phạt với fallback luật của `SoilAIEvaluator` trên Backend.
+/// Trả về `null` nếu độ ẩm < 5% (ngoài không khí / quá khô) hoặc thiếu chỉ số cơ bản.
+double? estimateOfflineHealthScore(Map<String, double?> calibrated) {
+  final moisture = calibrated['moisture'];
+  final ph = calibrated['ph'];
+  final ec = calibrated['ec'];
+  if (moisture == null || !moisture.isFinite || moisture < 5.0) {
+    return null;
+  }
+  if ((ph == null || !ph.isFinite) && (ec == null || !ec.isFinite)) {
+    return null;
+  }
+
+  final n = calibrated['nitrogen'];
+  final p = calibrated['phosphorus'];
+  final k = calibrated['potassium'];
+  final ecVal = (ec != null && ec.isFinite) ? ec : 0.0;
+  final nVal = (n != null && n.isFinite) ? n : 0.0;
+  final pVal = (p != null && p.isFinite) ? p : 0.0;
+  final kVal = (k != null && k.isFinite) ? k : 0.0;
+
+  if (ecVal == 0.0 && nVal == 0.0 && pVal == 0.0 && kVal == 0.0) {
+    return null;
+  }
+
+  double score = 80.0;
+  if (ph != null && ph.isFinite && (ph < 5.5 || ph > 7.5)) {
+    score -= 20.0;
+  }
+  if (ec != null && ec.isFinite) {
+    if (ec >= 2000.0) {
+      score -= 35.0;
+    } else if (ec >= 1500.0) {
+      score -= 15.0;
+    }
+  }
+  if (moisture < 35.0 || moisture > 75.0) {
+    score -= 15.0;
+  }
+  if (n != null || p != null || k != null) {
+    if (nVal < 50.0 || pVal < 15.0 || kVal < 60.0) {
+      score -= 15.0;
+    }
+    if ((nVal + pVal + kVal) < 100.0) {
+      score -= 15.0;
+    }
+  }
+  return double.parse(score.clamp(10.0, 95.0).toStringAsFixed(1));
 }
 
 /// Đánh giá nông học cơ bản ngay khi ngoại tuyến (pH, Độ ẩm, EC) và luôn kèm khuyến cáo chờ AI.
@@ -354,5 +407,6 @@ OfflineAgronomicPreview evaluateBasicAgronomicPreview(
     disclaimer: kOfflineAgronomicDisclaimer,
     overallLabel: overallLabel,
     overallTone: overallTone,
+    estimatedHealthScore: estimateOfflineHealthScore(calibrated),
   );
 }

@@ -103,9 +103,20 @@ void main() {
             'ai_summary': {
               'health_score': 86.0,
               'health_code': 'TOT',
+              'health_label_vi': 'Đất phì nhiêu tốt',
               'soil_profile_code': 'DAT_TRUNG_TINH_TOT',
+              'profile_name': 'Đất trung tính giàu dinh dưỡng',
               'risk_level': 'LOW',
+              'overall_title': 'Đất khỏe, cân bằng ẩm và dinh dưỡng',
+              'overall_summary': 'Các chỉ số pH, độ ẩm và NPK nằm trong vùng thuận lợi.',
+              'recommended_crops': [
+                {'crop_vi': 'Lúa', 'confidence_percent': 88.5},
+              ],
+              'action_plan': [
+                {'title': 'Duy trì chế độ tưới', 'detail': 'Giữ độ ẩm 50–65%'},
+              ],
             },
+            'data_quality': 'VALID',
             'is_outlier': false,
             'excluded_low_accuracy': false,
           },
@@ -165,6 +176,16 @@ void main() {
       expect(survey.points.length, 3);
       expect(survey.points[0].metricValue('moisture'), 61.5);
       expect(survey.points[0].aiSummary?['health_score'], 86.0);
+      expect(survey.points[0].dataQuality, 'VALID');
+      expect(survey.points[0].aiHealthScore, 86.0);
+      expect(survey.points[0].aiHealthCode, 'TOT');
+      expect(survey.points[0].aiRiskLevel, 'LOW');
+      expect(survey.points[0].aiHealthLabelVi, 'Đất phì nhiêu tốt');
+      expect(survey.points[0].aiProfileName, 'Đất trung tính giàu dinh dưỡng');
+      expect(survey.points[0].aiOverallTitle, 'Đất khỏe, cân bằng ẩm và dinh dưỡng');
+      expect(survey.points[0].aiOverallSummary, contains('pH'));
+      expect(survey.points[0].aiRecommendedCrops.length, 1);
+      expect(survey.points[0].aiActionPlan.length, 1);
       expect(survey.points[1].isOutlier, isTrue);
       expect(survey.points[2].excludedLowAccuracy, isTrue);
       expect(survey.points[2].accuracyM, 19.5);
