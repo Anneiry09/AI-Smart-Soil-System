@@ -251,4 +251,152 @@ void main() {
       expect(find.byKey(const Key('map-summary-chip')), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'offline map renders per-point Voronoi polygons matching Green/Amber/Red point colors on default health_score layer',
+    (tester) async {
+      tester.view.physicalSize = const Size(400, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        AppToast.resetForTest();
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final t0 = DateTime.utc(2026, 12, 22, 8, 0);
+      OfflineBatchRecord makeBatch({
+        required String uuid,
+        required double lat,
+        required double lon,
+        required Map<String, double?> cal,
+      }) {
+        return OfflineBatchRecord(
+          clientBatchUuid: uuid,
+          userId: 7,
+          deviceId: 'ESP32_SOIL_01',
+          measuredAtUtc: t0,
+          lat: lat,
+          lon: lon,
+          accuracyM: 4.0,
+          coordSource: 'gps_filtered',
+          pointLabel: uuid,
+          rawSamples: [
+            OfflineRawSample(
+              moisture: cal['moisture']!,
+              temperature: 27.0,
+              ec: cal['ec']!,
+              ph: cal['ph']!,
+              nitrogen: cal['nitrogen'],
+              phosphorus: cal['phosphorus'],
+              potassium: cal['potassium'],
+              capturedAtUtc: t0,
+            ),
+          ],
+          calibratedPreview: cal,
+          status: OfflineBatchStatus.pending,
+          createdAtUtc: t0,
+          updatedAtUtc: t0,
+        );
+      }
+
+      // 1 điểm Tốt (Xanh), 1 điểm Trung bình (Vàng), 1 điểm Yếu (Đỏ)
+      final bGood = makeBatch(
+        uuid: 'b-good',
+        lat: 10.82300,
+        lon: 106.62900,
+        cal: const {
+          'moisture': 58.0,
+          'ph': 6.5,
+          'ec': 800.0,
+          'nitrogen': 80.0,
+          'phosphorus': 40.0,
+          'potassium': 120.0,
+        },
+      );
+      final bWarn = makeBatch(
+        uuid: 'b-warn',
+        lat: 10.82300,
+        lon: 106.62912,
+        cal: const {
+          'moisture': 55.0,
+          'ph': 5.1,
+          'ec': 800.0,
+          'nitrogen': 70.0,
+          'phosphorus': 35.0,
+          'potassium': 100.0,
+        },
+      );
+      final bDanger = makeBatch(
+        uuid: 'b-danger',
+        lat: 10.82312,
+        lon: 106.62906,
+        cal: const {
+          'moisture': 22.0,
+          'ph': 4.6,
+          'ec': 2400.0,
+          'nitrogen': 15.0,
+          'phosphorus': 8.0,
+          'potassium': 20.0,
+        },
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme(),
+          home: Scaffold(
+            body: SoilMapScreen(
+              deviceId: 'ESP32_SOIL_01',
+              embeddedInTab: true,
+              autoLoadOnInit: false,
+              enableTileLayer: false,
+              isOfflineMode: true,
+              pendingOfflineBatches: [bGood, bWarn, bDanger],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sức khỏe đất (AI)'), findsOneWidget);
+
+      final allPolygons = tester
+          .widgetList<PolygonLayer>(find.byType(PolygonLayer))
+          .expand((layer) => layer.polygons)
+          .toList();
+
+      bool hasRgb(Color target) => allPolygons.any(
+        (p) =>
+            p.color != null &&
+            p.color!.a > 0.3 &&
+            (p.color!.r - target.r).abs() < 0.02 &&
+            (p.color!.g - target.g).abs() < 0.02 &&
+            (p.color!.b - target.b).abs() < 0.02,
+      );
+
+      expect(hasRgb(AppColors.optimalDot), isTrue, reason: 'Phải có ô Voronoi màu xanh lá của điểm tốt');
+      expect(hasRgb(AppColors.warningDot), isTrue, reason: 'Phải có ô Voronoi màu vàng của điểm trung bình');
+      expect(hasRgb(AppColors.dangerDot), isTrue, reason: 'Phải có ô Voronoi màu đỏ của điểm kém');
+
+      // Chấm điểm chờ đồng bộ cũng tô theo màu chỉ số đất (không cứng màu cam)
+      final goodBox = tester
+          .widgetList<Container>(
+            find.descendant(
+              of: find.byKey(const Key('offline-pending-marker-b-good')),
+              matching: find.byType(Container),
+            ),
+          )
+          .first;
+      expect((goodBox.decoration as BoxDecoration).color, AppColors.optimalDot);
+
+      final dangerBox = tester
+          .widgetList<Container>(
+            find.descendant(
+              of: find.byKey(const Key('offline-pending-marker-b-danger')),
+              matching: find.byType(Container),
+            ),
+          )
+          .first;
+      expect((dangerBox.decoration as BoxDecoration).color, AppColors.dangerDot);
+    },
+  );
 }

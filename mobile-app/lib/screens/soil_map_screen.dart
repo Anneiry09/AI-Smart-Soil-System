@@ -114,11 +114,15 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   bool _isSatellite = true;
   bool _showUnlocatedView = false;
   String _deployMode = 'PORTABLE'; // PORTABLE | FIXED
-  String _selectedMetric = 'moisture';
+  String _selectedMetric = 'health_score';
   String _boundaryMode = 'convex_hull';
   double _bufferM = 1.5;
   bool _useConcave = false;
   bool _excludeOutliers = false;
+
+  List<OfflineVoronoiCell> _lastLocalVoronoiCells = const [];
+  Map<String, SurveyPointData> _lastLocalSurveyPointsById = const {};
+  Map<String, OfflineBatchRecord> _lastLocalPendingBatchesById = const {};
 
   List<FarmZoneItem> _zones = [];
   int? _selectedZoneId;
@@ -892,6 +896,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   Color _colorForMetricValue(String metric, double? val) {
     if (val == null || !val.isFinite) return AppColors.inkMuted;
     switch (metric) {
+      case 'health_score':
+        if (val >= 75) return AppColors.optimalDot;
+        if (val >= 45) return AppColors.warningDot;
+        return AppColors.dangerDot;
       case 'moisture':
         if (val >= 40 && val <= 75) return AppColors.optimalDot;
         if ((val >= 25 && val < 40) || (val > 75 && val <= 85)) {
@@ -941,6 +949,9 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
   String _formatMetricValue(String key, double? val) {
     if (val == null || !val.isFinite) return '—';
+    if (key == 'health_score') {
+      return '${val.round()}/100';
+    }
     final info = FarmerLabels.metricInfo(key);
     final String numStr;
     switch (key) {
@@ -1009,14 +1020,74 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     return lines;
   }
 
+  double? _resolveSurveyPointMetricValue(SurveyPointData pt, String metric) {
+    if (metric == 'health_score') {
+      if (pt.aiHealthScore != null && pt.aiHealthScore!.isFinite) {
+        return pt.aiHealthScore;
+      }
+      final dq = pt.dataQuality?.trim().toUpperCase();
+      if (dq == null || dq.isEmpty || dq == 'VALID') {
+        return estimateOfflineHealthScore(pt.metrics);
+      }
+      return null;
+    }
+    return pt.metricValue(metric);
+  }
+
+  double? _resolvePendingBatchMetricValue(
+    OfflineBatchRecord batch,
+    String metric,
+  ) {
+    if (metric == 'health_score') {
+      return estimateOfflineHealthScore(batch.calibratedPreview);
+    }
+    return batch.calibratedPreview[metric];
+  }
+
+  Color _resolveDominantRegionColor(Iterable<Color> colors) {
+    int optimal = 0;
+    int warning = 0;
+    int danger = 0;
+    for (final c in colors) {
+      if (c == AppColors.optimalDot) {
+        optimal++;
+      } else if (c == AppColors.warningDot) {
+        warning++;
+      } else if (c == AppColors.dangerDot) {
+        danger++;
+      }
+    }
+    if (optimal == 0 && warning == 0 && danger == 0) {
+      return AppColors.botanical;
+    }
+    if (danger >= warning && danger >= optimal) return AppColors.dangerDot;
+    if (warning >= optimal) return AppColors.warningDot;
+    return AppColors.optimalDot;
+  }
+
   void _handleMapTap(LatLng tapPoint) {
     final area = _surveyArea;
-    if (area == null) return;
-    for (final cell in area.voronoiCells) {
-      if (cell.containsPoint(tapPoint)) {
-        final pt = area.findPointByBatchId(cell.batchId);
+    if (area != null) {
+      for (final cell in area.voronoiCells) {
+        if (cell.containsPoint(tapPoint)) {
+          final pt = area.findPointByBatchId(cell.batchId);
+          if (pt != null) {
+            _showSurveyPointDetailSheet(pt);
+            return;
+          }
+        }
+      }
+    }
+    for (final cell in _lastLocalVoronoiCells) {
+      if (isPointInPolygon(tapPoint, cell.polygonRing)) {
+        final pt = _lastLocalSurveyPointsById[cell.id];
         if (pt != null) {
           _showSurveyPointDetailSheet(pt);
+          return;
+        }
+        final batch = _lastLocalPendingBatchesById[cell.id];
+        if (batch != null) {
+          _showOfflinePendingBatchSheet(batch);
           return;
         }
       }
@@ -1031,7 +1102,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         ai?['overall_title']?.toString() ?? ai?['profile_name']?.toString();
     final Color metricColor = pt.excludedLowAccuracy
         ? AppColors.warningDot
-        : _colorForMetricValue(_selectedMetric, pt.metricValue(_selectedMetric));
+        : _colorForMetricValue(
+            _selectedMetric,
+            _resolveSurveyPointMetricValue(pt, _selectedMetric),
+          );
     final bool isManual = pt.coordSource == 'manual_pin';
     final GpsSignalInfo signalInfo = FarmerLabels.gpsSignal(pt.accuracyM);
     final StatusPalette signalPalette = StatusPalette.of(signalInfo.tone);
@@ -2496,7 +2570,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
-                      children: FarmerLabels.metricKeys.map((key) {
+                      children: FarmerLabels.mapMetricKeys.map((key) {
                         final info = FarmerLabels.metricInfo(key);
                         final selected = key == _selectedMetric;
                         return Material(
@@ -2832,19 +2906,81 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     final List<OfflineBatchRecord> pendingBatches =
         _visiblePendingOfflineBatches();
     final outlierIds = area?.outlierBatchIds ?? const <int>[];
-    final localSurveyCoords = <LatLng>[
-      for (final pt in points) LatLng(pt.lat, pt.lon),
-      for (final b in pendingBatches) LatLng(b.lat!, b.lon!),
-    ];
-    final OfflineSurveyHull offlineHull =
-        (isOfflineCanvas || (pendingBatches.isNotEmpty && boundaryPolys.isEmpty))
-            ? computeOfflineSurveyHull(localSurveyCoords)
-            : const OfflineSurveyHull();
-    final int sampleCount =
-        area?.sampleCount ?? (points.length + pendingBatches.length);
+
+    final voronoiPolygons = <Polygon>[];
+    final serverCellColors = <Color>[];
+    for (final cell in voronoiCells) {
+      double? cellVal = cell.value;
+      if (cellVal == null && _selectedMetric == 'health_score' && area != null) {
+        final matchedPt = area.findPointByBatchId(cell.batchId);
+        if (matchedPt != null) {
+          cellVal = _resolveSurveyPointMetricValue(matchedPt, _selectedMetric);
+        }
+      }
+      final cellColor = _colorForMetricValue(_selectedMetric, cellVal);
+      serverCellColors.add(cellColor);
+      for (final ring in cell.polygons) {
+        if (ring.length >= 3) {
+          voronoiPolygons.add(
+            Polygon(
+              points: ring,
+              color: cellColor.withValues(alpha: 0.56),
+              borderColor: Colors.white.withValues(alpha: 0.55),
+              borderStrokeWidth: 1.2,
+            ),
+          );
+        }
+      }
+    }
+
+    final bool shouldBuildLocalVoronoi =
+        voronoiPolygons.isEmpty && (points.isNotEmpty || pendingBatches.isNotEmpty);
+    final localSurveyById = <String, SurveyPointData>{};
+    final localPendingById = <String, OfflineBatchRecord>{};
+    final localVoronoiInputs = <OfflineVoronoiInputPoint>[];
+
+    if (shouldBuildLocalVoronoi) {
+      for (final pt in points) {
+        if (pt.excludedLowAccuracy) continue;
+        final id = 'pt-${pt.batchId}';
+        localSurveyById[id] = pt;
+        localVoronoiInputs.add(
+          OfflineVoronoiInputPoint(
+            id: id,
+            point: LatLng(pt.lat, pt.lon),
+            value: _resolveSurveyPointMetricValue(pt, _selectedMetric),
+            measuredAt: pt.measuredAt,
+          ),
+        );
+      }
+      for (final batch in pendingBatches) {
+        final id = 'pending-${batch.clientBatchUuid}';
+        localPendingById[id] = batch;
+        localVoronoiInputs.add(
+          OfflineVoronoiInputPoint(
+            id: id,
+            point: LatLng(batch.lat!, batch.lon!),
+            value: _resolvePendingBatchMetricValue(batch, _selectedMetric),
+            measuredAt: batch.measuredAtUtc,
+          ),
+        );
+      }
+    }
+
+    final OfflineVoronoiResult localVoronoi = shouldBuildLocalVoronoi
+        ? computeOfflineVoronoiCells(localVoronoiInputs, bufferM: _bufferM)
+        : const OfflineVoronoiResult();
+    _lastLocalVoronoiCells = localVoronoi.cells;
+    _lastLocalSurveyPointsById = localSurveyById;
+    _lastLocalPendingBatchesById = localPendingById;
+
+    final int sampleCount = area?.sampleCount ??
+        (localVoronoi.pointCount > 0
+            ? localVoronoi.pointCount
+            : (points.length + pendingBatches.length));
     final double areaM2 = (area != null && area.areaM2 > 0)
         ? area.areaM2
-        : offlineHull.areaM2;
+        : localVoronoi.areaM2;
     final MetricDisplayInfo metricInfo =
         FarmerLabels.metricInfo(_selectedMetric);
 
@@ -2853,51 +2989,54 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
             .map(
               (ring) => Polygon(
                 points: ring,
-                color: AppColors.botanical.withValues(alpha: 0.14),
+                color: AppColors.botanical.withValues(alpha: 0.12),
                 borderColor: AppColors.botanical,
-                borderStrokeWidth: 2.2,
+                borderStrokeWidth: 2.0,
               ),
             )
             .toList(growable: false)
         : const <Polygon>[];
 
-    final offlineHullPolygons = offlineHull.hasPolygon
+    final localCellColors = <Color>[];
+    final localVoronoiPolygons = <Polygon>[];
+    for (final cell in localVoronoi.cells) {
+      final cellColor = _colorForMetricValue(_selectedMetric, cell.value);
+      localCellColors.add(cellColor);
+      if (cell.polygonRing.length >= 3) {
+        localVoronoiPolygons.add(
+          Polygon(
+            points: cell.polygonRing,
+            color: cellColor.withValues(alpha: 0.56),
+            borderColor: Colors.white.withValues(alpha: 0.55),
+            borderStrokeWidth: 1.2,
+          ),
+        );
+      }
+    }
+
+    final localBoundaryOverlay = localVoronoi.boundaryRing.length >= 3
         ? <Polygon>[
             Polygon(
-              points: offlineHull.polygonRing,
-              color: AppColors.warningDot.withValues(alpha: 0.16),
-              borderColor: AppColors.warningDot,
-              borderStrokeWidth: 2.4,
+              points: localVoronoi.boundaryRing,
+              color: Colors.transparent,
+              borderColor: _resolveDominantRegionColor(localCellColors),
+              borderStrokeWidth: 2.5,
             ),
           ]
         : const <Polygon>[];
 
-    final offlineHullPolylines = offlineHull.hasPolyline
-        ? <Polyline>[
-            Polyline(
-              points: offlineHull.polyline,
-              color: AppColors.warningDot,
-              strokeWidth: 2.6,
-            ),
-          ]
-        : const <Polyline>[];
-
-    final voronoiPolygons = <Polygon>[];
-    for (final cell in voronoiCells) {
-      final cellColor = _colorForMetricValue(_selectedMetric, cell.value);
-      for (final ring in cell.polygons) {
-        if (ring.length >= 3) {
-          voronoiPolygons.add(
-            Polygon(
-              points: ring,
-              color: cellColor.withValues(alpha: 0.48),
-              borderColor: Colors.white.withValues(alpha: 0.45),
-              borderStrokeWidth: 1.0,
-            ),
-          );
-        }
-      }
-    }
+    final Color onlineBorderColor = _resolveDominantRegionColor(
+      serverCellColors.isNotEmpty
+          ? serverCellColors
+          : points
+              .where((p) => !p.excludedLowAccuracy)
+              .map(
+                (p) => _colorForMetricValue(
+                  _selectedMetric,
+                  _resolveSurveyPointMetricValue(p, _selectedMetric),
+                ),
+              ),
+    );
 
     final boundaryOverlayPolygons = <Polygon>[
       for (final ring in boundaryPolys)
@@ -2905,9 +3044,9 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           Polygon(
             points: ring,
             color: voronoiPolygons.isEmpty
-                ? AppColors.botanical.withValues(alpha: 0.16)
+                ? onlineBorderColor.withValues(alpha: 0.28)
                 : Colors.transparent,
-            borderColor: const Color(0xFF10B981),
+            borderColor: onlineBorderColor,
             borderStrokeWidth: 2.5,
           ),
     ];
@@ -2959,10 +3098,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
               ),
             if (cachedZonePolygons.isNotEmpty)
               PolygonLayer(polygons: cachedZonePolygons),
-            if (offlineHullPolygons.isNotEmpty)
-              PolygonLayer(polygons: offlineHullPolygons),
-            if (offlineHullPolylines.isNotEmpty)
-              PolylineLayer(polylines: offlineHullPolylines),
+            if (localVoronoiPolygons.isNotEmpty)
+              PolygonLayer(polygons: localVoronoiPolygons),
+            if (localBoundaryOverlay.isNotEmpty)
+              PolygonLayer(polygons: localBoundaryOverlay),
             if (voronoiPolygons.isNotEmpty)
               PolygonLayer(polygons: voronoiPolygons),
             if (boundaryOverlayPolygons.isNotEmpty)
@@ -2991,7 +3130,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                       ? AppColors.warningDot
                       : _colorForMetricValue(
                           _selectedMetric,
-                          pt.metricValue(_selectedMetric),
+                          _resolveSurveyPointMetricValue(pt, _selectedMetric),
                         );
                   return Marker(
                     point: LatLng(pt.lat, pt.lon),
@@ -3039,8 +3178,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                   final bool isRejected =
                       batch.status == OfflineBatchStatus.rejectedOwnership ||
                           batch.status == OfflineBatchStatus.failed;
-                  final Color markerColor =
-                      isRejected ? AppColors.dangerDot : AppColors.warningDot;
+                  final Color markerColor = _colorForMetricValue(
+                    _selectedMetric,
+                    _resolvePendingBatchMetricValue(batch, _selectedMetric),
+                  );
                   return Marker(
                     point: LatLng(batch.lat!, batch.lon!),
                     width: 42,
@@ -3059,7 +3200,9 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                             color: markerColor,
                             shape: BoxShape.circle,
                             border: Border.all(
-                              color: Colors.white,
+                              color: isRejected
+                                  ? AppColors.dangerDot
+                                  : Colors.white,
                               width: 2.5,
                             ),
                             boxShadow: const [

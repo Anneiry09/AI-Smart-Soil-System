@@ -662,13 +662,14 @@ void main() {
     expect(find.byKey(const Key('map-locate-btn')), findsOneWidget);
     expect(find.byKey(const Key('map-measure-cta')), findsNothing);
     expect(find.text('Đo điểm này'), findsNothing);
-    expect(find.text('Độ ẩm'), findsOneWidget);
+    expect(find.text('Sức khỏe đất (AI)'), findsOneWidget);
     expectNoForbiddenTechTerms();
 
     // Mở bảng chọn chỉ số & chú giải ngưỡng
     await tester.tap(find.byKey(const Key('map-metric-pill')));
     await tester.pumpAndSettle();
     expect(find.text('Chỉ số hiển thị trên bản đồ'), findsOneWidget);
+    expect(find.text('Độ ẩm'), findsOneWidget);
     expect(find.text('Độ chua (pH)'), findsOneWidget);
     expectNoForbiddenTechTerms();
 
