@@ -986,6 +986,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
   String? _friendlyRiskLabel(String? riskLevel) {
     switch (riskLevel?.trim().toUpperCase()) {
+      case 'NONE':
       case 'LOW':
         return 'Mức tốt';
       case 'MEDIUM':
@@ -1094,12 +1095,252 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     }
   }
 
+  Widget _buildPointAiDiagnosisCard(SurveyPointData pt) {
+    final double? score = pt.aiHealthScore;
+    if (score == null || !score.isFinite) {
+      final dq = pt.dataQuality?.trim().toUpperCase();
+      final bool isDryOrAir = dq == 'AIR_IDLE' || dq == 'OUTLIER';
+      final StatusPalette palette = StatusPalette.of(
+        isDryOrAir ? StatusTone.warning : StatusTone.info,
+      );
+      return Container(
+        key: const Key('point-ai-diagnosis-card'),
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: palette.bg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: palette.border, width: 1.2),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              isDryOrAir
+                  ? Icons.warning_amber_rounded
+                  : Icons.auto_awesome_outlined,
+              size: 20,
+              color: palette.dot,
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isDryOrAir ? 'Chưa có điểm AI' : 'Đang chờ đánh giá AI',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: palette.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    isDryOrAir
+                        ? 'Độ ẩm đo được quá thấp (< 5%) hoặc que đo chưa cắm sâu vào đất nên AI không chấm điểm mẫu này.'
+                        : 'Hãy kéo làm mới bản đồ khi có mạng để hệ thống tự động chấm điểm AI cho điểm đo này.',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      height: 1.35,
+                      color: palette.ink,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final int roundedScore = score.round();
+    final StatusTone tone = roundedScore >= 75
+        ? StatusTone.optimal
+        : (roundedScore >= 45 ? StatusTone.warning : StatusTone.danger);
+    final StatusPalette palette = StatusPalette.of(tone);
+    final String riskText = _friendlyRiskLabel(pt.aiRiskLevel) ??
+        (roundedScore >= 75
+            ? 'Mức tốt'
+            : (roundedScore >= 45 ? 'Cần theo dõi' : 'Cần xử lý sớm'));
+
+    final String conditionTitle = pt.aiOverallTitle ??
+        pt.aiHealthLabelVi ??
+        pt.aiProfileName ??
+        (roundedScore >= 75
+            ? 'Đất phì nhiêu tốt'
+            : (roundedScore >= 45
+                ? 'Đất trung bình – Cần theo dõi'
+                : 'Đất yếu – Cần cải tạo'));
+    final String? profileName =
+        (pt.aiProfileName != null && pt.aiProfileName != conditionTitle)
+            ? pt.aiProfileName
+            : null;
+    final String? summary = pt.aiOverallSummary;
+    final List<Map<String, dynamic>> topActions =
+        pt.aiActionPlan.take(2).toList(growable: false);
+    final List<Map<String, dynamic>> topCrops =
+        pt.aiRecommendedCrops.take(3).toList(growable: false);
+
+    return Container(
+      key: const Key('point-ai-diagnosis-card'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: palette.bg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: palette.border, width: 1.3),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.auto_awesome_rounded, size: 18, color: palette.dot),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Điểm AI: $roundedScore/100',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: palette.ink,
+                    fontFeatures: AppTheme.tabularFigures,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              StatusPill(label: riskText, tone: tone, showDot: true),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            conditionTitle,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: palette.ink,
+              height: 1.3,
+            ),
+          ),
+          if (profileName != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Nhóm đất: $profileName',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: palette.ink,
+              ),
+            ),
+          ],
+          if (summary != null) ...[
+            const SizedBox(height: 5),
+            Text(
+              summary,
+              style: TextStyle(
+                fontSize: 13.5,
+                height: 1.38,
+                color: palette.ink,
+              ),
+            ),
+          ],
+          if (topActions.isNotEmpty) ...[
+            const SizedBox(height: 9),
+            Text(
+              'Việc cần làm ngay',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: palette.ink,
+              ),
+            ),
+            const SizedBox(height: 4),
+            ...topActions.map((act) {
+              final title = (act['title'] ?? act['action'] ?? act['step'] ?? '')
+                  .toString()
+                  .trim();
+              final detail =
+                  (act['detail'] ?? act['description'] ?? act['dosage'] ?? '')
+                      .toString()
+                      .trim();
+              final line = title.isNotEmpty && detail.isNotEmpty
+                  ? '$title: $detail'
+                  : (title.isNotEmpty ? title : detail);
+              if (line.isEmpty) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 3),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '• ',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: palette.dot,
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        line,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          height: 1.35,
+                          color: palette.ink,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+          if (topCrops.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: topCrops.map((crop) {
+                final name =
+                    (crop['crop_vi'] ?? crop['crop'] ?? crop['crop_en'] ?? '')
+                        .toString()
+                        .trim();
+                if (name.isEmpty) return const SizedBox.shrink();
+                final num? rawPct = crop['confidence_percent'] as num?;
+                final num? rawScore = crop['score'] as num?;
+                final int? pct = rawPct != null
+                    ? rawPct.round()
+                    : (rawScore != null ? (rawScore * 100).round() : null);
+                final label = pct != null ? '$name ($pct%)' : name;
+                return Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: palette.border),
+                  ),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: palette.ink,
+                    ),
+                  ),
+                );
+              }).toList(growable: false),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   void _showSurveyPointDetailSheet(SurveyPointData pt) {
-    final ai = pt.aiSummary;
-    final double? healthScore = (ai?['health_score'] as num?)?.toDouble();
-    final String? riskText = _friendlyRiskLabel(ai?['risk_level']?.toString());
-    final String? aiTitle =
-        ai?['overall_title']?.toString() ?? ai?['profile_name']?.toString();
     final Color metricColor = pt.excludedLowAccuracy
         ? AppColors.warningDot
         : _colorForMetricValue(
@@ -1276,6 +1517,8 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                   ),
                 ),
               ],
+              const SizedBox(height: 12),
+              _buildPointAiDiagnosisCard(pt),
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 12),
                 child: Divider(),
@@ -1339,29 +1582,6 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                   ),
                 );
               }),
-              if (healthScore != null) ...[
-                const SizedBox(height: 6),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.optimalBg,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.optimalBorder),
-                  ),
-                  child: Text(
-                    'Đánh giá AI: ${healthScore.round()}/100'
-                    '${aiTitle != null && aiTitle.isNotEmpty ? " — $aiTitle" : ""}'
-                    '${riskText != null ? " ($riskText)" : ""}',
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.optimalInk,
-                      fontFeatures: AppTheme.tabularFigures,
-                    ),
-                  ),
-                ),
-              ],
               const SizedBox(height: 14),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
@@ -1613,6 +1833,73 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                   ),
                 ),
               ],
+              const SizedBox(height: 12),
+              Builder(
+                builder: (_) {
+                  final estScore = preview.estimatedHealthScore;
+                  final StatusTone estTone = estScore != null
+                      ? (estScore >= 75
+                          ? StatusTone.optimal
+                          : (estScore >= 45
+                              ? StatusTone.warning
+                              : StatusTone.danger))
+                      : preview.overallTone;
+                  final estPalette = StatusPalette.of(estTone);
+                  return Container(
+                    key: const Key('offline-point-preview-card'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: estPalette.bg,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: estPalette.border, width: 1.2),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.auto_awesome_outlined,
+                              size: 18,
+                              color: estPalette.dot,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                estScore != null
+                                    ? 'Ước lượng tạm: ${estScore.round()}/100'
+                                    : 'Chưa đủ dữ liệu ước lượng',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: estPalette.ink,
+                                  fontFeatures: AppTheme.tabularFigures,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        StatusPill(
+                          label: preview.overallLabel,
+                          tone: estTone,
+                          showDot: true,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          kOfflineAgronomicDisclaimer,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: estPalette.ink,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 12),
                 child: Divider(),
@@ -1670,39 +1957,6 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                       ),
                     )
                     .toList(),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.infoBg,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.infoBorder),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(
-                      Icons.auto_awesome_outlined,
-                      size: 18,
-                      color: AppColors.water,
-                    ),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        kOfflineAgronomicDisclaimer,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.infoInk,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
               ),
             ],
           ),

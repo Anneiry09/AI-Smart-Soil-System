@@ -262,9 +262,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     if (!mounted) return;
     setState(() {
       _isOfflineMode = false;
-      if (_hasOpenedMapTab) {
-        _mapRefreshToken++;
-      }
+      _mapRefreshToken++;
     });
     unawaited(_reloadOfflineQueue());
     if (widget.enableAutoFetch) {
