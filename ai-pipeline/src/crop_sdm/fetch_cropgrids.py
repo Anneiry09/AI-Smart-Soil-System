@@ -50,6 +50,7 @@ class HttpRangeFile(io.RawIOBase):
         self.timeout = float(timeout)
         self._max_cached_blocks = max(2, int(max_cached_blocks))
         self._retries = max(1, int(retries))
+        self._source_url = url
         self._pos = 0
         self._cache: OrderedDict[int, bytes] = OrderedDict()
 
@@ -73,17 +74,30 @@ class HttpRangeFile(io.RawIOBase):
     def _request_range(self, url: str, start: int, end: int) -> requests.Response:
         headers = {"Range": f"bytes={start}-{end}"}
         last_error: Exception | None = None
+        target_url = url
         for attempt in range(self._retries):
             try:
                 resp = self._session.get(
-                    url,
+                    target_url,
                     headers=headers,
                     allow_redirects=True,
                     timeout=self.timeout,
                 )
+                # Figshare R2 presigned URLs expire after ~10s; refresh via source URL on 403.
+                if resp.status_code == 403 and target_url != self._source_url:
+                    resp = self._session.get(
+                        self._source_url,
+                        headers=headers,
+                        allow_redirects=True,
+                        timeout=self.timeout,
+                    )
+                    resolved = getattr(resp, "url", None)
+                    if isinstance(resolved, str) and resolved:
+                        self.url = resolved
+                        target_url = resolved
                 if resp.status_code >= 500:
                     raise requests.HTTPError(
-                        f"Transient HTTP {resp.status_code} for {url}",
+                        f"Transient HTTP {resp.status_code} for {target_url}",
                         response=resp,
                     )
                 resp.raise_for_status()
@@ -317,7 +331,7 @@ def _extract_missing_nc_files(
     if not missing:
         return
 
-    with HttpRangeFile(zip_url) as rf, zipfile.ZipFile(rf, "r") as zf:
+    with HttpRangeFile(zip_url, block_size=2 * 1024 * 1024) as rf, zipfile.ZipFile(rf, "r") as zf:
         members = [info for info in zf.infolist() if not info.is_dir()]
         for cg_name, dst_path in missing:
             suffix = f"_{cg_name.lower()}.nc"
