@@ -1,0 +1,4 @@
+model,test_macro_roc_auc,test_macro_pr_auc,test_macro_f1,test_mean_brier,test_ece_10bin,vn_test_macro_roc_auc,vn_test_macro_pr_auc,vn_test_macro_f1,vn_test_mean_brier,vn_test_ece_10bin,artifact_size_mb,load_time_ms,inference_ms_per_req
+logistic_baseline,0.8209,0.4761,0.4762,0.161,0.1467,0.8528,0.6352,0.5465,0.1463,0.1347,0.0075,11.75,2.37
+mlp_compact,0.7844,0.5503,0.5196,0.091,0.0376,0.8698,0.727,0.6653,0.0825,0.0376,1.036,72.93,4.648
+xgboost_compact,0.8686,0.5881,0.5607,0.0793,0.0155,0.8827,0.7268,0.6982,0.0659,0.0299,1.1733,76.9,11.467

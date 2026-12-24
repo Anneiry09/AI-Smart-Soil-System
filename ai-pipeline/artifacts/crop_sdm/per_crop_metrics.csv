@@ -1,0 +1,41 @@
+crop_id,name_vi,group,label_strategy,train_pos,val_pos,test_pos,val_threshold,test_auc,test_pr_auc,test_f1,test_brier
+rice,Lúa nước,cereal,cropgrids,20476,3878,5453,0.39,0.8824,0.9635,0.9125,0.1035
+maize,Ngô,cereal,cropgrids,16692,3764,4002,0.42,0.8691,0.9203,0.8166,0.148
+rubber,Cao su,industrial,cropgrids,22910,3081,4619,0.37,0.9103,0.9619,0.8569,0.1216
+coffee,Cà phê,industrial,cropgrids,4567,603,648,0.25,0.9311,0.5121,0.5411,0.0589
+cassava,Sắn,root_tuber,cropgrids,17754,2483,4412,0.29,0.851,0.9264,0.8237,0.1478
+cashew,Điều,industrial,cropgrids,10005,1479,694,0.42,0.9695,0.7552,0.6822,0.0481
+sugarcane,Mía đường,industrial,cropgrids,14007,3420,4894,0.22,0.9299,0.9694,0.9007,0.0946
+groundnut,Lạc,legume,cropgrids,12417,3155,1739,0.24,0.8116,0.4855,0.5997,0.15
+coconut,Dừa,industrial,cropgrids,6082,540,928,0.37,0.9506,0.7968,0.779,0.0461
+bean,Đậu các loại,legume,cropgrids,8913,1847,529,0.14,0.7429,0.3714,0.2476,0.0715
+banana,Chuối,fruit,cropgrids,12380,2354,2009,0.21,0.7077,0.521,0.4935,0.1886
+sweetpotato,Khoai lang,root_tuber,cropgrids,6558,2025,1581,0.21,0.9243,0.6922,0.7636,0.0903
+tea,Chè,industrial,cropgrids,2442,2445,708,0.24,0.9092,0.3962,0.5036,0.071
+pepper,Hồ tiêu,spice,cropgrids,5729,511,334,0.17,0.9453,0.5084,0.3949,0.0346
+mango,Xoài,fruit,cropgrids,10441,1103,3133,0.31,0.9311,0.9327,0.8336,0.1109
+onion,Hành,vegetable,cropgrids,7672,1404,1783,0.24,0.9543,0.8601,0.7851,0.0796
+cinnamon,Quế,spice,cropgrids,4129,260,91,0.5,0.9773,0.6492,0.6105,0.0088
+orange,Cam,fruit,cropgrids,4614,331,233,0.37,0.9037,0.5567,0.5468,0.0213
+watermelon,Dưa hấu,fruit,cropgrids,5803,1624,1735,0.11,0.9873,0.9521,0.8693,0.0379
+grapefruitetc,Bưởi,fruit,cropgrids,3058,334,125,0.27,0.9786,0.5151,0.59,0.0117
+soybean,Đậu tương,legume,cropgrids,5046,1828,1154,0.11,0.7853,0.383,0.4433,0.124
+pimento,Ớt,spice,cropgrids,3146,102,123,0.63,0.9714,0.7255,0.7568,0.0073
+pineapple,Dứa,fruit,cropgrids,4864,417,2277,0.26,0.9556,0.9272,0.8557,0.083
+cabbage,Bắp cải,vegetable,cropgrids,3774,1080,1617,0.41,0.9787,0.9046,0.8678,0.0583
+sesame,Vừng,oilseed,cropgrids,4663,835,464,0.22,0.8402,0.3723,0.3154,0.0535
+potato,Khoai tây,root_tuber,cropgrids,1275,1562,739,0.06,0.8934,0.4102,0.4893,0.0806
+cauliflower,Súp lơ,vegetable,cropgrids,725,515,883,0.06,0.9579,0.6898,0.6957,0.0601
+aniseetc,Hoa hồi,spice,cropgrids,29,1,44,0.5,0.9928,0.4488,0.0444,0.0056
+grape,Nho,fruit,cropgrids,20,111,2,0.06,0.8555,0.0015,0.0,0.0003
+cucumberetc,Dưa chuột,vegetable,cropgrids,2093,1088,1502,0.25,0.9921,0.9616,0.9247,0.0253
+durian,Sầu riêng,fruit,gbif,150,45,56,0.09,0.839,0.4017,0.4128,0.0916
+dragon_fruit,Thanh long,fruit,gbif,123,131,117,0.06,0.7635,0.452,0.5722,0.1952
+avocado,Bơ,fruit,gbif,157,59,22,0.16,0.5664,0.1027,0.1176,0.0515
+lychee,Vải thiều,fruit,gbif,117,31,16,0.24,0.6726,0.1131,0.16,0.0439
+longan,Nhãn,fruit,gbif,102,167,160,0.05,0.7845,0.6581,0.6195,0.2832
+jackfruit,Mít,fruit,gbif,307,61,76,0.06,0.6772,0.3623,0.3333,0.1375
+strawberry,Dâu tây,fruit,gbif,8,3,1,0.5,,,,0.0023
+rambutan,Chôm chôm,fruit,gbif,245,78,73,0.16,0.7908,0.4128,0.4641,0.1153
+mangosteen,Măng cụt,fruit,gbif,128,51,31,0.07,0.766,0.2526,0.2434,0.0613
+melaleuca,Tràm,forestry,gbif,90,11,22,0.31,0.7255,0.1089,0.0,0.0475

@@ -1,0 +1,577 @@
+{
+  "model_version": "crop-sdm-v1.0",
+  "pipeline_version": "real-data-crop-sdm-v1.0",
+  "synthetic_fao_rows": 0,
+  "zero_synthetic_fao_confirmed": true,
+  "zero_pickle_xgb_bundle": true,
+  "feature_cols": [
+    "bio1",
+    "bio4",
+    "bio5",
+    "bio6",
+    "bio12",
+    "bio14",
+    "bio15",
+    "bio18",
+    "bio19",
+    "elev_m",
+    "soil_ph",
+    "soil_clay_pct",
+    "soil_sand_pct",
+    "soil_silt_pct",
+    "soil_soc_gkg",
+    "soil_cec_cmolkg",
+    "soil_bdod_gcm3"
+  ],
+  "train_medians": {
+    "bio1": 25.156666,
+    "bio4": 203.12051,
+    "bio5": 32.09,
+    "bio6": 16.118375,
+    "bio12": 1741.0,
+    "bio14": 9.0,
+    "bio15": 82.813485,
+    "bio18": 568.0,
+    "bio19": 72.0,
+    "elev_m": 194.0,
+    "soil_ph": 5.6,
+    "soil_clay_pct": 32.033333,
+    "soil_sand_pct": 33.7,
+    "soil_silt_pct": 33.833332,
+    "soil_soc_gkg": 28.566668,
+    "soil_cec_cmolkg": 18.0,
+    "soil_bdod_gcm3": 1.2
+  },
+  "crops": [
+    {
+      "crop_id": "rice",
+      "name_vi": "Lúa nước",
+      "group": "cereal",
+      "scientific_name": "Oryza sativa",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.629914
+    },
+    {
+      "crop_id": "maize",
+      "name_vi": "Ngô",
+      "group": "cereal",
+      "scientific_name": "Zea mays",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.513505
+    },
+    {
+      "crop_id": "rubber",
+      "name_vi": "Cao su",
+      "group": "industrial",
+      "scientific_name": "Hevea brasiliensis",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.704793
+    },
+    {
+      "crop_id": "coffee",
+      "name_vi": "Cà phê",
+      "group": "industrial",
+      "scientific_name": "Coffea canephora",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.140497
+    },
+    {
+      "crop_id": "cassava",
+      "name_vi": "Sắn",
+      "group": "root_tuber",
+      "scientific_name": "Manihot esculenta",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.546176
+    },
+    {
+      "crop_id": "cashew",
+      "name_vi": "Điều",
+      "group": "industrial",
+      "scientific_name": "Anacardium occidentale",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.307789
+    },
+    {
+      "crop_id": "sugarcane",
+      "name_vi": "Mía đường",
+      "group": "industrial",
+      "scientific_name": "Saccharum officinarum",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.430905
+    },
+    {
+      "crop_id": "groundnut",
+      "name_vi": "Lạc",
+      "group": "legume",
+      "scientific_name": "Arachis hypogaea",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.381991
+    },
+    {
+      "crop_id": "coconut",
+      "name_vi": "Dừa",
+      "group": "industrial",
+      "scientific_name": "Cocos nucifera",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.187104
+    },
+    {
+      "crop_id": "bean",
+      "name_vi": "Đậu các loại",
+      "group": "legume",
+      "scientific_name": "Phaseolus vulgaris",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.274196
+    },
+    {
+      "crop_id": "banana",
+      "name_vi": "Chuối",
+      "group": "fruit",
+      "scientific_name": "Musa acuminata",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.380853
+    },
+    {
+      "crop_id": "sweetpotato",
+      "name_vi": "Khoai lang",
+      "group": "root_tuber",
+      "scientific_name": "Ipomoea batatas",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.201747
+    },
+    {
+      "crop_id": "tea",
+      "name_vi": "Chè",
+      "group": "industrial",
+      "scientific_name": "Camellia sinensis",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.075125
+    },
+    {
+      "crop_id": "pepper",
+      "name_vi": "Hồ tiêu",
+      "group": "spice",
+      "scientific_name": "Piper nigrum",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.176244
+    },
+    {
+      "crop_id": "mango",
+      "name_vi": "Xoài",
+      "group": "fruit",
+      "scientific_name": "Mangifera indica",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.321202
+    },
+    {
+      "crop_id": "onion",
+      "name_vi": "Hành",
+      "group": "vegetable",
+      "scientific_name": "Allium cepa",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.236018
+    },
+    {
+      "crop_id": "cinnamon",
+      "name_vi": "Quế",
+      "group": "spice",
+      "scientific_name": "Cinnamomum cassia",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.127023
+    },
+    {
+      "crop_id": "orange",
+      "name_vi": "Cam",
+      "group": "fruit",
+      "scientific_name": "Citrus sinensis",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.141943
+    },
+    {
+      "crop_id": "watermelon",
+      "name_vi": "Dưa hấu",
+      "group": "fruit",
+      "scientific_name": "Citrullus lanatus",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.178521
+    },
+    {
+      "crop_id": "grapefruitetc",
+      "name_vi": "Bưởi",
+      "group": "fruit",
+      "scientific_name": "Citrus maxima",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.094075
+    },
+    {
+      "crop_id": "soybean",
+      "name_vi": "Đậu tương",
+      "group": "legume",
+      "scientific_name": "Glycine max",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.155233
+    },
+    {
+      "crop_id": "pimento",
+      "name_vi": "Ớt",
+      "group": "spice",
+      "scientific_name": "Capsicum annuum",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.096782
+    },
+    {
+      "crop_id": "pineapple",
+      "name_vi": "Dứa",
+      "group": "fruit",
+      "scientific_name": "Ananas comosus",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.149634
+    },
+    {
+      "crop_id": "cabbage",
+      "name_vi": "Bắp cải",
+      "group": "vegetable",
+      "scientific_name": "Brassica oleracea",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.116102
+    },
+    {
+      "crop_id": "sesame",
+      "name_vi": "Vừng",
+      "group": "oilseed",
+      "scientific_name": "Sesamum indicum",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.14345
+    },
+    {
+      "crop_id": "potato",
+      "name_vi": "Khoai tây",
+      "group": "root_tuber",
+      "scientific_name": "Solanum tuberosum",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.039224
+    },
+    {
+      "crop_id": "cauliflower",
+      "name_vi": "Súp lơ",
+      "group": "vegetable",
+      "scientific_name": "Brassica oleracea var. botrytis",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.022304
+    },
+    {
+      "crop_id": "aniseetc",
+      "name_vi": "Hoa hồi",
+      "group": "spice",
+      "scientific_name": "Illicium verum",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.000892
+    },
+    {
+      "crop_id": "grape",
+      "name_vi": "Nho",
+      "group": "fruit",
+      "scientific_name": "Vitis vinifera",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.000615
+    },
+    {
+      "crop_id": "cucumberetc",
+      "name_vi": "Dưa chuột",
+      "group": "vegetable",
+      "scientific_name": "Cucumis sativus",
+      "label_strategy": "cropgrids",
+      "label_source": "cropgrids",
+      "fallback_prob": 0.064388
+    },
+    {
+      "crop_id": "durian",
+      "name_vi": "Sầu riêng",
+      "group": "fruit",
+      "scientific_name": "Durio zibethinus",
+      "label_strategy": "gbif",
+      "label_source": "gbif",
+      "fallback_prob": 0.118297
+    },
+    {
+      "crop_id": "dragon_fruit",
+      "name_vi": "Thanh long",
+      "group": "fruit",
+      "scientific_name": "Selenicereus undatus",
+      "label_strategy": "gbif",
+      "label_source": "gbif",
+      "fallback_prob": 0.097003
+    },
+    {
+      "crop_id": "avocado",
+      "name_vi": "Bơ",
+      "group": "fruit",
+      "scientific_name": "Persea americana",
+      "label_strategy": "gbif",
+      "label_source": "gbif",
+      "fallback_prob": 0.123817
+    },
+    {
+      "crop_id": "lychee",
+      "name_vi": "Vải thiều",
+      "group": "fruit",
+      "scientific_name": "Litchi chinensis",
+      "label_strategy": "gbif",
+      "label_source": "gbif",
+      "fallback_prob": 0.092271
+    },
+    {
+      "crop_id": "longan",
+      "name_vi": "Nhãn",
+      "group": "fruit",
+      "scientific_name": "Dimocarpus longan",
+      "label_strategy": "gbif",
+      "label_source": "gbif",
+      "fallback_prob": 0.080442
+    },
+    {
+      "crop_id": "jackfruit",
+      "name_vi": "Mít",
+      "group": "fruit",
+      "scientific_name": "Artocarpus heterophyllus",
+      "label_strategy": "gbif",
+      "label_source": "gbif",
+      "fallback_prob": 0.242114
+    },
+    {
+      "crop_id": "strawberry",
+      "name_vi": "Dâu tây",
+      "group": "fruit",
+      "scientific_name": "Fragaria x ananassa",
+      "label_strategy": "gbif",
+      "label_source": "gbif",
+      "fallback_prob": 0.006309
+    },
+    {
+      "crop_id": "rambutan",
+      "name_vi": "Chôm chôm",
+      "group": "fruit",
+      "scientific_name": "Nephelium lappaceum",
+      "label_strategy": "gbif",
+      "label_source": "gbif",
+      "fallback_prob": 0.193218
+    },
+    {
+      "crop_id": "mangosteen",
+      "name_vi": "Măng cụt",
+      "group": "fruit",
+      "scientific_name": "Garcinia mangostana",
+      "label_strategy": "gbif",
+      "label_source": "gbif",
+      "fallback_prob": 0.100946
+    },
+    {
+      "crop_id": "melaleuca",
+      "name_vi": "Tràm",
+      "group": "forestry",
+      "scientific_name": "Melaleuca cajuputi",
+      "label_strategy": "gbif",
+      "label_source": "gbif",
+      "fallback_prob": 0.070978
+    }
+  ],
+  "thresholds": {
+    "rice": 0.39,
+    "maize": 0.42,
+    "rubber": 0.37,
+    "coffee": 0.25,
+    "cassava": 0.29,
+    "cashew": 0.42,
+    "sugarcane": 0.22,
+    "groundnut": 0.24,
+    "coconut": 0.37,
+    "bean": 0.14,
+    "banana": 0.21,
+    "sweetpotato": 0.21,
+    "tea": 0.24,
+    "pepper": 0.17,
+    "mango": 0.31,
+    "onion": 0.24,
+    "cinnamon": 0.5,
+    "orange": 0.37,
+    "watermelon": 0.11,
+    "grapefruitetc": 0.27,
+    "soybean": 0.11,
+    "pimento": 0.63,
+    "pineapple": 0.26,
+    "cabbage": 0.41,
+    "sesame": 0.22,
+    "potato": 0.06,
+    "cauliflower": 0.06,
+    "aniseetc": 0.5,
+    "grape": 0.06,
+    "cucumberetc": 0.25,
+    "durian": 0.09,
+    "dragon_fruit": 0.06,
+    "avocado": 0.16,
+    "lychee": 0.24,
+    "longan": 0.05,
+    "jackfruit": 0.06,
+    "strawberry": 0.5,
+    "rambutan": 0.16,
+    "mangosteen": 0.07,
+    "melaleuca": 0.31
+  },
+  "mlp_thresholds": {
+    "rice": 0.38,
+    "maize": 0.07,
+    "rubber": 0.33,
+    "coffee": 0.07,
+    "cassava": 0.31,
+    "cashew": 0.42,
+    "sugarcane": 0.09,
+    "groundnut": 0.23,
+    "coconut": 0.17,
+    "bean": 0.07,
+    "banana": 0.27,
+    "sweetpotato": 0.1,
+    "tea": 0.36,
+    "pepper": 0.24,
+    "mango": 0.21,
+    "onion": 0.26,
+    "cinnamon": 0.26,
+    "orange": 0.58,
+    "watermelon": 0.06,
+    "grapefruitetc": 0.05,
+    "soybean": 0.07,
+    "pimento": 0.9,
+    "pineapple": 0.87,
+    "cabbage": 0.26,
+    "sesame": 0.45,
+    "potato": 0.06,
+    "cauliflower": 0.08,
+    "aniseetc": 0.5,
+    "grape": 0.5,
+    "cucumberetc": 0.24,
+    "durian": 0.1,
+    "dragon_fruit": 0.28,
+    "avocado": 0.13,
+    "lychee": 0.23,
+    "longan": 0.3,
+    "jackfruit": 0.13,
+    "strawberry": 0.19,
+    "rambutan": 0.15,
+    "mangosteen": 0.11,
+    "melaleuca": 0.15
+  },
+  "dataset_stats": {
+    "total_rows": 46738,
+    "vietnam_rows": 34379,
+    "n_crops": 40,
+    "n_features": 17,
+    "split_counts": {
+      "train": 32506,
+      "val": 7508,
+      "test": 6724,
+      "vn_test": 4917
+    }
+  },
+  "benchmark_summary": [
+    {
+      "model": "logistic_baseline",
+      "test_macro_roc_auc": 0.8209,
+      "test_macro_pr_auc": 0.4761,
+      "test_macro_f1": 0.4762,
+      "test_mean_brier": 0.161,
+      "test_ece_10bin": 0.1467,
+      "vn_test_macro_roc_auc": 0.8528,
+      "vn_test_macro_pr_auc": 0.6352,
+      "vn_test_macro_f1": 0.5465,
+      "vn_test_mean_brier": 0.1463,
+      "vn_test_ece_10bin": 0.1347,
+      "artifact_size_mb": 0.0075,
+      "load_time_ms": 11.75,
+      "inference_ms_per_req": 2.37
+    },
+    {
+      "model": "mlp_compact",
+      "test_macro_roc_auc": 0.7844,
+      "test_macro_pr_auc": 0.5503,
+      "test_macro_f1": 0.5196,
+      "test_mean_brier": 0.091,
+      "test_ece_10bin": 0.0376,
+      "vn_test_macro_roc_auc": 0.8698,
+      "vn_test_macro_pr_auc": 0.727,
+      "vn_test_macro_f1": 0.6653,
+      "vn_test_mean_brier": 0.0825,
+      "vn_test_ece_10bin": 0.0376,
+      "artifact_size_mb": 1.036,
+      "load_time_ms": 72.93,
+      "inference_ms_per_req": 4.648
+    },
+    {
+      "model": "xgboost_compact",
+      "test_macro_roc_auc": 0.8686,
+      "test_macro_pr_auc": 0.5881,
+      "test_macro_f1": 0.5607,
+      "test_mean_brier": 0.0793,
+      "test_ece_10bin": 0.0155,
+      "vn_test_macro_roc_auc": 0.8827,
+      "vn_test_macro_pr_auc": 0.7268,
+      "vn_test_macro_f1": 0.6982,
+      "vn_test_mean_brier": 0.0659,
+      "vn_test_ece_10bin": 0.0299,
+      "artifact_size_mb": 1.1733,
+      "load_time_ms": 76.9,
+      "inference_ms_per_req": 11.467
+    }
+  ],
+  "citations": {
+    "cropgrids": {
+      "name": "CROPGRIDS v1.08",
+      "citation": "Tang, F.H.M. et al. (2024). CROPGRIDS: a global geo-referenced dataset of 173 crops. Scientific Data, 11, 413.",
+      "doi": "10.6084/m9.figshare.22491997",
+      "url": "https://figshare.com/articles/dataset/CROPGRIDS/22491997"
+    },
+    "gbif": {
+      "name": "GBIF Occurrence API v1",
+      "citation": "GBIF.org Global Biodiversity Information Facility Occurrence Download via REST API v1.",
+      "url": "https://api.gbif.org/v1"
+    },
+    "soilgrids": {
+      "name": "ISRIC SoilGrids v2.0 (0-15cm depth-weighted)",
+      "citation": "Poggio, L. et al. (2021). SoilGrids 2.0: producing soil information for the globe with quantified spatial uncertainty. SOIL, 7, 217-240.",
+      "url": "https://maps.isric.org/mapserv"
+    },
+    "worldclim": {
+      "name": "WorldClim v2.1 (Bioclimatic + Elevation)",
+      "citation": "Fick, S.E. & Hijmans, R.J. (2017). WorldClim 2: new 1-km spatial resolution climate surfaces for global land areas. International Journal of Climatology, 37(12), 4302-4315.",
+      "url": "https://geodata.ucdavis.edu/climate/worldclim/2_1/base"
+    }
+  },
+  "elapsed_seconds": 136.16
+}
