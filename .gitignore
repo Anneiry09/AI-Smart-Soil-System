@@ -109,3 +109,7 @@ Thumbs.db
 !/README.md
 !/GIT_WORKFLOW.md
 docs/*.md
+
+# --- AI Real-Data Pipeline raw/processed data ---
+ai-pipeline/data/
+

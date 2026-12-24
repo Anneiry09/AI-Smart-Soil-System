@@ -1,0 +1,362 @@
+[
+  {
+    "crop_id": "rice",
+    "name_vi": "Lúa nước",
+    "group": "cereal",
+    "scientific_name": "Oryza sativa",
+    "gbif_synonyms": [],
+    "cropgrids_name": "rice",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "maize",
+    "name_vi": "Ngô",
+    "group": "cereal",
+    "scientific_name": "Zea mays",
+    "gbif_synonyms": [],
+    "cropgrids_name": "maize",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "rubber",
+    "name_vi": "Cao su",
+    "group": "industrial",
+    "scientific_name": "Hevea brasiliensis",
+    "gbif_synonyms": [],
+    "cropgrids_name": "rubber",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "coffee",
+    "name_vi": "Cà phê",
+    "group": "industrial",
+    "scientific_name": "Coffea canephora",
+    "gbif_synonyms": ["Coffea arabica"],
+    "cropgrids_name": "coffee",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "cassava",
+    "name_vi": "Sắn",
+    "group": "root_tuber",
+    "scientific_name": "Manihot esculenta",
+    "gbif_synonyms": [],
+    "cropgrids_name": "cassava",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "cashew",
+    "name_vi": "Điều",
+    "group": "industrial",
+    "scientific_name": "Anacardium occidentale",
+    "gbif_synonyms": [],
+    "cropgrids_name": "cashew",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "sugarcane",
+    "name_vi": "Mía đường",
+    "group": "industrial",
+    "scientific_name": "Saccharum officinarum",
+    "gbif_synonyms": [],
+    "cropgrids_name": "sugarcane",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "groundnut",
+    "name_vi": "Lạc",
+    "group": "legume",
+    "scientific_name": "Arachis hypogaea",
+    "gbif_synonyms": [],
+    "cropgrids_name": "groundnut",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "coconut",
+    "name_vi": "Dừa",
+    "group": "industrial",
+    "scientific_name": "Cocos nucifera",
+    "gbif_synonyms": [],
+    "cropgrids_name": "coconut",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "bean",
+    "name_vi": "Đậu các loại",
+    "group": "legume",
+    "scientific_name": "Phaseolus vulgaris",
+    "gbif_synonyms": ["Vigna radiata"],
+    "cropgrids_name": "bean",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "banana",
+    "name_vi": "Chuối",
+    "group": "fruit",
+    "scientific_name": "Musa acuminata",
+    "gbif_synonyms": ["Musa x paradisiaca"],
+    "cropgrids_name": "banana",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "sweetpotato",
+    "name_vi": "Khoai lang",
+    "group": "root_tuber",
+    "scientific_name": "Ipomoea batatas",
+    "gbif_synonyms": [],
+    "cropgrids_name": "sweetpotato",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "tea",
+    "name_vi": "Chè",
+    "group": "industrial",
+    "scientific_name": "Camellia sinensis",
+    "gbif_synonyms": [],
+    "cropgrids_name": "tea",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "pepper",
+    "name_vi": "Hồ tiêu",
+    "group": "spice",
+    "scientific_name": "Piper nigrum",
+    "gbif_synonyms": [],
+    "cropgrids_name": "pepper",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "mango",
+    "name_vi": "Xoài",
+    "group": "fruit",
+    "scientific_name": "Mangifera indica",
+    "gbif_synonyms": [],
+    "cropgrids_name": "mango",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "onion",
+    "name_vi": "Hành",
+    "group": "vegetable",
+    "scientific_name": "Allium cepa",
+    "gbif_synonyms": [],
+    "cropgrids_name": "onion",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "cinnamon",
+    "name_vi": "Quế",
+    "group": "spice",
+    "scientific_name": "Cinnamomum cassia",
+    "gbif_synonyms": ["Cinnamomum verum", "Cinnamomum loureiroi"],
+    "cropgrids_name": "cinnamon",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "orange",
+    "name_vi": "Cam",
+    "group": "fruit",
+    "scientific_name": "Citrus sinensis",
+    "gbif_synonyms": [],
+    "cropgrids_name": "orange",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "watermelon",
+    "name_vi": "Dưa hấu",
+    "group": "fruit",
+    "scientific_name": "Citrullus lanatus",
+    "gbif_synonyms": [],
+    "cropgrids_name": "watermelon",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "grapefruitetc",
+    "name_vi": "Bưởi",
+    "group": "fruit",
+    "scientific_name": "Citrus maxima",
+    "gbif_synonyms": ["Citrus grandis", "Citrus paradisi"],
+    "cropgrids_name": "grapefruitetc",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "soybean",
+    "name_vi": "Đậu tương",
+    "group": "legume",
+    "scientific_name": "Glycine max",
+    "gbif_synonyms": [],
+    "cropgrids_name": "soybean",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "pimento",
+    "name_vi": "Ớt",
+    "group": "spice",
+    "scientific_name": "Capsicum annuum",
+    "gbif_synonyms": ["Capsicum frutescens"],
+    "cropgrids_name": "pimento",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "pineapple",
+    "name_vi": "Dứa",
+    "group": "fruit",
+    "scientific_name": "Ananas comosus",
+    "gbif_synonyms": [],
+    "cropgrids_name": "pineapple",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "cabbage",
+    "name_vi": "Bắp cải",
+    "group": "vegetable",
+    "scientific_name": "Brassica oleracea",
+    "gbif_synonyms": [],
+    "cropgrids_name": "cabbage",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "sesame",
+    "name_vi": "Vừng",
+    "group": "oilseed",
+    "scientific_name": "Sesamum indicum",
+    "gbif_synonyms": [],
+    "cropgrids_name": "sesame",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "potato",
+    "name_vi": "Khoai tây",
+    "group": "root_tuber",
+    "scientific_name": "Solanum tuberosum",
+    "gbif_synonyms": [],
+    "cropgrids_name": "potato",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "cauliflower",
+    "name_vi": "Súp lơ",
+    "group": "vegetable",
+    "scientific_name": "Brassica oleracea var. botrytis",
+    "gbif_synonyms": ["Brassica oleracea"],
+    "cropgrids_name": "cauliflower",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "aniseetc",
+    "name_vi": "Hoa hồi",
+    "group": "spice",
+    "scientific_name": "Illicium verum",
+    "gbif_synonyms": [],
+    "cropgrids_name": "aniseetc",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "grape",
+    "name_vi": "Nho",
+    "group": "fruit",
+    "scientific_name": "Vitis vinifera",
+    "gbif_synonyms": [],
+    "cropgrids_name": "grape",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "cucumberetc",
+    "name_vi": "Dưa chuột",
+    "group": "vegetable",
+    "scientific_name": "Cucumis sativus",
+    "gbif_synonyms": [],
+    "cropgrids_name": "cucumberetc",
+    "label_strategy": "cropgrids"
+  },
+  {
+    "crop_id": "durian",
+    "name_vi": "Sầu riêng",
+    "group": "fruit",
+    "scientific_name": "Durio zibethinus",
+    "gbif_synonyms": [],
+    "cropgrids_name": null,
+    "label_strategy": "gbif"
+  },
+  {
+    "crop_id": "dragon_fruit",
+    "name_vi": "Thanh long",
+    "group": "fruit",
+    "scientific_name": "Selenicereus undatus",
+    "gbif_synonyms": ["Hylocereus undatus"],
+    "cropgrids_name": null,
+    "label_strategy": "gbif"
+  },
+  {
+    "crop_id": "avocado",
+    "name_vi": "Bơ",
+    "group": "fruit",
+    "scientific_name": "Persea americana",
+    "gbif_synonyms": [],
+    "cropgrids_name": null,
+    "label_strategy": "gbif"
+  },
+  {
+    "crop_id": "lychee",
+    "name_vi": "Vải thiều",
+    "group": "fruit",
+    "scientific_name": "Litchi chinensis",
+    "gbif_synonyms": [],
+    "cropgrids_name": null,
+    "label_strategy": "gbif"
+  },
+  {
+    "crop_id": "longan",
+    "name_vi": "Nhãn",
+    "group": "fruit",
+    "scientific_name": "Dimocarpus longan",
+    "gbif_synonyms": [],
+    "cropgrids_name": null,
+    "label_strategy": "gbif"
+  },
+  {
+    "crop_id": "jackfruit",
+    "name_vi": "Mít",
+    "group": "fruit",
+    "scientific_name": "Artocarpus heterophyllus",
+    "gbif_synonyms": [],
+    "cropgrids_name": null,
+    "label_strategy": "gbif"
+  },
+  {
+    "crop_id": "strawberry",
+    "name_vi": "Dâu tây",
+    "group": "fruit",
+    "scientific_name": "Fragaria x ananassa",
+    "gbif_synonyms": ["Fragaria ananassa"],
+    "cropgrids_name": null,
+    "label_strategy": "gbif"
+  },
+  {
+    "crop_id": "rambutan",
+    "name_vi": "Chôm chôm",
+    "group": "fruit",
+    "scientific_name": "Nephelium lappaceum",
+    "gbif_synonyms": [],
+    "cropgrids_name": null,
+    "label_strategy": "gbif"
+  },
+  {
+    "crop_id": "mangosteen",
+    "name_vi": "Măng cụt",
+    "group": "fruit",
+    "scientific_name": "Garcinia mangostana",
+    "gbif_synonyms": [],
+    "cropgrids_name": null,
+    "label_strategy": "gbif"
+  },
+  {
+    "crop_id": "melaleuca",
+    "name_vi": "Tràm",
+    "group": "forestry",
+    "scientific_name": "Melaleuca cajuputi",
+    "gbif_synonyms": [],
+    "cropgrids_name": null,
+    "label_strategy": "gbif"
+  }
+]
