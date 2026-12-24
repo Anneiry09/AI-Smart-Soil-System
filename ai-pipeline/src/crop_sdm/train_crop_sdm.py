@@ -21,7 +21,12 @@ import pandas as pd
 import xgboost as xgb
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import average_precision_score, brier_score_loss, f1_score, roc_auc_score
+from sklearn.metrics import (
+    average_precision_score,
+    brier_score_loss,
+    f1_score,
+    roc_auc_score,
+)
 from sklearn.neural_network import MLPClassifier
 from sklearn.preprocessing import StandardScaler
 
@@ -29,6 +34,7 @@ _AI_PIPELINE_ROOT = Path(__file__).resolve().parents[2]
 if str(_AI_PIPELINE_ROOT) not in sys.path:
     sys.path.insert(0, str(_AI_PIPELINE_ROOT))
 
+from src.common.spatial_split import assign_spatial_blocks
 from src.crop_sdm.build_crop_dataset import DATA_SOURCES_METADATA, PIPELINE_VERSION
 from src.crop_sdm.fetch_soilgrids import (
     ENV_FEATURE_COLS,
@@ -43,7 +49,7 @@ from src.crop_sdm.inference_crop_sdm import (
     CropSDMModel,
 )
 
-MODEL_VERSION = "crop-sdm-v1.0"
+MODEL_VERSION = "crop-sdm-v1.1"
 MIN_TRAIN_POS = 5
 MIN_TEST_POS = 2
 
@@ -59,7 +65,15 @@ VIETNAM_8_REGIONS: list[tuple[str, float, float]] = [
 ]
 
 
-def _compute_train_medians(train_df: pd.DataFrame, feature_cols: list[str]) -> dict[str, float]:
+def _round_opt(val: float | None, digits: int) -> float | None:
+    if val is None or not np.isfinite(val):
+        return None
+    return round(float(val), digits)
+
+
+def _compute_train_medians(
+    train_df: pd.DataFrame, feature_cols: list[str]
+) -> dict[str, float]:
     medians: dict[str, float] = {}
     for col in feature_cols:
         vals = pd.to_numeric(train_df[col], errors="coerce").to_numpy(dtype=np.float64)
@@ -76,7 +90,9 @@ def _impute_features(
     arr = np.empty((len(df), len(feature_cols)), dtype=np.float32)
     for j, col in enumerate(feature_cols):
         med = float(train_medians.get(col, 0.0))
-        vals = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=np.float32, copy=True)
+        vals = pd.to_numeric(df[col], errors="coerce").to_numpy(
+            dtype=np.float32, copy=True
+        )
         bad = ~np.isfinite(vals)
         if np.any(bad):
             vals[bad] = np.float32(med)
@@ -148,7 +164,103 @@ def _safe_predict_sklearn(clf: Any, X: np.ndarray) -> np.ndarray:
     else:
         cls_val = int(clf.classes_[0])
         raw = np.full(len(X), 1.0 if cls_val == 1 else 0.0, dtype=np.float32)
-    return np.clip(np.where(np.isfinite(raw), raw, 0.0), 0.0, 1.0).astype(np.float32, copy=False)
+    return np.clip(np.where(np.isfinite(raw), raw, 0.0), 0.0, 1.0).astype(
+        np.float32, copy=False
+    )
+
+
+def _fit_xgb_crop(
+    X_tr_c: np.ndarray,
+    y_tr: np.ndarray,
+    X_va_c: np.ndarray,
+    y_va: np.ndarray,
+    seed: int,
+) -> tuple[xgb.Booster, int, list[float], list[float], dict[str, float]]:
+    """Fit v1.1 regularized XGBoost Compact with early stopping & gain importances."""
+    pos_tr = int(np.sum(y_tr == 1))
+    pos_va = int(np.sum(y_va == 1))
+    neg_va = int(np.sum(y_va == 0))
+    has_val = len(y_va) > 0
+    # Require >= 20 val positives for reliable spatial-block early stopping;
+    # otherwise fit a conservatively regularized 120-round model (still logging val logloss).
+    use_early_stopping = has_val and pos_va >= 20 and neg_va >= 20
+
+    if pos_tr >= 2000:
+        params: dict[str, Any] = {
+            "n_estimators": 250 if use_early_stopping else 120,
+            "max_depth": 4,
+            "learning_rate": 0.05,
+            "subsample": 0.85,
+            "colsample_bytree": 0.85,
+            "min_child_weight": 5,
+            "reg_lambda": 2.0,
+            "reg_alpha": 0.0,
+        }
+    else:
+        params = {
+            "n_estimators": 250 if use_early_stopping else 120,
+            "max_depth": 3,
+            "learning_rate": 0.05,
+            "subsample": 0.80,
+            "colsample_bytree": 0.80,
+            "min_child_weight": 10,
+            "reg_lambda": 5.0,
+            "reg_alpha": 0.5,
+        }
+
+    clf_xgb = xgb.XGBClassifier(
+        **params,
+        early_stopping_rounds=15 if use_early_stopping else None,
+        tree_method="hist",
+        objective="binary:logistic",
+        eval_metric="logloss",
+        random_state=seed,
+        n_jobs=-1,
+    )
+
+    if has_val:
+        clf_xgb.fit(
+            X_tr_c,
+            y_tr,
+            eval_set=[(X_tr_c, y_tr), (X_va_c, y_va)],
+            verbose=False,
+        )
+    else:
+        clf_xgb.fit(
+            X_tr_c,
+            y_tr,
+            eval_set=[(X_tr_c, y_tr)],
+            verbose=False,
+        )
+
+    evals_res = clf_xgb.evals_result()
+    train_curve = [float(v) for v in evals_res.get("validation_0", {}).get("logloss", [])]
+    val_curve = [float(v) for v in evals_res.get("validation_1", {}).get("logloss", [])]
+
+    raw_booster = clf_xgb.get_booster()
+    n_rounds = int(raw_booster.num_boosted_rounds())
+    best_iter = int(getattr(clf_xgb, "best_iteration", max(0, n_rounds - 1)))
+    best_iter = max(0, min(best_iter, max(0, n_rounds - 1)))
+
+    # Trim post-early-stopping trees so saved UBJ & inplace_predict match best_iteration exactly
+    booster = raw_booster[: best_iter + 1] if n_rounds > 0 else raw_booster
+    booster.set_param({"nthread": 1})
+
+    raw_gain = booster.get_score(importance_type="gain")
+    gain_by_col: dict[str, float] = {col: 0.0 for col in ENV_FEATURE_COLS}
+    for fkey, gval in raw_gain.items():
+        if fkey.startswith("f") and fkey[1:].isdigit():
+            idx = int(fkey[1:])
+            if 0 <= idx < len(ENV_FEATURE_COLS):
+                gain_by_col[ENV_FEATURE_COLS[idx]] = float(gval)
+        elif fkey in gain_by_col:
+            gain_by_col[fkey] = float(gval)
+
+    total_gain = sum(gain_by_col.values())
+    if total_gain > 0.0:
+        gain_by_col = {k: v / total_gain for k, v in gain_by_col.items()}
+
+    return booster, best_iter, train_curve, val_curve, gain_by_col
 
 
 def _evaluate_split(
@@ -158,7 +270,12 @@ def _evaluate_split(
     crop_ids: list[str],
     train_pos_map: dict[str, int],
     split_name: str,
-) -> tuple[dict[str, float | None], dict[str, dict[str, float | None]], list[dict[str, float]]]:
+    verbose_skip: bool = False,
+) -> tuple[
+    dict[str, float | None],
+    dict[str, dict[str, float | None]],
+    list[dict[str, float]],
+]:
     aucs: list[float] = []
     pr_aucs: list[float] = []
     f1s: list[float] = []
@@ -186,7 +303,7 @@ def _evaluate_split(
             brier = None
 
         if train_pos < MIN_TRAIN_POS or pos < MIN_TEST_POS or neg < 1:
-            if split_name == "test":
+            if verbose_skip:
                 print(
                     f"  [skip-metric] crop={cid:<16} train_pos={train_pos} "
                     f"{split_name}_pos={pos} {split_name}_neg={neg} -> AUC/PR-AUC=None",
@@ -225,8 +342,206 @@ def _evaluate_split(
         "macro_f1": float(np.mean(f1s)) if f1s else None,
         "mean_brier": float(np.mean(briers)) if briers else None,
         "ece_10bin": None if np.isnan(ece) else float(ece),
+        "n_evaluated_crops": len(aucs),
     }
     return summary, per_crop, bins_info
+
+
+def _assign_spatial_kfolds(
+    blocks: np.ndarray, n_folds: int = 5, seed: int = 42
+) -> np.ndarray:
+    """Group 2-deg spatial blocks into n_folds disjoint, size-balanced folds."""
+    block_sizes: dict[str, int] = {}
+    for b in blocks:
+        key = str(b)
+        block_sizes[key] = block_sizes.get(key, 0) + 1
+
+    unique_blocks = sorted(block_sizes.keys())
+    rng = np.random.default_rng(seed)
+    tie_breakers = {b: float(rng.random()) for b in unique_blocks}
+    ordered = sorted(
+        unique_blocks,
+        key=lambda b: (-block_sizes[b], tie_breakers[b]),
+    )
+
+    k = max(2, min(int(n_folds), len(unique_blocks)))
+    fold_loads = [0] * k
+    block_to_fold: dict[str, int] = {}
+    for b in ordered:
+        best_f = int(np.argmin(fold_loads))
+        block_to_fold[b] = best_f
+        fold_loads[best_f] += block_sizes[b]
+
+    return np.array([block_to_fold[str(b)] for b in blocks], dtype=np.int32)
+
+
+def _run_spatial_5fold_cv(
+    df: pd.DataFrame,
+    crops_cfg: list[dict[str, Any]],
+    crop_ids: list[str],
+    seed: int = 42,
+    n_folds: int = 5,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Run 5-Fold Spatial Block Cross-Validation (70/10/20 inner split) for XGBoost Compact."""
+    if "spatial_block" in df.columns:
+        blocks = df["spatial_block"].astype(str).to_numpy()
+    else:
+        blocks = assign_spatial_blocks(
+            df["lon"].to_numpy(dtype=np.float64),
+            df["lat"].to_numpy(dtype=np.float64),
+            block_deg=2.0,
+        )
+
+    fold_ids = _assign_spatial_kfolds(blocks, n_folds=n_folds, seed=seed)
+    actual_folds = int(np.max(fold_ids)) + 1
+
+    cg_ids = [str(c["crop_id"]) for c in crops_cfg if c.get("label_strategy") == "cropgrids"]
+    gbif_ids = [str(c["crop_id"]) for c in crops_cfg if c.get("label_strategy") == "gbif"]
+
+    fold_rows: list[dict[str, Any]] = []
+    print(f"[cv5] Running {actual_folds}-Fold Spatial Block CV for xgboost_compact...", flush=True)
+
+    for f in range(actual_folds):
+        test_mask = fold_ids == f
+        rem_mask = ~test_mask
+        rem_blocks = sorted(set(blocks[rem_mask]))
+        rem_block_sizes = {
+            b: int(np.sum(blocks[rem_mask] == b)) for b in rem_blocks
+        }
+        rng_f = np.random.default_rng(seed + 101 + f)
+        perm_blocks = list(rng_f.permutation(rem_blocks))
+        target_val_rows = 0.125 * int(np.sum(rem_mask))  # 12.5% of 80% = 10% total!
+        val_blocks: set[str] = set()
+        val_count = 0
+        for b in perm_blocks:
+            if val_count < target_val_rows or not val_blocks:
+                val_blocks.add(str(b))
+                val_count += rem_block_sizes[str(b)]
+            if val_count >= target_val_rows and len(val_blocks) < len(rem_blocks):
+                break
+        # Ensure at least one train block exists
+        if len(val_blocks) == len(rem_blocks) and len(rem_blocks) > 1:
+            val_blocks.pop()
+
+        val_mask = rem_mask & np.isin(blocks, list(val_blocks))
+        train_mask = rem_mask & (~val_mask)
+
+        tr_df = df.loc[train_mask].reset_index(drop=True)
+        va_df = df.loc[val_mask].reset_index(drop=True)
+        te_df = df.loc[test_mask].reset_index(drop=True)
+
+        medians = _compute_train_medians(tr_df, ENV_FEATURE_COLS)
+        X_tr = _impute_features(tr_df, ENV_FEATURE_COLS, medians)
+        X_va = _impute_features(va_df, ENV_FEATURE_COLS, medians)
+        X_te = _impute_features(te_df, ENV_FEATURE_COLS, medians)
+
+        te_probs: dict[str, np.ndarray] = {}
+        fold_thresholds: dict[str, float] = {}
+        fold_train_pos: dict[str, int] = {}
+
+        for cid in crop_ids:
+            y_tr_all = tr_df[cid].to_numpy(dtype=np.int8)
+            y_va_all = va_df[cid].to_numpy(dtype=np.int8)
+            m_tr = y_tr_all != -1
+            m_va = y_va_all != -1
+            y_tr = y_tr_all[m_tr]
+            y_va = y_va_all[m_va]
+            pos_tr = int(np.sum(y_tr == 1))
+            neg_tr = int(np.sum(y_tr == 0))
+            fold_train_pos[cid] = pos_tr
+            prior = float(pos_tr / len(y_tr)) if len(y_tr) > 0 else 0.0
+
+            if pos_tr < MIN_TRAIN_POS or neg_tr < MIN_TRAIN_POS:
+                te_probs[cid] = np.full(len(te_df), prior, dtype=np.float32)
+                fold_thresholds[cid] = 0.5
+                continue
+
+            booster, _, _, _, _ = _fit_xgb_crop(
+                X_tr[m_tr], y_tr, X_va[m_va], y_va, seed=seed + f
+            )
+            p_va = np.clip(
+                np.asarray(booster.inplace_predict(X_va), dtype=np.float32).ravel(),
+                0.0,
+                1.0,
+            )
+            p_te = np.clip(
+                np.asarray(booster.inplace_predict(X_te), dtype=np.float32).ravel(),
+                0.0,
+                1.0,
+            )
+            te_probs[cid] = p_te
+            fold_thresholds[cid] = _tune_f1_threshold(y_va, p_va[m_va])
+
+        all_sum, _, _ = _evaluate_split(
+            te_df, te_probs, fold_thresholds, crop_ids, fold_train_pos, f"cv_fold_{f+1}"
+        )
+        cg_sum = (
+            _evaluate_split(
+                te_df, te_probs, fold_thresholds, cg_ids, fold_train_pos, f"cv_cg_{f+1}"
+            )[0]
+            if cg_ids
+            else {}
+        )
+        gb_sum = (
+            _evaluate_split(
+                te_df, te_probs, fold_thresholds, gbif_ids, fold_train_pos, f"cv_gb_{f+1}"
+            )[0]
+            if gbif_ids
+            else {}
+        )
+
+        row = {
+            "fold": f + 1,
+            "n_train": int(len(tr_df)),
+            "n_val": int(len(va_df)),
+            "n_test": int(len(te_df)),
+            "macro_roc_auc": _round_opt(all_sum.get("macro_roc_auc"), 4),
+            "macro_pr_auc": _round_opt(all_sum.get("macro_pr_auc"), 4),
+            "macro_f1": _round_opt(all_sum.get("macro_f1"), 4),
+            "mean_brier": _round_opt(all_sum.get("mean_brier"), 4),
+            "cg_macro_roc_auc": _round_opt(cg_sum.get("macro_roc_auc"), 4),
+            "gbif_macro_roc_auc": _round_opt(gb_sum.get("macro_roc_auc"), 4),
+        }
+        fold_rows.append(row)
+        print(
+            f"  [cv5] fold {f+1}/{actual_folds}: n_test={len(te_df):,} | "
+            f"AUC={row['macro_roc_auc']} | PR-AUC={row['macro_pr_auc']} | "
+            f"F1={row['macro_f1']} | Brier={row['mean_brier']}",
+            flush=True,
+        )
+
+    cv_df = pd.DataFrame(fold_rows)
+
+    def _mean_std(col: str) -> tuple[float | None, float | None]:
+        vals = pd.to_numeric(cv_df[col], errors="coerce").dropna().to_numpy(dtype=np.float64)
+        if vals.size == 0:
+            return None, None
+        return round(float(np.mean(vals)), 4), round(float(np.std(vals, ddof=0)), 4)
+
+    auc_m, auc_s = _mean_std("macro_roc_auc")
+    pr_m, pr_s = _mean_std("macro_pr_auc")
+    f1_m, f1_s = _mean_std("macro_f1")
+    br_m, br_s = _mean_std("mean_brier")
+    cg_auc_m, cg_auc_s = _mean_std("cg_macro_roc_auc")
+    gb_auc_m, gb_auc_s = _mean_std("gbif_macro_roc_auc")
+
+    cv_summary: dict[str, Any] = {
+        "n_folds": actual_folds,
+        "cv5_macro_roc_auc_mean": auc_m,
+        "cv5_macro_roc_auc_std": auc_s,
+        "cv5_macro_pr_auc_mean": pr_m,
+        "cv5_macro_pr_auc_std": pr_s,
+        "cv5_macro_f1_mean": f1_m,
+        "cv5_macro_f1_std": f1_s,
+        "cv5_mean_brier_mean": br_m,
+        "cv5_mean_brier_std": br_s,
+        "cv5_cg_macro_roc_auc_mean": cg_auc_m,
+        "cv5_cg_macro_roc_auc_std": cg_auc_s,
+        "cv5_gbif_macro_roc_auc_mean": gb_auc_m,
+        "cv5_gbif_macro_roc_auc_std": gb_auc_s,
+        "folds": fold_rows,
+    }
+    return cv_df, cv_summary
 
 
 def _discover_raster_paths(
@@ -313,7 +628,7 @@ def _build_vietnam_regional_validation(
                 env_feats[col] = float(nearest_row[col])
             feat_source = "nearest_cell"
 
-        recs = model.recommend(env_feats, top_k=5)
+        recs = model.recommend(env_feats, top_k=5, rank_by="suitability")
         rec_entry: dict[str, Any] = {
             "region": region_name,
             "lon": lon,
@@ -332,18 +647,40 @@ def _build_vietnam_regional_validation(
                 item = recs[k - 1]
                 rec_entry[f"top{k}_crop"] = item["crop_id"]
                 rec_entry[f"top{k}_name_vi"] = item["name_vi"]
+                rec_entry[f"top{k}_suitability"] = round(float(item["suitability_score"]), 4)
                 rec_entry[f"top{k}_prob"] = round(float(item["probability"]), 4)
+                rec_entry[f"top{k}_lift"] = round(float(item["ecological_lift"]), 2)
                 rec_entry[f"top{k}_recommended"] = bool(item["recommended"])
-                summary_parts.append(f"{item['name_vi']} ({item['probability'] * 100:.1f}%)")
+                summary_parts.append(
+                    f"{item['name_vi']} (S={item['suitability_score']:.2f}, P={item['probability'] * 100:.1f}%)"
+                )
             else:
                 rec_entry[f"top{k}_crop"] = ""
                 rec_entry[f"top{k}_name_vi"] = ""
+                rec_entry[f"top{k}_suitability"] = np.nan
                 rec_entry[f"top{k}_prob"] = np.nan
+                rec_entry[f"top{k}_lift"] = np.nan
                 rec_entry[f"top{k}_recommended"] = False
         rec_entry["top5_summary"] = " | ".join(summary_parts)
         rows.append(rec_entry)
 
     return pd.DataFrame(rows)
+
+
+def _mean_padded_curve(curves: list[list[float]]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    non_empty = [c for c in curves if len(c) > 0]
+    if not non_empty:
+        return np.array([]), np.array([]), np.array([])
+    max_len = max(len(c) for c in non_empty)
+    mat = np.empty((len(non_empty), max_len), dtype=np.float64)
+    for i, c in enumerate(non_empty):
+        mat[i, : len(c)] = c
+        if len(c) < max_len:
+            mat[i, len(c) :] = c[-1]
+    rounds = np.arange(1, max_len + 1)
+    mean_v = np.mean(mat, axis=0)
+    std_v = np.std(mat, axis=0)
+    return rounds, mean_v, std_v
 
 
 def _export_charts(
@@ -353,6 +690,11 @@ def _export_charts(
     per_crop_df: pd.DataFrame,
     reliability_by_model: dict[str, tuple[float | None, list[dict[str, float]]]],
     vn_val_df: pd.DataFrame,
+    learning_curves: dict[str, dict[str, Any]],
+    tvt_df: pd.DataFrame,
+    cv5_df: pd.DataFrame,
+    cv5_summary: dict[str, Any],
+    feature_importances: dict[str, dict[str, float]],
 ) -> None:
     charts_dir.mkdir(parents=True, exist_ok=True)
     plt.rcParams.update(
@@ -363,20 +705,31 @@ def _export_charts(
         }
     )
 
-    # Chart 01: Spatial Blocks & Data Coverage
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 7), gridspec_kw={"width_ratios": [1.05, 1.15]})
+    # ------------------------------------------------------------------
+    # Chart 01: Spatial Blocks (70/10/20) & 29-Crop Data Coverage
+    # ------------------------------------------------------------------
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(15.5, 7.2), gridspec_kw={"width_ratios": [1.05, 1.15]}
+    )
     split_colors = {"train": "#2563EB", "val": "#F59E0B", "test": "#10B981"}
+    df_sea = df_all.loc[df_all["in_sea"].astype(bool)] if "in_sea" in df_all.columns else df_all
+    if df_sea.empty:
+        df_sea = df_all
+    n_out_sea = int(len(df_all) - len(df_sea))
+
     for split_name in ("train", "val", "test"):
-        sub = df_all.loc[df_all["split"] == split_name]
+        sub = df_sea.loc[df_sea["split"] == split_name]
         if len(sub) > 15000:
             sub = sub.sample(n=15000, random_state=42)
+        tot_s = int((df_all["split"] == split_name).sum())
+        pct_s = 100.0 * tot_s / max(1, len(df_all))
         ax1.scatter(
             sub["lon"],
             sub["lat"],
             s=4,
             alpha=0.55,
             c=split_colors[split_name],
-            label=f"{split_name.upper()} (n={int((df_all['split'] == split_name).sum()):,})",
+            label=f"{split_name.upper()} (n={tot_s:,}, {pct_s:.1f}%)",
             edgecolors="none",
         )
     vn_rect = mpatches.Rectangle(
@@ -384,41 +737,54 @@ def _export_charts(
     )
     ax1.add_patch(vn_rect)
     ax1.text(102.2, 24.3, "Vietnam Core", color="#DC2626", fontsize=9, fontweight="bold")
-    ax1.set_title("Spatial-Block Split (SEA + Vietnam)", fontsize=12, fontweight="bold")
+    subtitle_extra = f" (+{n_out_sea:,} global tropical rows)" if n_out_sea > 0 else ""
+    ax1.set_title(
+        f"70/10/20 Spatial-Block Split — SEA + VN{subtitle_extra}",
+        fontsize=11.5,
+        fontweight="bold",
+    )
     ax1.set_xlabel("Longitude (°E)")
     ax1.set_ylabel("Latitude (°N)")
     ax1.grid(True, linestyle=":", alpha=0.4)
-    ax1.legend(loc="lower left", markerscale=3, frameon=True)
+    ax1.legend(loc="lower left", markerscale=3, frameon=True, fontsize=8.5)
 
     cov_df = per_crop_df.copy()
     cov_df["total_pos"] = cov_df["train_pos"] + cov_df["val_pos"] + cov_df["test_pos"]
     cov_df = cov_df.sort_values("total_pos", ascending=True)
-    bar_colors = ["#0284C7" if s == "cropgrids" else "#EA580C" for s in cov_df["label_strategy"]]
+    bar_colors = [
+        "#0284C7" if s == "cropgrids" else "#EA580C" for s in cov_df["label_strategy"]
+    ]
     y_pos = np.arange(len(cov_df))
     ax2.barh(y_pos, cov_df["total_pos"], color=bar_colors, alpha=0.88, height=0.75)
     ax2.set_yticks(y_pos)
     ax2.set_yticklabels(
         [f"{r['crop_id']} ({r['name_vi']})" for _, r in cov_df.iterrows()],
-        fontsize=7.5 if len(cov_df) > 20 else 9,
+        fontsize=8 if len(cov_df) > 20 else 9,
     )
     if cov_df["total_pos"].max() > 20 * max(1, cov_df["total_pos"].min()):
         ax2.set_xscale("log")
         ax2.set_xlabel("Positive Cells (log scale)")
     else:
         ax2.set_xlabel("Positive Cells")
-    ax2.set_title("Positive Coverage Across Crops", fontsize=12, fontweight="bold")
+    ax2.set_title(
+        f"Positive Coverage Across {len(cov_df)} Crops (v1.1)",
+        fontsize=11.5,
+        fontweight="bold",
+    )
     ax2.grid(True, axis="x", linestyle=":", alpha=0.4)
     legend_handles = [
-        mpatches.Patch(color="#0284C7", label="CROPGRIDS v1.08"),
-        mpatches.Patch(color="#EA580C", label="GBIF Occurrence (masked -1)"),
+        mpatches.Patch(color="#0284C7", label="CROPGRIDS v1.08 (SEA >=50ha)"),
+        mpatches.Patch(color="#EA580C", label="Global Tropical GBIF (5 species)"),
     ]
-    ax2.legend(handles=legend_handles, loc="lower right", frameon=True)
+    ax2.legend(handles=legend_handles, loc="lower right", frameon=True, fontsize=8.5)
 
     fig.tight_layout()
     fig.savefig(charts_dir / "01_spatial_blocks_and_data_coverage.png", dpi=200)
     plt.close(fig)
 
+    # ------------------------------------------------------------------
     # Chart 02: Model Benchmark Comparison
+    # ------------------------------------------------------------------
     fig, axes = plt.subplots(2, 2, figsize=(14, 9.5))
     models = list(benchmark_df["model"])
     x = np.arange(len(models))
@@ -428,7 +794,6 @@ def _export_charts(
     def _vals(col: str) -> list[float]:
         return [0.0 if pd.isna(v) else float(v) for v in benchmark_df[col]]
 
-    # Panel A: Spatial-Block Test
     ax = axes[0, 0]
     ax.bar(x - width, _vals("test_macro_roc_auc"), width, label="Macro ROC-AUC", color="#2563EB")
     ax.bar(x, _vals("test_macro_pr_auc"), width, label="Macro PR-AUC", color="#0EA5E9")
@@ -440,7 +805,6 @@ def _export_charts(
     ax.grid(True, axis="y", linestyle=":", alpha=0.4)
     ax.legend(fontsize=8.5)
 
-    # Panel B: Vietnam-only Test
     ax = axes[0, 1]
     ax.bar(x - width, _vals("vn_test_macro_roc_auc"), width, label="VN ROC-AUC", color="#7C3AED")
     ax.bar(x, _vals("vn_test_macro_pr_auc"), width, label="VN PR-AUC", color="#EC4899")
@@ -452,7 +816,6 @@ def _export_charts(
     ax.grid(True, axis="y", linestyle=":", alpha=0.4)
     ax.legend(fontsize=8.5)
 
-    # Panel C: Calibration (Brier & ECE)
     ax = axes[1, 0]
     ax.bar(x - 0.16, _vals("test_mean_brier"), 0.30, label="Mean Brier", color="#EA580C")
     ax.bar(x + 0.16, _vals("test_ece_10bin"), 0.30, label="ECE (10 bins)", color="#DC2626")
@@ -462,7 +825,6 @@ def _export_charts(
     ax.grid(True, axis="y", linestyle=":", alpha=0.4)
     ax.legend(fontsize=8.5)
 
-    # Panel D: VPS Efficiency (Size MB & Latency ms)
     ax = axes[1, 1]
     sizes = _vals("artifact_size_mb")
     latencies = _vals("inference_ms_per_req")
@@ -473,42 +835,60 @@ def _export_charts(
     ax.set_xticklabels(models, rotation=10)
     ax.set_ylabel("Artifact Size (MB)")
     ax_r.set_ylabel("Single-Request Latency (ms)")
-    ax.set_title("VPS Deployment Efficiency (nthread=1)", fontweight="bold")
+    ax.set_title("VPS Deployment Efficiency (Fair Timed, nthread=1)", fontweight="bold")
     ax.grid(True, axis="y", linestyle=":", alpha=0.4)
     for bar, val in zip(b1, sizes):
         ax.text(bar.get_x() + bar.get_width() / 2, val, f"{val:.2f}MB", ha="center", va="bottom", fontsize=8)
     for bar, val in zip(b2, latencies):
         ax_r.text(bar.get_x() + bar.get_width() / 2, val, f"{val:.2f}ms", ha="center", va="bottom", fontsize=8)
 
-    fig.suptitle("Crop SDM Lightweight Model Benchmark", fontsize=14, fontweight="bold")
+    fig.suptitle("Crop SDM v1.1 Lightweight Model Benchmark", fontsize=14, fontweight="bold")
     fig.tight_layout()
     fig.savefig(charts_dir / "02_model_benchmark_comparison.png", dpi=200)
     plt.close(fig)
 
+    # ------------------------------------------------------------------
     # Chart 03: Per-Crop Test ROC-AUC & Reliability Curve
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 7.5), gridspec_kw={"width_ratios": [1.25, 1.0]})
+    # ------------------------------------------------------------------
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(15.5, 7.5), gridspec_kw={"width_ratios": [1.25, 1.0]}
+    )
     valid_auc_df = per_crop_df.dropna(subset=["test_auc"]).sort_values("test_auc", ascending=True)
     y_pos = np.arange(len(valid_auc_df))
-    c_bars = ["#0284C7" if s == "cropgrids" else "#EA580C" for s in valid_auc_df["label_strategy"]]
+    c_bars = [
+        "#0284C7" if s == "cropgrids" else "#EA580C" for s in valid_auc_df["label_strategy"]
+    ]
     ax1.barh(y_pos, valid_auc_df["test_auc"], color=c_bars, alpha=0.88, height=0.75)
     ax1.set_yticks(y_pos)
     ax1.set_yticklabels(
         [f"{r['crop_id']} ({r['name_vi']})" for _, r in valid_auc_df.iterrows()],
-        fontsize=7.5 if len(valid_auc_df) > 20 else 9,
+        fontsize=8 if len(valid_auc_df) > 20 else 9,
     )
     if len(valid_auc_df) > 0:
         mean_auc = float(valid_auc_df["test_auc"].mean())
-        ax1.axvline(mean_auc, color="#111827", linestyle="--", linewidth=1.3, label=f"Macro Mean = {mean_auc:.3f}")
+        ax1.axvline(
+            mean_auc,
+            color="#111827",
+            linestyle="--",
+            linewidth=1.3,
+            label=f"Macro Mean = {mean_auc:.3f}",
+        )
     ax1.set_xlim(0.0, 1.05)
     ax1.set_xlabel("Spatial-Block Test ROC-AUC")
-    ax1.set_title("Per-Crop Test ROC-AUC (XGBoost Compact)", fontsize=12, fontweight="bold")
+    ax1.set_title(
+        f"Per-Crop Test ROC-AUC ({len(valid_auc_df)} Crops, XGBoost Compact v1.1)",
+        fontsize=11.5,
+        fontweight="bold",
+    )
     ax1.grid(True, axis="x", linestyle=":", alpha=0.4)
     handles = [
         mpatches.Patch(color="#0284C7", label="CROPGRIDS v1.08"),
-        mpatches.Patch(color="#EA580C", label="GBIF Occurrence"),
+        mpatches.Patch(color="#EA580C", label="Global Tropical GBIF"),
     ]
     if len(valid_auc_df) > 0:
-        handles.append(plt.Line2D([0], [0], color="#111827", linestyle="--", label=f"Macro Mean = {mean_auc:.3f}"))
+        handles.append(
+            plt.Line2D([0], [0], color="#111827", linestyle="--", label=f"Macro Mean = {mean_auc:.3f}")
+        )
     ax1.legend(handles=handles, loc="lower right", frameon=True, fontsize=8.5)
 
     ax2.plot([0, 1], [0, 1], "k--", linewidth=1.2, label="Perfect Calibration")
@@ -529,7 +909,7 @@ def _export_charts(
     ax2.set_ylim(0.0, 1.0)
     ax2.set_xlabel("Mean Predicted Probability")
     ax2.set_ylabel("Observed Positive Frequency")
-    ax2.set_title("Reliability Diagram (Spatial-Block Test)", fontsize=12, fontweight="bold")
+    ax2.set_title("Reliability Diagram (Spatial-Block Test)", fontsize=11.5, fontweight="bold")
     ax2.grid(True, linestyle=":", alpha=0.4)
     ax2.legend(loc="upper left", frameon=True, fontsize=9)
 
@@ -537,50 +917,334 @@ def _export_charts(
     fig.savefig(charts_dir / "03_per_crop_auc_and_calibration.png", dpi=200)
     plt.close(fig)
 
-    # Chart 04: Vietnam 8-Region Ecological Showcase
-    fig, axes = plt.subplots(2, 4, figsize=(18, 8.8))
+    # ------------------------------------------------------------------
+    # Chart 04: Vietnam 8-Region Ecological Showcase (Relative Suitability + Prob %)
+    # ------------------------------------------------------------------
+    fig, axes = plt.subplots(2, 4, figsize=(19, 9.2))
     axes_flat = axes.ravel()
     for idx, row in vn_val_df.iterrows():
         if idx >= len(axes_flat):
             break
         ax = axes_flat[idx]
         names: list[str] = []
+        suits: list[float] = []
         probs: list[float] = []
         bar_cols: list[str] = []
         for k in range(1, 6):
             cname = str(row.get(f"top{k}_name_vi", "") or row.get(f"top{k}_crop", ""))
+            suit = row.get(f"top{k}_suitability", np.nan)
             prob = row.get(f"top{k}_prob", np.nan)
-            if cname and pd.notna(prob):
+            if cname and pd.notna(suit) and pd.notna(prob):
                 names.append(cname)
+                suits.append(float(suit) * 100.0)
                 probs.append(float(prob) * 100.0)
-                bar_cols.append("#16A34A" if bool(row.get(f"top{k}_recommended", False)) else "#94A3B8")
+                bar_cols.append(
+                    "#16A34A" if bool(row.get(f"top{k}_recommended", False)) else "#0EA5E9"
+                )
 
         names_rev = names[::-1]
+        suits_rev = suits[::-1]
         probs_rev = probs[::-1]
         cols_rev = bar_cols[::-1]
         y_pos = np.arange(len(names_rev))
-        bars = ax.barh(y_pos, probs_rev, color=cols_rev, alpha=0.9, height=0.65)
+        bars = ax.barh(y_pos, suits_rev, color=cols_rev, alpha=0.9, height=0.65)
         ax.set_yticks(y_pos)
-        ax.set_yticklabels(names_rev, fontsize=9)
-        ax.set_xlim(0, 115)
-        ax.set_xlabel("Prob (%)", fontsize=8.5)
+        ax.set_yticklabels(names_rev, fontsize=8.8)
+        ax.set_xlim(0, 142)
+        ax.axvline(50.0, color="#64748B", linestyle=":", linewidth=1.0)
+        ax.set_xlabel("Relative Suitability (%) [P/(P+prior)]", fontsize=8)
         ax.set_title(
             f"{row['region']}\nT={row['bio1']:.1f}°C | Rain={row['bio12']:.0f}mm | "
             f"Elev={row['elev_m']:.0f}m | pH={row['soil_ph']:.1f}",
-            fontsize=9.2,
+            fontsize=8.8,
             fontweight="bold",
         )
         ax.grid(True, axis="x", linestyle=":", alpha=0.4)
-        for bar, val in zip(bars, probs_rev):
-            ax.text(val + 1.5, bar.get_y() + bar.get_height() / 2, f"{val:.1f}%", va="center", fontsize=8)
+        for bar, s_val, p_val in zip(bars, suits_rev, probs_rev):
+            ax.text(
+                s_val + 1.5,
+                bar.get_y() + bar.get_height() / 2,
+                f"S={s_val:.0f}% (P={p_val:.0f}%)",
+                va="center",
+                fontsize=7.6,
+            )
 
     fig.suptitle(
-        "Vietnam 8-Region Ecological Validation — Top-5 XGBoost Compact Predictions (Real GeoTIFFs)",
+        "Vietnam 8-Region Ecological Showcase — Bayes Relative Suitability & Calibrated Prob % (XGBoost v1.1)",
         fontsize=13.5,
         fontweight="bold",
     )
     fig.tight_layout(rect=[0, 0, 1, 0.95])
     fig.savefig(charts_dir / "04_vietnam_8_regions_showcase.png", dpi=200)
+    plt.close(fig)
+
+    # ------------------------------------------------------------------
+    # Chart 05: Learning Curve & Overfitting Check (Train vs Val LogLoss)
+    # ------------------------------------------------------------------
+    fig = plt.figure(figsize=(16, 9.5))
+    gs = fig.add_gridspec(2, 4, height_ratios=[1.1, 1.0], hspace=0.35, wspace=0.28)
+
+    # Top-left: Mean CROPGRIDS Train vs Val LogLoss
+    ax_cg = fig.add_subplot(gs[0, 0:2])
+    cg_tr_curves = [
+        v["train_logloss"] for v in learning_curves.values() if v["label_strategy"] == "cropgrids"
+    ]
+    cg_va_curves = [
+        v["val_logloss"] for v in learning_curves.values() if v["label_strategy"] == "cropgrids"
+    ]
+    cg_best = [
+        v["best_iteration"] for v in learning_curves.values() if v["label_strategy"] == "cropgrids"
+    ]
+    r_tr, m_tr, s_tr = _mean_padded_curve(cg_tr_curves)
+    r_va, m_va, s_va = _mean_padded_curve(cg_va_curves)
+    if r_tr.size > 0:
+        ax_cg.plot(r_tr, m_tr, color="#2563EB", linewidth=2.0, label="Mean Train LogLoss")
+        ax_cg.fill_between(r_tr, m_tr - s_tr, m_tr + s_tr, color="#2563EB", alpha=0.14)
+    if r_va.size > 0:
+        ax_cg.plot(r_va, m_va, color="#EA580C", linewidth=2.0, label="Mean Val LogLoss")
+        ax_cg.fill_between(r_va, m_va - s_va, m_va + s_va, color="#EA580C", alpha=0.14)
+    if cg_best:
+        mean_b = float(np.mean(cg_best)) + 1.0
+        ax_cg.axvline(
+            mean_b, color="#16A34A", linestyle="--", linewidth=1.4, label=f"Mean best_iter={mean_b:.0f}"
+        )
+    ax_cg.set_title(f"Mean LogLoss Curve — CROPGRIDS ({len(cg_tr_curves)} crops)", fontweight="bold")
+    ax_cg.set_xlabel("Boosting Round")
+    ax_cg.set_ylabel("Binary LogLoss")
+    ax_cg.grid(True, linestyle=":", alpha=0.4)
+    ax_cg.legend(fontsize=8.5)
+
+    # Top-right: Mean GBIF Train vs Val LogLoss
+    ax_gb = fig.add_subplot(gs[0, 2:4])
+    gb_tr_curves = [
+        v["train_logloss"] for v in learning_curves.values() if v["label_strategy"] == "gbif"
+    ]
+    gb_va_curves = [
+        v["val_logloss"] for v in learning_curves.values() if v["label_strategy"] == "gbif"
+    ]
+    gb_best = [
+        v["best_iteration"] for v in learning_curves.values() if v["label_strategy"] == "gbif"
+    ]
+    r_tr, m_tr, s_tr = _mean_padded_curve(gb_tr_curves)
+    r_va, m_va, s_va = _mean_padded_curve(gb_va_curves)
+    if r_tr.size > 0:
+        ax_gb.plot(r_tr, m_tr, color="#2563EB", linewidth=2.0, label="Mean Train LogLoss")
+        ax_gb.fill_between(r_tr, m_tr - s_tr, m_tr + s_tr, color="#2563EB", alpha=0.14)
+    if r_va.size > 0:
+        ax_gb.plot(r_va, m_va, color="#EA580C", linewidth=2.0, label="Mean Val LogLoss")
+        ax_gb.fill_between(r_va, m_va - s_va, m_va + s_va, color="#EA580C", alpha=0.14)
+    if gb_best:
+        mean_b = float(np.mean(gb_best)) + 1.0
+        ax_gb.axvline(
+            mean_b, color="#16A34A", linestyle="--", linewidth=1.4, label=f"Mean best_iter={mean_b:.0f}"
+        )
+    ax_gb.set_title(f"Mean LogLoss Curve — Global Tropical GBIF ({len(gb_tr_curves)} crops)", fontweight="bold")
+    ax_gb.set_xlabel("Boosting Round")
+    ax_gb.set_ylabel("Binary LogLoss")
+    ax_gb.grid(True, linestyle=":", alpha=0.4)
+    ax_gb.legend(fontsize=8.5)
+
+    # Bottom row: 4 representative crops
+    preferred_reps = ["rice", "coffee_arabica", "coffee_robusta", "durian"]
+    rep_crops = [c for c in preferred_reps if c in learning_curves]
+    for c in learning_curves:
+        if len(rep_crops) >= 4:
+            break
+        if c not in rep_crops:
+            rep_crops.append(c)
+
+    for j in range(4):
+        ax_rep = fig.add_subplot(gs[1, j])
+        if j < len(rep_crops):
+            cid = rep_crops[j]
+            info = learning_curves[cid]
+            tr_c = info["train_logloss"]
+            va_c = info["val_logloss"]
+            bi = int(info["best_iteration"]) + 1
+            if tr_c:
+                ax_rep.plot(range(1, len(tr_c) + 1), tr_c, color="#2563EB", linewidth=1.8, label="Train")
+            if va_c:
+                ax_rep.plot(range(1, len(va_c) + 1), va_c, color="#EA580C", linewidth=1.8, label="Val")
+            ax_rep.axvline(bi, color="#16A34A", linestyle="--", linewidth=1.3, label=f"best={bi}")
+            ax_rep.set_title(f"{cid} ({info['name_vi']})", fontsize=10, fontweight="bold")
+            ax_rep.set_xlabel("Boosting Round", fontsize=8.5)
+            ax_rep.set_ylabel("LogLoss", fontsize=8.5)
+            ax_rep.grid(True, linestyle=":", alpha=0.4)
+            ax_rep.legend(fontsize=7.8)
+        else:
+            ax_rep.axis("off")
+
+    fig.suptitle(
+        "XGBoost Compact v1.1 Early-Stopping Learning Curves (Overfitting Check)",
+        fontsize=13.5,
+        fontweight="bold",
+    )
+    fig.savefig(charts_dir / "05_learning_curve_overfitting_check.png", dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+    # ------------------------------------------------------------------
+    # Chart 06: Train vs Val vs Test Gap & 5-Fold Spatial Block CV
+    # ------------------------------------------------------------------
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.5, 6.8))
+
+    groups = [("all", "All Crops"), ("cropgrids", "CROPGRIDS (24)"), ("gbif", "GBIF (5)")]
+    x_g = np.arange(len(groups))
+    w = 0.24
+    split_palette = {"train": "#2563EB", "val": "#F59E0B", "test": "#10B981"}
+
+    for s_idx, split_name in enumerate(("train", "val", "test")):
+        vals: list[float] = []
+        for g_key, _ in groups:
+            sub = tvt_df[(tvt_df["group"] == g_key) & (tvt_df["split"] == split_name)]
+            v = float(sub["macro_roc_auc"].iloc[0]) if (not sub.empty and pd.notna(sub["macro_roc_auc"].iloc[0])) else 0.0
+            vals.append(v)
+        bars = ax1.bar(
+            x_g + (s_idx - 1) * w,
+            vals,
+            w,
+            label=split_name.upper(),
+            color=split_palette[split_name],
+            alpha=0.9,
+        )
+        for b, v in zip(bars, vals):
+            if v > 0:
+                ax1.text(b.get_x() + b.get_width() / 2, v + 0.01, f"{v:.3f}", ha="center", va="bottom", fontsize=8)
+
+    ax1.set_xticks(x_g)
+    ax1.set_xticklabels([lbl for _, lbl in groups], fontsize=10)
+    ax1.set_ylim(0, 1.09)
+    ax1.set_ylabel("Macro ROC-AUC")
+    ax1.set_title("Train vs Val vs Test Generalization Gap (XGBoost v1.1)", fontsize=11.5, fontweight="bold")
+    ax1.grid(True, axis="y", linestyle=":", alpha=0.4)
+    ax1.legend(loc="lower right", frameon=True)
+
+    # Right: 5-Fold Spatial CV Mean +/- Std
+    cv_metrics = [
+        ("macro_roc_auc", "ROC-AUC", "cv5_macro_roc_auc_mean", "cv5_macro_roc_auc_std", "#2563EB"),
+        ("macro_pr_auc", "PR-AUC", "cv5_macro_pr_auc_mean", "cv5_macro_pr_auc_std", "#0EA5E9"),
+        ("macro_f1", "Macro F1", "cv5_macro_f1_mean", "cv5_macro_f1_std", "#10B981"),
+        ("mean_brier", "Mean Brier\n(lower better)", "cv5_mean_brier_mean", "cv5_mean_brier_std", "#EA580C"),
+    ]
+    x_m = np.arange(len(cv_metrics))
+    means = [float(cv5_summary.get(m_k) or 0.0) for _, _, m_k, _, _ in cv_metrics]
+    stds = [float(cv5_summary.get(s_k) or 0.0) for _, _, _, s_k, _ in cv_metrics]
+    cols_m = [c for _, _, _, _, c in cv_metrics]
+
+    bars = ax2.bar(
+        x_m,
+        means,
+        yerr=stds,
+        capsize=6,
+        color=cols_m,
+        alpha=0.82,
+        width=0.52,
+        error_kw={"ecolor": "#111827", "elinewidth": 1.6},
+    )
+    for i, (col_key, _, _, _, _) in enumerate(cv_metrics):
+        if col_key in cv5_df.columns:
+            pts = pd.to_numeric(cv5_df[col_key], errors="coerce").dropna().to_numpy()
+            jitter = np.linspace(-0.12, 0.12, len(pts)) if len(pts) > 1 else np.array([0.0])
+            ax2.scatter(
+                np.full(len(pts), i) + jitter,
+                pts,
+                color="#111827",
+                s=22,
+                zorder=5,
+                alpha=0.85,
+                label="Individual Folds" if i == 0 else None,
+            )
+    for b, m_v, s_v in zip(bars, means, stds):
+        ax2.text(
+            b.get_x() + b.get_width() / 2,
+            m_v + s_v + 0.025,
+            f"{m_v:.3f}\n±{s_v:.3f}",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+        )
+    ax2.set_xticks(x_m)
+    ax2.set_xticklabels([lbl for _, lbl, _, _, _ in cv_metrics], fontsize=9.5)
+    ax2.set_ylim(0, 1.12)
+    ax2.set_ylabel("Score")
+    ax2.set_title(
+        f"{cv5_summary.get('n_folds', 5)}-Fold Spatial Block CV (2°×2° Disjoint Blocks, Mean ± Std)",
+        fontsize=11.5,
+        fontweight="bold",
+    )
+    ax2.grid(True, axis="y", linestyle=":", alpha=0.4)
+    ax2.legend(loc="upper right", frameon=True)
+
+    fig.tight_layout()
+    fig.savefig(charts_dir / "06_train_val_test_and_5fold_cv.png", dpi=200)
+    plt.close(fig)
+
+    # ------------------------------------------------------------------
+    # Chart 07: Feature Importance (Global Top 17 + Arabica vs Robusta)
+    # ------------------------------------------------------------------
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.5, 7.2))
+
+    # Left: Global mean normalized gain importance across all fitted crops
+    if feature_importances:
+        imp_df = pd.DataFrame.from_dict(feature_importances, orient="index")
+        global_imp = (imp_df.mean(axis=0) * 100.0).sort_values(ascending=True)
+    else:
+        global_imp = pd.Series({c: 0.0 for c in ENV_FEATURE_COLS})
+
+    y_pos = np.arange(len(global_imp))
+    g_colors = ["#0EA5E9" if c.startswith(("bio", "elev")) else "#D97706" for c in global_imp.index]
+    bars = ax1.barh(y_pos, global_imp.values, color=g_colors, alpha=0.88, height=0.72)
+    ax1.set_yticks(y_pos)
+    ax1.set_yticklabels(list(global_imp.index), fontsize=9.5)
+    ax1.set_xlabel("Mean Normalized Gain Importance (%)")
+    ax1.set_title("Global Top-17 Environmental Feature Importance (All Crops)", fontsize=11.5, fontweight="bold")
+    ax1.grid(True, axis="x", linestyle=":", alpha=0.4)
+    for bar, val in zip(bars, global_imp.values):
+        ax1.text(val + 0.25, bar.get_y() + bar.get_height() / 2, f"{val:.1f}%", va="center", fontsize=8)
+    ax1.legend(
+        handles=[
+            mpatches.Patch(color="#0EA5E9", label="Climate & Elevation (WorldClim)"),
+            mpatches.Patch(color="#D97706", label="Topsoil 0-15cm (SoilGrids)"),
+        ],
+        loc="lower right",
+        frameon=True,
+        fontsize=8.5,
+    )
+
+    # Right: Side-by-side Arabica vs Robusta (with fallback for mini unit tests)
+    if "coffee_arabica" in feature_importances and "coffee_robusta" in feature_importances:
+        c_left, lbl_left = "coffee_arabica", "Coffee Arabica (Cà phê Arabica)"
+        c_right, lbl_right = "coffee_robusta", "Coffee Robusta (Cà phê Robusta)"
+    else:
+        avail_cids = list(feature_importances.keys())
+        c_left = avail_cids[0] if len(avail_cids) >= 1 else None
+        c_right = avail_cids[1] if len(avail_cids) >= 2 else c_left
+        lbl_left = c_left or "Crop A"
+        lbl_right = c_right or "Crop B"
+
+    if c_left is not None and c_right is not None:
+        imp_l = pd.Series(feature_importances[c_left]) * 100.0
+        imp_r = pd.Series(feature_importances[c_right]) * 100.0
+        combined_order = (imp_l + imp_r).sort_values(ascending=True).index.tolist()
+        y_c = np.arange(len(combined_order))
+        h = 0.38
+        ax2.barh(y_c + h / 2, [imp_l[f] for f in combined_order], height=h, color="#7C3AED", alpha=0.88, label=lbl_left)
+        ax2.barh(y_c - h / 2, [imp_r[f] for f in combined_order], height=h, color="#EA580C", alpha=0.88, label=lbl_right)
+        ax2.set_yticks(y_c)
+        ax2.set_yticklabels(combined_order, fontsize=9.5)
+        ax2.set_xlabel("Normalized Gain Importance (%)")
+        ax2.set_title(
+            f"Ecological Niche Separation: {c_left} vs {c_right}",
+            fontsize=11.5,
+            fontweight="bold",
+        )
+        ax2.grid(True, axis="x", linestyle=":", alpha=0.4)
+        ax2.legend(loc="lower right", frameon=True, fontsize=9)
+    else:
+        ax2.axis("off")
+
+    fig.tight_layout()
+    fig.savefig(charts_dir / "07_feature_importance.png", dpi=200)
     plt.close(fig)
 
 
@@ -592,7 +1256,7 @@ def train_and_evaluate_crop_sdm(
     soilgrids_dir: Path | None = None,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Train, benchmark, calibrate, and export the lightweight Crop SDM bundle & evidence."""
+    """Train, benchmark, calibrate, run 5-fold Spatial CV, and export v1.1 Crop SDM bundle."""
     t_start = time.perf_counter()
     dataset_csv = Path(dataset_csv)
     crops_cfg_path = Path(crops_cfg_path)
@@ -600,8 +1264,12 @@ def train_and_evaluate_crop_sdm(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     df = pd.read_csv(dataset_csv)
-    crops_cfg: list[dict[str, Any]] = json.loads(crops_cfg_path.read_text(encoding="utf-8"))
+    crops_cfg: list[dict[str, Any]] = json.loads(
+        crops_cfg_path.read_text(encoding="utf-8")
+    )
     crop_ids = [str(c["crop_id"]) for c in crops_cfg]
+    cg_ids = [str(c["crop_id"]) for c in crops_cfg if c.get("label_strategy") == "cropgrids"]
+    gbif_ids = [str(c["crop_id"]) for c in crops_cfg if c.get("label_strategy") == "gbif"]
 
     if "split" not in df.columns:
         raise ValueError("Dataset CSV must contain an existing 'split' column")
@@ -627,19 +1295,18 @@ def train_and_evaluate_crop_sdm(
     X_train = _impute_features(train_df, ENV_FEATURE_COLS, train_medians)
     X_val = _impute_features(val_df, ENV_FEATURE_COLS, train_medians)
     X_test = _impute_features(test_df, ENV_FEATURE_COLS, train_medians)
-    X_vn_test = X_test[vn_mask_test]
 
     # Train-only StandardScaler for Logistic Regression & MLP
     scaler = StandardScaler()
     X_train_sc = scaler.fit_transform(X_train).astype(np.float32)
     X_val_sc = scaler.transform(X_val).astype(np.float32)
     X_test_sc = scaler.transform(X_test).astype(np.float32)
-    X_vn_test_sc = X_test_sc[vn_mask_test]
 
     logistic_models: dict[str, Any] = {}
     mlp_models: dict[str, Any] = {}
     xgb_boosters: dict[str, xgb.Booster | None] = {}
 
+    train_probs_xgb: dict[str, np.ndarray] = {}
     val_probs: dict[str, dict[str, np.ndarray]] = {
         "logistic_baseline": {},
         "mlp_compact": {},
@@ -664,9 +1331,12 @@ def train_and_evaluate_crop_sdm(
     train_pos_map: dict[str, int] = {}
     val_pos_map: dict[str, int] = {}
     fallback_probs: dict[str, float] = {}
+    best_iterations: dict[str, int | None] = {}
+    learning_curves: dict[str, dict[str, Any]] = {}
+    feature_importances: dict[str, dict[str, float]] = {}
 
     print(
-        f"[train] Rows: train={len(train_df):,}, val={len(val_df):,}, "
+        f"[train] v1.1 Rows: train={len(train_df):,}, val={len(val_df):,}, "
         f"test={len(test_df):,} (vn_test={len(vn_test_df):,}) | crops={len(crop_ids)}",
         flush=True,
     )
@@ -675,6 +1345,7 @@ def train_and_evaluate_crop_sdm(
         warnings.filterwarnings("ignore", category=ConvergenceWarning)
         for idx, entry in enumerate(crops_cfg, start=1):
             cid = str(entry["crop_id"])
+            strategy = str(entry.get("label_strategy", "cropgrids"))
             y_tr_all = train_df[cid].to_numpy(dtype=np.int8)
             y_va_all = val_df[cid].to_numpy(dtype=np.int8)
 
@@ -702,6 +1373,8 @@ def train_and_evaluate_crop_sdm(
                 logistic_models[cid] = None
                 mlp_models[cid] = None
                 xgb_boosters[cid] = None
+                best_iterations[cid] = None
+                train_probs_xgb[cid] = np.full(len(train_df), prior, dtype=np.float32)
                 for m in ("logistic_baseline", "mlp_compact", "xgboost_compact"):
                     val_probs[m][cid] = np.full(len(val_df), prior, dtype=np.float32)
                     test_probs[m][cid] = np.full(len(test_df), prior, dtype=np.float32)
@@ -710,6 +1383,7 @@ def train_and_evaluate_crop_sdm(
                 continue
 
             X_tr_c = X_train[mask_tr]
+            X_va_c = X_val[mask_va]
             X_tr_sc_c = X_train_sc[mask_tr]
 
             # 1. Logistic Regression baseline
@@ -745,32 +1419,31 @@ def train_and_evaluate_crop_sdm(
             vn_test_probs["mlp_compact"][cid] = p_te_mlp[vn_mask_test]
             thresholds["mlp_compact"][cid] = _tune_f1_threshold(y_va, p_va_mlp[mask_va])
 
-            # 3. Compact XGBoost (un-reweighted logloss for calibration; nthread=1 at inference)
-            clf_xgb = xgb.XGBClassifier(
-                n_estimators=100,
-                max_depth=4,
-                learning_rate=0.08,
-                subsample=0.85,
-                colsample_bytree=0.85,
-                min_child_weight=5,
-                reg_lambda=2.0,
-                tree_method="hist",
-                objective="binary:logistic",
-                eval_metric="logloss",
-                random_state=seed,
-                n_jobs=-1,
+            # 3. Compact XGBoost v1.1 with Early Stopping & adaptive regularization
+            booster, best_iter, tr_curve, va_curve, gain_dict = _fit_xgb_crop(
+                X_tr_c, y_tr, X_va_c, y_va, seed=seed
             )
-            clf_xgb.fit(X_tr_c, y_tr)
-            booster = clf_xgb.get_booster()
-            booster.set_param({"nthread": 1})
             xgb_boosters[cid] = booster
+            best_iterations[cid] = best_iter
+            feature_importances[cid] = gain_dict
+            learning_curves[cid] = {
+                "name_vi": str(entry.get("name_vi", cid)),
+                "label_strategy": strategy,
+                "best_iteration": best_iter,
+                "train_logloss": tr_curve,
+                "val_logloss": va_curve,
+            }
 
+            p_tr_xgb = np.clip(
+                np.asarray(booster.inplace_predict(X_train), dtype=np.float32).ravel(), 0.0, 1.0
+            )
             p_va_xgb = np.clip(
                 np.asarray(booster.inplace_predict(X_val), dtype=np.float32).ravel(), 0.0, 1.0
             )
             p_te_xgb = np.clip(
                 np.asarray(booster.inplace_predict(X_test), dtype=np.float32).ravel(), 0.0, 1.0
             )
+            train_probs_xgb[cid] = p_tr_xgb
             val_probs["xgboost_compact"][cid] = p_va_xgb
             test_probs["xgboost_compact"][cid] = p_te_xgb
             vn_test_probs["xgboost_compact"][cid] = p_te_xgb[vn_mask_test]
@@ -779,13 +1452,15 @@ def train_and_evaluate_crop_sdm(
             if idx % 10 == 0 or idx == len(crop_ids):
                 print(
                     f"  [{idx:02d}/{len(crop_ids):02d}] trained up to {cid:<16} "
-                    f"(train_pos={pos_tr:,})",
+                    f"(train_pos={pos_tr:,}, best_iter={best_iter})",
                     flush=True,
                 )
 
     # Save XGBoost zero-pickle UBJ ZIP bundle & MLP joblib backup
     xgb_zip_path = out_dir / XGB_BUNDLE_FILENAME
-    with zipfile.ZipFile(xgb_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    with zipfile.ZipFile(
+        xgb_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
+    ) as zf:
         for cid in crop_ids:
             booster = xgb_boosters[cid]
             if booster is not None:
@@ -796,11 +1471,12 @@ def train_and_evaluate_crop_sdm(
     mlp_joblib_path = out_dir / MLP_BACKUP_FILENAME
     joblib.dump({"scaler": scaler, "models": mlp_models}, mlp_joblib_path, compress=3)
 
-    # Write preliminary metadata so CropSDMModel.from_dir() can be timed faithfully
+    # Write preliminary metadata with train_prior so CropSDMModel.from_dir() works faithfully
     crops_meta: list[dict[str, Any]] = []
     for entry in crops_cfg:
         cid = str(entry["crop_id"])
         strategy = str(entry.get("label_strategy", "cropgrids"))
+        prior_r = round(float(fallback_probs[cid]), 6)
         crops_meta.append(
             {
                 "crop_id": cid,
@@ -809,7 +1485,9 @@ def train_and_evaluate_crop_sdm(
                 "scientific_name": str(entry.get("scientific_name", "")),
                 "label_strategy": strategy,
                 "label_source": strategy,
-                "fallback_prob": round(float(fallback_probs[cid]), 6),
+                "train_prior": prior_r,
+                "fallback_prob": prior_r,
+                "best_iteration": best_iterations[cid],
             }
         )
 
@@ -826,6 +1504,7 @@ def train_and_evaluate_crop_sdm(
         "mlp_thresholds": thresholds["mlp_compact"],
         "dataset_stats": {
             "total_rows": int(len(df)),
+            "in_sea_rows": int(df["in_sea"].astype(bool).sum()) if "in_sea" in df.columns else int(len(df)),
             "vietnam_rows": int(df["in_vietnam"].astype(bool).sum()) if "in_vietnam" in df.columns else 0,
             "n_crops": len(crop_ids),
             "n_features": len(ENV_FEATURE_COLS),
@@ -842,36 +1521,33 @@ def train_and_evaluate_crop_sdm(
     meta_path = out_dir / METADATA_FILENAME
     meta_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    # Measure artifact size, load time, and single-request latency (nthread=1)
+    # Fair apples-to-apples timing of all 3 models via the exact same DataFrame predict_proba path
     sample_one_df = test_df[ENV_FEATURE_COLS].iloc[[0]].copy()
-    sample_one_arr = X_test[:1]
     n_bench_iters = 50
 
-    # 1. Logistic baseline timing via temp file (cleaned up immediately)
     with tempfile.TemporaryDirectory() as tmp_d:
         lr_tmp = Path(tmp_d) / "lr_tmp.joblib"
         joblib.dump({"scaler": scaler, "models": logistic_models}, lr_tmp, compress=3)
         lr_size_mb = lr_tmp.stat().st_size / (1024.0 * 1024.0)
         t0 = time.perf_counter()
         lr_loaded = joblib.load(lr_tmp)
+        lr_wrapper = CropSDMModel(
+            backend="mlp",
+            feature_cols=ENV_FEATURE_COLS,
+            train_medians=train_medians,
+            crops=crops_meta,
+            thresholds=thresholds["logistic_baseline"],
+            model_version=MODEL_VERSION,
+            models=dict(lr_loaded["models"]),
+            scaler=lr_loaded["scaler"],
+        )
         lr_load_ms = (time.perf_counter() - t0) * 1000.0
-
-        # Warmup + single-request latency
-        x1_sc = lr_loaded["scaler"].transform(sample_one_arr)
-        for cid in crop_ids:
-            m = lr_loaded["models"].get(cid)
-            if m is not None:
-                m.predict_proba(x1_sc)
+        _ = lr_wrapper.predict_proba(sample_one_df)
         t0 = time.perf_counter()
         for _ in range(n_bench_iters):
-            x1_sc = lr_loaded["scaler"].transform(sample_one_arr)
-            for cid in crop_ids:
-                m = lr_loaded["models"].get(cid)
-                if m is not None:
-                    m.predict_proba(x1_sc)
+            _ = lr_wrapper.predict_proba(sample_one_df)
         lr_inf_ms = ((time.perf_counter() - t0) * 1000.0) / n_bench_iters
 
-    # 2. MLP compact timing via CropSDMModel.from_dir
     mlp_size_mb = mlp_joblib_path.stat().st_size / (1024.0 * 1024.0)
     t0 = time.perf_counter()
     mlp_wrapper = CropSDMModel.from_dir(out_dir, backend="mlp")
@@ -882,7 +1558,6 @@ def train_and_evaluate_crop_sdm(
         _ = mlp_wrapper.predict_proba(sample_one_df)
     mlp_inf_ms = ((time.perf_counter() - t0) * 1000.0) / n_bench_iters
 
-    # 3. XGBoost compact timing via CropSDMModel.from_dir (zero pickle, nthread=1)
     xgb_size_mb = xgb_zip_path.stat().st_size / (1024.0 * 1024.0)
     t0 = time.perf_counter()
     xgb_wrapper = CropSDMModel.from_dir(out_dir, backend="xgboost")
@@ -902,7 +1577,7 @@ def train_and_evaluate_crop_sdm(
     # Evaluate all 3 models on Spatial-Block Test & Vietnam-only Test
     benchmark_rows: list[dict[str, Any]] = []
     reliability_by_model: dict[str, tuple[float | None, list[dict[str, float]]]] = {}
-    xgb_per_crop_eval: dict[str, dict[str, float | None]] = {}
+    xgb_per_crop_test: dict[str, dict[str, float | None]] = {}
 
     for m_name in ("logistic_baseline", "mlp_compact", "xgboost_compact"):
         test_summary, per_crop_eval, bins_info = _evaluate_split(
@@ -911,7 +1586,8 @@ def train_and_evaluate_crop_sdm(
             thresholds=thresholds[m_name],
             crop_ids=crop_ids,
             train_pos_map=train_pos_map,
-            split_name="test" if m_name == "xgboost_compact" else "test_other",
+            split_name="test",
+            verbose_skip=(m_name == "xgboost_compact"),
         )
         vn_summary, _, _ = _evaluate_split(
             y_split_df=vn_test_df,
@@ -923,64 +1599,133 @@ def train_and_evaluate_crop_sdm(
         )
         reliability_by_model[m_name] = (test_summary["ece_10bin"], bins_info)
         if m_name == "xgboost_compact":
-            xgb_per_crop_eval = per_crop_eval
+            xgb_per_crop_test = per_crop_eval
 
         size_mb, load_ms, inf_ms = perf_stats[m_name]
-        row = {
-            "model": m_name,
-            "test_macro_roc_auc": _round_opt(test_summary["macro_roc_auc"], 4),
-            "test_macro_pr_auc": _round_opt(test_summary["macro_pr_auc"], 4),
-            "test_macro_f1": _round_opt(test_summary["macro_f1"], 4),
-            "test_mean_brier": _round_opt(test_summary["mean_brier"], 4),
-            "test_ece_10bin": _round_opt(test_summary["ece_10bin"], 4),
-            "vn_test_macro_roc_auc": _round_opt(vn_summary["macro_roc_auc"], 4),
-            "vn_test_macro_pr_auc": _round_opt(vn_summary["macro_pr_auc"], 4),
-            "vn_test_macro_f1": _round_opt(vn_summary["macro_f1"], 4),
-            "vn_test_mean_brier": _round_opt(vn_summary["mean_brier"], 4),
-            "vn_test_ece_10bin": _round_opt(vn_summary["ece_10bin"], 4),
-            "artifact_size_mb": round(float(size_mb), 4),
-            "load_time_ms": round(float(load_ms), 2),
-            "inference_ms_per_req": round(float(inf_ms), 3),
-        }
-        benchmark_rows.append(row)
+        benchmark_rows.append(
+            {
+                "model": m_name,
+                "test_macro_roc_auc": _round_opt(test_summary["macro_roc_auc"], 4),
+                "test_macro_pr_auc": _round_opt(test_summary["macro_pr_auc"], 4),
+                "test_macro_f1": _round_opt(test_summary["macro_f1"], 4),
+                "test_mean_brier": _round_opt(test_summary["mean_brier"], 4),
+                "test_ece_10bin": _round_opt(test_summary["ece_10bin"], 4),
+                "vn_test_macro_roc_auc": _round_opt(vn_summary["macro_roc_auc"], 4),
+                "vn_test_macro_pr_auc": _round_opt(vn_summary["macro_pr_auc"], 4),
+                "vn_test_macro_f1": _round_opt(vn_summary["macro_f1"], 4),
+                "vn_test_mean_brier": _round_opt(vn_summary["mean_brier"], 4),
+                "vn_test_ece_10bin": _round_opt(vn_summary["ece_10bin"], 4),
+                "artifact_size_mb": round(float(size_mb), 4),
+                "load_time_ms": round(float(load_ms), 2),
+                "inference_ms_per_req": round(float(inf_ms), 3),
+            }
+        )
 
     benchmark_df = pd.DataFrame(benchmark_rows)
     benchmark_df.to_csv(out_dir / "benchmark_models.csv", index=False, encoding="utf-8")
 
-    # Export per_crop_metrics.csv for XGBoost compact
+    # Exact Train / Val / Test / VN-Test metrics for XGBoost Compact (All, CROPGRIDS, GBIF)
+    xgb_thr = thresholds["xgboost_compact"]
+    _, xgb_per_crop_train, _ = _evaluate_split(
+        train_df, train_probs_xgb, xgb_thr, crop_ids, train_pos_map, "train"
+    )
+    _, xgb_per_crop_val, _ = _evaluate_split(
+        val_df, val_probs["xgboost_compact"], xgb_thr, crop_ids, train_pos_map, "val"
+    )
+
+    tvt_rows: list[dict[str, Any]] = []
+    split_specs = [
+        ("train", train_df, train_probs_xgb),
+        ("val", val_df, val_probs["xgboost_compact"]),
+        ("test", test_df, test_probs["xgboost_compact"]),
+        ("vn_test", vn_test_df, vn_test_probs["xgboost_compact"]),
+    ]
+    group_specs = [
+        ("all", crop_ids),
+        ("cropgrids", cg_ids),
+        ("gbif", gbif_ids),
+    ]
+    for g_name, g_cids in group_specs:
+        if not g_cids:
+            continue
+        for s_name, s_df, s_probs in split_specs:
+            s_sum, _, _ = _evaluate_split(
+                s_df, s_probs, xgb_thr, g_cids, train_pos_map, f"{g_name}_{s_name}"
+            )
+            tvt_rows.append(
+                {
+                    "group": g_name,
+                    "n_crops_group": len(g_cids),
+                    "n_crops_evaluated": int(s_sum.get("n_evaluated_crops") or 0),
+                    "split": s_name,
+                    "macro_roc_auc": _round_opt(s_sum["macro_roc_auc"], 4),
+                    "macro_pr_auc": _round_opt(s_sum["macro_pr_auc"], 4),
+                    "macro_f1": _round_opt(s_sum["macro_f1"], 4),
+                    "mean_brier": _round_opt(s_sum["mean_brier"], 4),
+                    "ece_10bin": _round_opt(s_sum["ece_10bin"], 4),
+                }
+            )
+    tvt_df = pd.DataFrame(tvt_rows)
+    tvt_df.to_csv(out_dir / "train_val_test_summary.csv", index=False, encoding="utf-8")
+
+    # Export per_crop_metrics.csv for XGBoost compact v1.1
     per_crop_rows: list[dict[str, Any]] = []
     for entry in crops_cfg:
         cid = str(entry["crop_id"])
-        ev = xgb_per_crop_eval[cid]
+        ev_tr = xgb_per_crop_train[cid]
+        ev_va = xgb_per_crop_val[cid]
+        ev_te = xgb_per_crop_test[cid]
+        bi = best_iterations[cid]
+        lc = learning_curves.get(cid)
+        tr_ll = lc["train_logloss"][bi] if (lc and bi is not None and bi < len(lc["train_logloss"])) else None
+        va_ll = lc["val_logloss"][bi] if (lc and bi is not None and bi < len(lc["val_logloss"])) else None
         per_crop_rows.append(
             {
                 "crop_id": cid,
                 "name_vi": str(entry.get("name_vi", cid)),
                 "group": str(entry.get("group", "unknown")),
                 "label_strategy": str(entry.get("label_strategy", "cropgrids")),
+                "train_prior": round(float(fallback_probs[cid]), 6),
                 "train_pos": int(train_pos_map[cid]),
                 "val_pos": int(val_pos_map[cid]),
-                "test_pos": int(ev["pos"]) if ev["pos"] is not None else 0,
-                "val_threshold": round(float(thresholds["xgboost_compact"][cid]), 4),
-                "test_auc": _round_opt(ev["auc"], 4),
-                "test_pr_auc": _round_opt(ev["pr_auc"], 4),
-                "test_f1": _round_opt(ev["f1"], 4),
-                "test_brier": _round_opt(ev["brier"], 4),
+                "test_pos": int(ev_te["pos"]) if ev_te["pos"] is not None else 0,
+                "best_iteration": bi,
+                "val_threshold": round(float(xgb_thr[cid]), 4),
+                "train_auc": _round_opt(ev_tr["auc"], 4),
+                "val_auc": _round_opt(ev_va["auc"], 4),
+                "test_auc": _round_opt(ev_te["auc"], 4),
+                "test_pr_auc": _round_opt(ev_te["pr_auc"], 4),
+                "test_f1": _round_opt(ev_te["f1"], 4),
+                "test_brier": _round_opt(ev_te["brier"], 4),
+                "train_logloss_at_best": _round_opt(tr_ll, 4),
+                "val_logloss_at_best": _round_opt(va_ll, 4),
             }
         )
     per_crop_df = pd.DataFrame(per_crop_rows)
     per_crop_df.to_csv(out_dir / "per_crop_metrics.csv", index=False, encoding="utf-8")
 
-    # Export Vietnam 8-region validation CSV
+    # Run 5-Fold Spatial Block Cross-Validation for XGBoost Compact
+    cv5_df, cv5_summary = _run_spatial_5fold_cv(
+        df=df,
+        crops_cfg=crops_cfg,
+        crop_ids=crop_ids,
+        seed=seed,
+        n_folds=5,
+    )
+    cv5_df.to_csv(out_dir / "spatial_5fold_cv.csv", index=False, encoding="utf-8")
+
+    # Export Vietnam 8-region validation CSV (using Relative Suitability ranking)
     vn_val_df = _build_vietnam_regional_validation(
         model=xgb_wrapper,
         df_all=df,
         worldclim_dir=worldclim_dir,
         soilgrids_dir=soilgrids_dir,
     )
-    vn_val_df.to_csv(out_dir / "vietnam_regional_validation.csv", index=False, encoding="utf-8")
+    vn_val_df.to_csv(
+        out_dir / "vietnam_regional_validation.csv", index=False, encoding="utf-8"
+    )
 
-    # Export 4 high-DPI PNG charts
+    # Export ALL 7 high-DPI PNG charts
     _export_charts(
         charts_dir=out_dir / "charts",
         df_all=df,
@@ -988,31 +1733,51 @@ def train_and_evaluate_crop_sdm(
         per_crop_df=per_crop_df,
         reliability_by_model=reliability_by_model,
         vn_val_df=vn_val_df,
+        learning_curves=learning_curves,
+        tvt_df=tvt_df,
+        cv5_df=cv5_df,
+        cv5_summary=cv5_summary,
+        feature_importances=feature_importances,
     )
 
-    # Finalize metadata_crop_sdm.json with benchmark summary
+    fitted_iters = [v for v in best_iterations.values() if v is not None]
+    cg_iters = [best_iterations[c] for c in cg_ids if best_iterations.get(c) is not None]
+    gb_iters = [best_iterations[c] for c in gbif_ids if best_iterations.get(c) is not None]
+
     metadata["benchmark_summary"] = benchmark_rows
+    metadata["train_val_test_summary"] = tvt_rows
+    metadata["spatial_5fold_cv"] = cv5_summary
+    metadata["early_stopping_summary"] = {
+        "n_fitted_crops": len(fitted_iters),
+        "avg_best_iteration_all": round(float(np.mean(fitted_iters)), 2) if fitted_iters else None,
+        "avg_best_iteration_cropgrids": round(float(np.mean(cg_iters)), 2) if cg_iters else None,
+        "avg_best_iteration_gbif": round(float(np.mean(gb_iters)), 2) if gb_iters else None,
+    }
     metadata["elapsed_seconds"] = round(time.perf_counter() - t_start, 2)
     meta_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    print("\n" + "=" * 76)
-    print(f"Crop SDM Training & Benchmark Complete ({metadata['elapsed_seconds']:.1f}s)")
-    print("=" * 76)
+    print("\n" + "=" * 78)
+    print(f"Crop SDM v1.1 Training, 5-Fold CV & 7 Charts Complete ({metadata['elapsed_seconds']:.1f}s)")
+    print("=" * 78)
     print(benchmark_df.to_string(index=False))
-    print("=" * 76 + "\n", flush=True)
+    print("-" * 78)
+    print("Train / Val / Test / VN-Test Summary (XGBoost Compact v1.1):")
+    print(tvt_df.to_string(index=False))
+    print("-" * 78)
+    print(
+        f"5-Fold Spatial CV: ROC-AUC={cv5_summary['cv5_macro_roc_auc_mean']} ± {cv5_summary['cv5_macro_roc_auc_std']} | "
+        f"PR-AUC={cv5_summary['cv5_macro_pr_auc_mean']} ± {cv5_summary['cv5_macro_pr_auc_std']} | "
+        f"F1={cv5_summary['cv5_macro_f1_mean']} ± {cv5_summary['cv5_macro_f1_std']} | "
+        f"Brier={cv5_summary['cv5_mean_brier_mean']} ± {cv5_summary['cv5_mean_brier_std']}"
+    )
+    print("=" * 78 + "\n", flush=True)
 
     return metadata
 
 
-def _round_opt(val: float | None, digits: int) -> float | None:
-    if val is None or not np.isfinite(val):
-        return None
-    return round(float(val), digits)
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Train, benchmark, and export the lightweight real-data Crop SDM model."
+        description="Train, benchmark, run 5-fold Spatial CV, and export Crop SDM v1.1."
     )
     parser.add_argument(
         "--dataset",

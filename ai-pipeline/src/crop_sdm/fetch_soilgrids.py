@@ -141,6 +141,7 @@ def fetch_soilgrids_sea(
     height: int = 720,
     depths: tuple[str, ...] = ("0-5cm", "5-15cm"),
     overwrite: bool = False,
+    region_tag: str = "sea",
 ) -> dict[str, Path]:
     min_lon, min_lat, max_lon, max_lat = bbox
     if min_lon >= max_lon or min_lat >= max_lat:
@@ -153,7 +154,7 @@ def fetch_soilgrids_sea(
     results: dict[str, Path] = {}
 
     for prop, divisor in SOILGRIDS_PROPERTIES.items():
-        combined_path = out_dir / f"{prop}_0-15cm_mean_sea.tif"
+        combined_path = out_dir / f"{prop}_0-15cm_mean_{region_tag}.tif"
         if combined_path.exists() and not overwrite:
             results[prop] = combined_path
             continue
@@ -173,7 +174,7 @@ def fetch_soilgrids_sea(
                 ("SUBSET", f"Lat({min_lat},{max_lat})"),
                 ("SCALESIZE", f"Long({width}),Lat({height})"),
             ]
-            depth_path = raw_depth_dir / f"{prop}_{depth}_mean_sea.tif"
+            depth_path = raw_depth_dir / f"{prop}_{depth}_mean_{region_tag}.tif"
             download_file(
                 SOILGRIDS_WCS_URL,
                 depth_path,
@@ -195,6 +196,52 @@ def fetch_soilgrids_sea(
     return results
 
 
+def fetch_soilgrids_tiles(
+    out_dir: Path,
+    tiles: dict[str, tuple[float, float, float, float]],
+    width: int = 400,
+    height: int = 300,
+    depths: tuple[str, ...] = ("0-5cm", "5-15cm"),
+    overwrite: bool = False,
+) -> dict[str, dict[str, Path]]:
+    """Fetch depth-weighted SoilGrids GeoTIFFs for multiple named tropical tiles."""
+    out_dir = Path(out_dir)
+    tile_paths: dict[str, dict[str, Path]] = {}
+    for tile_name, tile_bbox in tiles.items():
+        tile_paths[tile_name] = fetch_soilgrids_sea(
+            out_dir=out_dir / tile_name,
+            bbox=tuple(float(v) for v in tile_bbox),
+            width=width,
+            height=height,
+            depths=depths,
+            overwrite=overwrite,
+            region_tag=tile_name,
+        )
+    return tile_paths
+
+
+def _sample_soilgrids_dict(
+    lons_arr: np.ndarray,
+    lats_arr: np.ndarray,
+    soilgrids_tifs: dict[str, Path],
+) -> dict[str, np.ndarray]:
+    sampled: dict[str, np.ndarray] = {}
+    for prop, col_name in SOILGRIDS_COL_MAP.items():
+        raster = GeoTiffRaster.from_file(soilgrids_tifs[prop])
+        nodata_vals = (0.0,) if prop in ZERO_AS_NODATA_PROPS else ()
+        sampled[col_name] = raster.sample(
+            lons_arr, lats_arr, nodata_values=nodata_vals
+        ).astype(np.float32, copy=False)
+
+    ocean_mask = np.isnan(sampled["soil_ph"])
+    if np.any(ocean_mask):
+        for col_name in _OCEAN_MASK_DEPENDENT_COLS:
+            arr = sampled[col_name].copy()
+            arr[ocean_mask] = np.nan
+            sampled[col_name] = arr
+    return sampled
+
+
 def sample_environment_features(
     lons: np.ndarray,
     lats: np.ndarray,
@@ -209,18 +256,76 @@ def sample_environment_features(
         raster = GeoTiffRaster.from_file(worldclim_tifs[key])
         sampled[key] = raster.sample(lons_arr, lats_arr).astype(np.float32, copy=False)
 
-    for prop, col_name in SOILGRIDS_COL_MAP.items():
-        raster = GeoTiffRaster.from_file(soilgrids_tifs[prop])
-        nodata_vals = (0.0,) if prop in ZERO_AS_NODATA_PROPS else ()
-        sampled[col_name] = raster.sample(
-            lons_arr, lats_arr, nodata_values=nodata_vals
-        ).astype(np.float32, copy=False)
+    sampled.update(_sample_soilgrids_dict(lons_arr, lats_arr, soilgrids_tifs))
+    return pd.DataFrame({col: sampled[col] for col in ENV_FEATURE_COLS})
 
-    ocean_mask = np.isnan(sampled["soil_ph"])
-    if np.any(ocean_mask):
-        for col_name in _OCEAN_MASK_DEPENDENT_COLS:
-            arr = sampled[col_name].copy()
-            arr[ocean_mask] = np.nan
-            sampled[col_name] = arr
+
+def sample_environment_features_multi_tile(
+    lons: np.ndarray,
+    lats: np.ndarray,
+    worldclim_tifs: dict[str, Path],
+    sea_soilgrids_tifs: dict[str, Path],
+    tropical_soilgrids_tiles: dict[str, dict[str, Path]] | None = None,
+    sea_bbox: tuple[float, float, float, float] = (92.0, -10.0, 126.0, 26.0),
+    tropical_worldclim_tifs: dict[str, Path] | None = None,
+) -> pd.DataFrame:
+    """Sample SEA points from high-res SEA SoilGrids and out-of-SEA points from tropical tiles."""
+    lons_arr = np.asarray(lons, dtype=np.float64).ravel()
+    lats_arr = np.asarray(lats, dtype=np.float64).ravel()
+    n_pts = len(lons_arr)
+
+    if not tropical_soilgrids_tiles and tropical_worldclim_tifs is None:
+        return sample_environment_features(
+            lons=lons_arr,
+            lats=lats_arr,
+            worldclim_tifs=worldclim_tifs,
+            soilgrids_tifs=sea_soilgrids_tifs,
+        )
+
+    sampled: dict[str, np.ndarray] = {}
+    for key in _WORLDCLIM_KEYS:
+        raster = GeoTiffRaster.from_file(worldclim_tifs[key])
+        vals = raster.sample(lons_arr, lats_arr).astype(np.float32, copy=True)
+        if tropical_worldclim_tifs is not None and key in tropical_worldclim_tifs:
+            miss = np.isnan(vals)
+            if np.any(miss):
+                t_raster = GeoTiffRaster.from_file(tropical_worldclim_tifs[key])
+                vals[miss] = t_raster.sample(lons_arr[miss], lats_arr[miss]).astype(
+                    np.float32, copy=False
+                )
+        sampled[key] = vals
+
+    for col_name in SOILGRIDS_COL_MAP.values():
+        sampled[col_name] = np.full(n_pts, np.nan, dtype=np.float32)
+
+    min_lon, min_lat, max_lon, max_lat = sea_bbox
+    in_sea = (
+        (lons_arr >= min_lon)
+        & (lons_arr <= max_lon)
+        & (lats_arr >= min_lat)
+        & (lats_arr <= max_lat)
+    )
+
+    if np.any(in_sea):
+        sea_soil = _sample_soilgrids_dict(
+            lons_arr[in_sea], lats_arr[in_sea], sea_soilgrids_tifs
+        )
+        for col_name, vals in sea_soil.items():
+            sampled[col_name][in_sea] = vals
+
+    out_sea_idx = np.flatnonzero(~in_sea)
+    if out_sea_idx.size > 0 and tropical_soilgrids_tiles:
+        for tile_tifs in tropical_soilgrids_tiles.values():
+            still_missing = out_sea_idx[np.isnan(sampled["soil_ph"][out_sea_idx])]
+            if still_missing.size == 0:
+                break
+            tile_soil = _sample_soilgrids_dict(
+                lons_arr[still_missing], lats_arr[still_missing], tile_tifs
+            )
+            valid_tile = np.isfinite(tile_soil["soil_ph"])
+            if np.any(valid_tile):
+                fill_idx = still_missing[valid_tile]
+                for col_name, vals in tile_soil.items():
+                    sampled[col_name][fill_idx] = vals[valid_tile]
 
     return pd.DataFrame({col: sampled[col] for col in ENV_FEATURE_COLS})

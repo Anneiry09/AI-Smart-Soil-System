@@ -30,6 +30,7 @@ def fetch_worldclim_sea(
     bbox: tuple[float, float, float, float],
     resolution: str = "5m",
     overwrite: bool = False,
+    region_tag: str = "sea",
 ) -> dict[str, Path]:
     if resolution not in _VALID_RESOLUTIONS:
         raise ValueError(
@@ -40,10 +41,10 @@ def fetch_worldclim_sea(
     clipped_dir = Path(clipped_dir)
 
     target_paths: dict[str, Path] = {
-        f"bio{bio_id}": clipped_dir / f"bio{bio_id}_{resolution}_sea.tif"
+        f"bio{bio_id}": clipped_dir / f"bio{bio_id}_{resolution}_{region_tag}.tif"
         for bio_id in WORLDCLIM_BIO_IDS
     }
-    target_paths["elev_m"] = clipped_dir / f"elev_m_{resolution}_sea.tif"
+    target_paths["elev_m"] = clipped_dir / f"elev_m_{resolution}_{region_tag}.tif"
 
     if not overwrite and all(path.exists() for path in target_paths.values()):
         return target_paths

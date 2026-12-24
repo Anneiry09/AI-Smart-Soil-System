@@ -25,6 +25,80 @@ _OUTPUT_COLS = [
 ]
 _PAGE_LIMIT = 300
 _POLITE_DELAY_S = 0.15
+_TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
+
+
+def _request_json_with_retry(
+    session: requests.Session,
+    url: str,
+    params: dict[str, Any],
+    timeout: float = 30.0,
+    retries: int = 3,
+) -> dict[str, Any]:
+    last_exc: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            resp = session.get(url, params=params, timeout=timeout)
+            status = getattr(resp, "status_code", 200)
+            if status in _TRANSIENT_STATUSES:
+                if attempt < retries - 1:
+                    retry_after = None
+                    headers = getattr(resp, "headers", None) or {}
+                    if "Retry-After" in headers:
+                        try:
+                            retry_after = min(15.0, max(0.5, float(headers["Retry-After"])))
+                        except (TypeError, ValueError):
+                            retry_after = None
+                    delay = retry_after if retry_after is not None else 1.5 * (2**attempt)
+                    time.sleep(delay)
+                    continue
+                raise requests.HTTPError(
+                    f"Transient HTTP {status} for {url}", response=resp
+                )
+            resp.raise_for_status()
+            return dict(resp.json())
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt < retries - 1:
+                time.sleep(1.5 * (2**attempt))
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
+
+
+def resolve_taxon_keys(
+    scientific_name: str,
+    session: requests.Session | None = None,
+    synonyms: list[str] | None = None,
+) -> list[int]:
+    """Resolve all matching GBIF usageKeys across scientific_name and synonyms."""
+    candidates = [name for name in [scientific_name, *(synonyms or [])] if name]
+    if not candidates:
+        return []
+
+    owns_session = session is None
+    sess = session if session is not None else requests.Session()
+    keys: list[int] = []
+    seen: set[int] = set()
+    try:
+        for name in candidates:
+            payload = _request_json_with_retry(
+                sess,
+                f"{GBIF_API_BASE}/species/match",
+                params={"name": name},
+                timeout=30.0,
+                retries=3,
+            )
+            if payload.get("matchType") != "NONE" and payload.get("usageKey") is not None:
+                key = int(payload["usageKey"])
+                if key not in seen:
+                    seen.add(key)
+                    keys.append(key)
+        return keys
+    finally:
+        if owns_session:
+            sess.close()
 
 
 def resolve_taxon_key(
@@ -32,28 +106,9 @@ def resolve_taxon_key(
     session: requests.Session | None = None,
     synonyms: list[str] | None = None,
 ) -> int | None:
-    """Resolve a GBIF taxon usageKey via /v1/species/match with synonym fallback."""
-    candidates = [name for name in [scientific_name, *(synonyms or [])] if name]
-    if not candidates:
-        return None
-
-    owns_session = session is None
-    sess = session if session is not None else requests.Session()
-    try:
-        for name in candidates:
-            resp = sess.get(
-                f"{GBIF_API_BASE}/species/match",
-                params={"name": name},
-                timeout=30.0,
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-            if payload.get("matchType") != "NONE" and payload.get("usageKey") is not None:
-                return int(payload["usageKey"])
-        return None
-    finally:
-        if owns_session:
-            sess.close()
+    """Resolve primary GBIF taxon usageKey via /v1/species/match with synonym fallback."""
+    keys = resolve_taxon_keys(scientific_name, session=session, synonyms=synonyms)
+    return keys[0] if keys else None
 
 
 def snap_to_grid(values: np.ndarray, grid_deg: float = 0.05) -> np.ndarray:
@@ -80,8 +135,10 @@ def fetch_gbif_occurrences(
     grid_deg: float = 0.05,
     max_uncertainty_m: float = 10000.0,
     overwrite: bool = False,
+    tropical_bbox: tuple[float, float, float, float] | None = None,
+    tropical_max_per_crop: int = 3000,
 ) -> pd.DataFrame:
-    """Fetch, filter, and spatially thin GBIF occurrences for crops configured with GBIF labels."""
+    """Fetch, merge synonyms, filter, and spatially thin GBIF occurrences."""
     out_csv = Path(out_csv)
     if out_csv.exists() and not overwrite:
         return pd.read_csv(out_csv)
@@ -89,7 +146,6 @@ def fetch_gbif_occurrences(
     gbif_crops = [
         entry for entry in crops_cfg if entry.get("label_strategy") in {"gbif", "both"}
     ]
-    min_lon, min_lat, max_lon, max_lat = bbox
     records: list[dict[str, Any]] = []
 
     if gbif_crops:
@@ -97,71 +153,95 @@ def fetch_gbif_occurrences(
         try:
             for entry in gbif_crops:
                 crop_id = str(entry["crop_id"])
-                taxon_key = resolve_taxon_key(
+                if entry.get("bbox") is not None:
+                    crop_bbox = tuple(float(v) for v in entry["bbox"])
+                    crop_max = int(entry.get("max_per_crop", max_per_crop))
+                elif entry.get("gbif_scope") == "tropical_belt" and tropical_bbox is not None:
+                    crop_bbox = tropical_bbox
+                    crop_max = int(tropical_max_per_crop)
+                else:
+                    crop_bbox = bbox
+                    crop_max = int(max_per_crop)
+
+                min_lon, min_lat, max_lon, max_lat = crop_bbox
+                taxon_keys = resolve_taxon_keys(
                     str(entry["scientific_name"]),
                     session=session,
                     synonyms=entry.get("gbif_synonyms"),
                 )
-                if taxon_key is None:
+                if not taxon_keys:
                     continue
 
-                offset = 0
-                while offset < max_per_crop:
-                    limit = min(_PAGE_LIMIT, max_per_crop - offset)
-                    resp = session.get(
-                        f"{GBIF_API_BASE}/occurrence/search",
-                        params={
-                            "taxonKey": taxon_key,
-                            "hasCoordinate": "true",
-                            "hasGeospatialIssue": "false",
-                            "decimalLatitude": f"{min_lat},{max_lat}",
-                            "decimalLongitude": f"{min_lon},{max_lon}",
-                            "limit": limit,
-                            "offset": offset,
-                        },
-                        timeout=30.0,
-                    )
-                    resp.raise_for_status()
-                    payload = resp.json()
-                    page_results = payload.get("results") or []
-                    if not page_results:
-                        break
-
-                    for rec in page_results:
-                        basis = str(rec.get("basisOfRecord") or "")
-                        if basis in EXCLUDED_BASIS:
-                            continue
-
-                        lon = _safe_float(rec.get("decimalLongitude"))
-                        lat = _safe_float(rec.get("decimalLatitude"))
-                        if lon is None or lat is None:
-                            continue
-
-                        unc_raw = rec.get("coordinateUncertaintyInMeters")
-                        unc_val = _safe_float(unc_raw)
-                        if unc_raw is not None and unc_val is not None and unc_val > max_uncertainty_m:
-                            continue
-
-                        year_raw = rec.get("year")
-                        year_val = int(year_raw) if year_raw is not None else None
-                        records.append(
-                            {
-                                "crop_id": crop_id,
-                                "gbif_id": rec.get("key"),
-                                "lon": lon,
-                                "lat": lat,
-                                "country": rec.get("countryCode") or rec.get("country"),
-                                "year": year_val,
-                                "basis_of_record": basis,
-                                "_uncertainty": unc_val if unc_val is not None else float("inf"),
-                                "_year_sort": year_val if year_val is not None else -1,
-                            }
+                seen_gbif_ids: set[Any] = set()
+                for taxon_key in taxon_keys:
+                    offset = 0
+                    while offset < crop_max:
+                        limit = min(_PAGE_LIMIT, crop_max - offset)
+                        payload = _request_json_with_retry(
+                            session,
+                            f"{GBIF_API_BASE}/occurrence/search",
+                            params={
+                                "taxonKey": taxon_key,
+                                "hasCoordinate": "true",
+                                "hasGeospatialIssue": "false",
+                                "decimalLatitude": f"{min_lat},{max_lat}",
+                                "decimalLongitude": f"{min_lon},{max_lon}",
+                                "limit": limit,
+                                "offset": offset,
+                            },
+                            timeout=30.0,
+                            retries=3,
                         )
+                        page_results = payload.get("results") or []
+                        if not page_results:
+                            break
 
-                    offset += len(page_results)
-                    if payload.get("endOfRecords") or len(page_results) < limit:
-                        break
-                    time.sleep(_POLITE_DELAY_S)
+                        for rec in page_results:
+                            basis = str(rec.get("basisOfRecord") or "")
+                            if basis in EXCLUDED_BASIS:
+                                continue
+
+                            gbif_id = rec.get("key")
+                            if gbif_id is not None and gbif_id in seen_gbif_ids:
+                                continue
+
+                            lon = _safe_float(rec.get("decimalLongitude"))
+                            lat = _safe_float(rec.get("decimalLatitude"))
+                            if lon is None or lat is None:
+                                continue
+
+                            unc_raw = rec.get("coordinateUncertaintyInMeters")
+                            unc_val = _safe_float(unc_raw)
+                            if (
+                                unc_raw is not None
+                                and unc_val is not None
+                                and unc_val > max_uncertainty_m
+                            ):
+                                continue
+
+                            if gbif_id is not None:
+                                seen_gbif_ids.add(gbif_id)
+
+                            year_raw = rec.get("year")
+                            year_val = int(year_raw) if year_raw is not None else None
+                            records.append(
+                                {
+                                    "crop_id": crop_id,
+                                    "gbif_id": gbif_id,
+                                    "lon": lon,
+                                    "lat": lat,
+                                    "country": rec.get("countryCode") or rec.get("country"),
+                                    "year": year_val,
+                                    "basis_of_record": basis,
+                                    "_uncertainty": unc_val if unc_val is not None else float("inf"),
+                                    "_year_sort": year_val if year_val is not None else -1,
+                                }
+                            )
+
+                        offset += len(page_results)
+                        if payload.get("endOfRecords") or len(page_results) < limit:
+                            break
+                        time.sleep(_POLITE_DELAY_S)
         finally:
             session.close()
 

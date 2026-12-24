@@ -172,15 +172,17 @@ def test_tristate_mask_train_only_medians_and_exports(tmp_path: Path) -> None:
 
     assert isinstance(result, dict)
 
-    # 1. Required files and 4 charts exist
+    # 1. Required files and all 7 charts exist
     xgb_zip = out_dir / "model_crop_sdm_xgb_bundle.zip"
     mlp_joblib = out_dir / "model_crop_sdm_mlp.joblib"
     meta_json = out_dir / "metadata_crop_sdm.json"
     bench_csv = out_dir / "benchmark_models.csv"
     per_crop_csv = out_dir / "per_crop_metrics.csv"
     vn_val_csv = out_dir / "vietnam_regional_validation.csv"
+    tvt_csv = out_dir / "train_val_test_summary.csv"
+    cv5_csv = out_dir / "spatial_5fold_cv.csv"
 
-    for p in (xgb_zip, mlp_joblib, meta_json, bench_csv, per_crop_csv, vn_val_csv):
+    for p in (xgb_zip, mlp_joblib, meta_json, bench_csv, per_crop_csv, vn_val_csv, tvt_csv, cv5_csv):
         assert p.is_file() and p.stat().st_size > 0, f"Missing or empty artifact: {p}"
 
     chart_names = [
@@ -188,6 +190,9 @@ def test_tristate_mask_train_only_medians_and_exports(tmp_path: Path) -> None:
         "02_model_benchmark_comparison.png",
         "03_per_crop_auc_and_calibration.png",
         "04_vietnam_8_regions_showcase.png",
+        "05_learning_curve_overfitting_check.png",
+        "06_train_val_test_and_5fold_cv.png",
+        "07_feature_importance.png",
     ]
     for name in chart_names:
         chart_path = out_dir / "charts" / name
@@ -200,17 +205,39 @@ def test_tristate_mask_train_only_medians_and_exports(tmp_path: Path) -> None:
         assert all(n.endswith(".ubj") for n in names)
         assert not any(n.endswith((".pkl", ".pickle", ".joblib")) for n in names)
 
-    # 3. Train-only median imputation check (bio4 train median ~100, NOT full dataset ~105-500)
+    # 3. Train-only median imputation, train_prior, early stopping, & 5-fold CV metadata checks
     meta = json.loads(meta_json.read_text(encoding="utf-8"))
+    assert meta["model_version"] == "crop-sdm-v1.1"
     assert meta["synthetic_fao_rows"] == 0
     assert meta["feature_cols"] == ENV_FEATURE_COLS
     assert 95.0 <= meta["train_medians"]["bio4"] <= 105.0, (
         f"Leakage detected in train_medians['bio4']: {meta['train_medians']['bio4']}"
     )
+    for c_meta in meta["crops"]:
+        assert "train_prior" in c_meta
+        assert "fallback_prob" in c_meta
+        assert c_meta["train_prior"] == pytest.approx(c_meta["fallback_prob"])
 
-    # 4. Tri-state -1 mask & rare crop handling in per_crop_metrics.csv
+    assert "train_val_test_summary" in meta
+    assert "spatial_5fold_cv" in meta
+    cv5_meta = meta["spatial_5fold_cv"]
+    for key in (
+        "cv5_macro_roc_auc_mean",
+        "cv5_macro_roc_auc_std",
+        "cv5_macro_pr_auc_mean",
+        "cv5_macro_pr_auc_std",
+        "cv5_macro_f1_mean",
+        "cv5_macro_f1_std",
+        "cv5_mean_brier_mean",
+        "cv5_mean_brier_std",
+    ):
+        assert key in cv5_meta and cv5_meta[key] is not None
+
+    # 4. Tri-state -1 mask, early stopping best_iteration & rare crop handling in per_crop_metrics.csv
     per_crop = pd.read_csv(per_crop_csv).set_index("crop_id")
     assert len(per_crop) == 6
+    assert "best_iteration" in per_crop.columns
+    assert int(per_crop.loc["rice", "best_iteration"]) >= 0
     # GBIF crop with -1 masks must still learn cleanly and reach high AUC
     assert per_crop.loc["durian", "test_auc"] > 0.85
     assert per_crop.loc["rice", "test_auc"] > 0.85
@@ -218,19 +245,36 @@ def test_tristate_mask_train_only_medians_and_exports(tmp_path: Path) -> None:
     assert int(per_crop.loc["ultra_rare", "train_pos"]) == 2
     assert pd.isna(per_crop.loc["ultra_rare", "test_auc"])
 
-    # 5. Benchmark table has all 3 models with finite metrics
+    # 5. Train/Val/Test summary & 5-fold CV CSVs
+    tvt = pd.read_csv(tvt_csv)
+    assert {"group", "split", "macro_roc_auc", "macro_pr_auc", "macro_f1", "mean_brier"}.issubset(tvt.columns)
+    assert set(tvt["group"]).issuperset({"all", "cropgrids", "gbif"})
+    cv5_df = pd.read_csv(cv5_csv)
+    assert len(cv5_df) == 5
+    assert {"fold", "macro_roc_auc", "macro_pr_auc", "macro_f1", "mean_brier"}.issubset(cv5_df.columns)
+
+    # 6. Benchmark table has all 3 models with finite metrics
     bench = pd.read_csv(bench_csv)
     assert list(bench["model"]) == ["logistic_baseline", "mlp_compact", "xgboost_compact"]
     assert bench["test_macro_roc_auc"].notna().all()
     assert (bench["artifact_size_mb"] > 0).all()
     assert (bench["inference_ms_per_req"] > 0).all()
 
-    # 6. Vietnam 8-region validation CSV has 8 iconic rows
+    # 7. Vietnam 8-region validation CSV has 8 iconic rows with suitability & prob
     vn_df = pd.read_csv(vn_val_csv)
     assert len(vn_df) == 8
-    assert {"region", "lon", "lat", "bio1", "bio12", "elev_m", "soil_ph", "top1_crop"}.issubset(
-        vn_df.columns
-    )
+    assert {
+        "region",
+        "lon",
+        "lat",
+        "bio1",
+        "bio12",
+        "elev_m",
+        "soil_ph",
+        "top1_crop",
+        "top1_suitability",
+        "top1_prob",
+    }.issubset(vn_df.columns)
 
 
 def test_inference_bundle_roundtrip_imputation_and_recommend(tmp_path: Path) -> None:
@@ -264,7 +308,7 @@ def test_inference_bundle_roundtrip_imputation_and_recommend(tmp_path: Path) -> 
         assert not probs.isna().any().any()
         assert (probs.to_numpy() >= 0.0).all() and (probs.to_numpy() <= 1.0).all()
 
-    # Verify recommend() output contract & ph_override sensitivity
+    # Verify recommend() output contract (suitability default + probability mode) & ph_override sensitivity
     base_env = {
         "bio1": 21.0,
         "bio12": 2200.0,
@@ -273,10 +317,10 @@ def test_inference_bundle_roundtrip_imputation_and_recommend(tmp_path: Path) -> 
         "soil_clay_pct": 35.0,
         "soil_sand_pct": 25.0,
     }
-    recs_high_ph = xgb_model.recommend(base_env, top_k=4, ph_override=7.5)
-    recs_acid_ph = xgb_model.recommend(base_env, top_k=4, ph_override=4.8)
+    recs_suit = xgb_model.recommend(base_env, top_k=4, ph_override=7.5)
+    recs_prob = xgb_model.recommend(base_env, top_k=4, ph_override=7.5, rank_by="probability")
 
-    assert len(recs_high_ph) == 4
+    assert len(recs_suit) == 4
     expected_keys = {
         "rank",
         "crop_id",
@@ -284,24 +328,40 @@ def test_inference_bundle_roundtrip_imputation_and_recommend(tmp_path: Path) -> 
         "group",
         "label_source",
         "probability",
+        "suitability_score",
+        "ecological_lift",
+        "prior",
         "threshold",
         "recommended",
     }
-    for idx, item in enumerate(recs_high_ph, start=1):
+    for idx, item in enumerate(recs_suit, start=1):
         assert set(item.keys()) == expected_keys
         assert item["rank"] == idx
         assert 0.0 <= item["probability"] <= 1.0
+        assert 0.0 <= item["suitability_score"] <= 1.0
+        p = item["probability"]
+        pr = item["prior"]
+        expected_suit = (p / (p + pr)) if (p + pr) > 0 else 0.0
+        assert item["suitability_score"] == pytest.approx(expected_suit, abs=1e-4)
+        assert item["ecological_lift"] == pytest.approx(p / max(pr, 1e-4), abs=1e-3)
         assert isinstance(item["recommended"], bool)
         assert item["recommended"] == (item["probability"] >= item["threshold"])
 
-    # Strictly sorted descending by learned probability
-    probs_list = [r["probability"] for r in recs_high_ph]
+    # Default rank_by="suitability" sorted descending by suitability_score
+    suit_list = [r["suitability_score"] for r in recs_suit]
+    assert suit_list == sorted(suit_list, reverse=True)
+
+    # rank_by="probability" sorted descending by probability
+    probs_list = [r["probability"] for r in recs_prob]
     assert probs_list == sorted(probs_list, reverse=True)
 
     # Coffee prefers soil_ph < 6.2 in synthetic generator -> acid override must raise coffee prob
     prob_high = {r["crop_id"]: r["probability"] for r in xgb_model.recommend(base_env, top_k=6, ph_override=7.5)}
     prob_acid = {r["crop_id"]: r["probability"] for r in xgb_model.recommend(base_env, top_k=6, ph_override=4.8)}
     assert prob_acid["coffee"] > prob_high["coffee"]
+
+    with pytest.raises(ValueError):
+        xgb_model.recommend(base_env, rank_by="invalid_mode")
 
     with pytest.raises(ValueError):
         CropSDMModel.from_dir(out_dir, backend="unsupported_backend")

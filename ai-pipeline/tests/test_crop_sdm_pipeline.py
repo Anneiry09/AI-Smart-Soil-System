@@ -202,9 +202,11 @@ def test_build_crop_sdm_dataset_drops_ocean_and_encodes_tristate_labels(
 
     persisted_audit = json.loads(audit_path.read_text(encoding="utf-8"))
     assert persisted_audit == audit
-    assert audit["pipeline_version"] == "real-data-crop-sdm-v1.0"
+    assert audit["pipeline_version"] == "real-data-crop-sdm-v1.1"
     assert audit["synthetic_fao_rows"] == 0
     assert audit["zero_block_overlap"] is True
+    assert audit["split_ratios"] == [0.7, 0.1, 0.2]
+    assert "in_sea" in df.columns
     assert audit["n_crops"] == 3
     assert audit["n_env_features"] == 17
     assert audit["total_rows"] == len(df)
@@ -286,3 +288,119 @@ def test_build_crop_sdm_dataset_preserves_all_vietnam_cells_when_subsampling(
         )
     )
     assert actual_vn_coords == expected_vn_coords
+
+
+def test_build_crop_sdm_dataset_masks_out_of_sea_cropgrids_as_minus_one_and_70_10_20(
+    tmp_path: Path,
+) -> None:
+    # WorldClim covering tropical Americas + SEA (lon [-80, 120], lat [-10, 20], 10 deg cells)
+    wc_tifs, _ = _make_synthetic_rasters(
+        tmp_path / "wc_trop",
+        lon0=-80.0,
+        lat0=20.0,
+        width=20,
+        height=3,
+        scale=10.0,
+        ocean_col_start=None,
+    )
+    # SEA SoilGrids [92, 120] x [-10, 20]
+    _, sea_sg_tifs = _make_synthetic_rasters(
+        tmp_path / "sg_sea",
+        lon0=92.0,
+        lat0=20.0,
+        width=28,
+        height=30,
+        scale=1.0,
+        ocean_col_start=None,
+    )
+    # Americas SoilGrids tile [-80, -40] x [-10, 20]
+    _, am_sg_tifs = _make_synthetic_rasters(
+        tmp_path / "sg_am",
+        lon0=-80.0,
+        lat0=20.0,
+        width=40,
+        height=30,
+        scale=1.0,
+        ocean_col_start=None,
+    )
+
+    crops_cfg = [
+        {"crop_id": "rice", "cropgrids_name": "rice", "label_strategy": "cropgrids"},
+        {
+            "crop_id": "coffee_arabica",
+            "cropgrids_name": None,
+            "label_strategy": "gbif",
+            "gbif_scope": "tropical_belt",
+        },
+        {
+            "crop_id": "durian",
+            "cropgrids_name": None,
+            "label_strategy": "gbif",
+            "gbif_scope": "tropical_belt",
+        },
+    ]
+
+    sea_bbox = (92.0, -10.0, 120.0, 20.0)
+    # 12 SEA CROPGRIDS cells across different 2-deg blocks
+    cropgrids_df = pd.DataFrame(
+        [
+            {
+                "cell_lon": round(94.025 + i * 2.0, 4),
+                "cell_lat": round(10.025 + (i % 3) * 2.5, 4),
+                "total_cropland_ha": 120.0,
+                "rice": 1 if i % 2 == 0 else 0,
+            }
+            for i in range(12)
+        ]
+    )
+
+    # Tropical GBIF cells: 6 in Colombia/Brazil (outside SEA), 4 in SEA
+    gbif_rows = [
+        {"crop_id": "coffee_arabica", "cell_lon": round(-76.025 + i * 4.0, 4), "cell_lat": 4.025, "lon": -76.0 + i * 4.0, "lat": 4.0}
+        for i in range(6)
+    ] + [
+        {"crop_id": "durian", "cell_lon": round(100.025 + i * 2.0, 4), "cell_lat": 12.025, "lon": 100.0 + i * 2.0, "lat": 12.0}
+        for i in range(4)
+    ]
+    gbif_df = pd.DataFrame(gbif_rows)
+
+    out_dir = tmp_path / "processed_v11"
+    df, audit = build_crop_sdm_dataset(
+        cropgrids_df=cropgrids_df,
+        gbif_df=gbif_df,
+        worldclim_tifs=wc_tifs,
+        soilgrids_tifs=sea_sg_tifs,
+        tropical_soilgrids_tiles={"americas": am_sg_tifs},
+        tropical_soil_tile_bboxes={"americas": (-80.0, -10.0, -40.0, 20.0)},
+        tropical_bbox=(-80.0, -10.0, 120.0, 20.0),
+        crops_cfg=crops_cfg,
+        bbox=sea_bbox,
+        out_dir=out_dir,
+        vn_bbox=(102.0, 8.0, 110.0, 20.0),
+        n_background=30,
+        n_tropical_background=40,
+        min_harv_area_ha=50.0,
+        block_deg=2.0,
+        seed=42,
+    )
+
+    # 1. CRITICAL anti-leakage check: out-of-SEA rows MUST have rice == -1 (NEVER 0!)
+    out_of_sea = df.loc[~df["in_sea"]]
+    in_sea = df.loc[df["in_sea"]]
+    assert len(out_of_sea) >= 46  # 6 Americas GBIF + 40 tropical background
+    assert len(in_sea) >= 16
+    assert (out_of_sea["rice"] == -1).all(), "Out-of-SEA CROPGRIDS crops MUST be masked -1!"
+    assert set(in_sea["rice"].unique().tolist()).issubset({0, 1})
+
+    # 2. GBIF crops on out-of-SEA rows are binary 0/1 (never -1!)
+    assert set(out_of_sea["coffee_arabica"].unique().tolist()) == {0, 1}
+    assert set(out_of_sea["durian"].unique().tolist()) == {0}
+    assert int((out_of_sea["coffee_arabica"] == 1).sum()) == 6
+
+    # 3. Audit records v1.1 fields
+    assert audit["split_ratios"] == [0.7, 0.1, 0.2]
+    assert audit["min_harv_area_ha"] == 50.0
+    assert audit["in_sea_rows"] == int(in_sea.shape[0])
+    assert audit["out_of_sea_rows"] == int(out_of_sea.shape[0])
+    assert audit["in_vietnam_rows"] == int(df["in_vietnam"].sum())
+    assert audit["zero_block_overlap"] is True

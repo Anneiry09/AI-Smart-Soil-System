@@ -9,10 +9,15 @@ import numpy as np
 import pandas as pd
 
 from src.common.spatial_split import assign_spatial_blocks, split_by_spatial_blocks
-from src.crop_sdm.fetch_soilgrids import ENV_FEATURE_COLS, sample_environment_features
+from src.crop_sdm.fetch_soilgrids import (
+    ENV_FEATURE_COLS,
+    sample_environment_features,
+    sample_environment_features_multi_tile,
+)
 
-PIPELINE_VERSION = "real-data-crop-sdm-v1.0"
+PIPELINE_VERSION = "real-data-crop-sdm-v1.1"
 GRID_DEG = 0.05
+DEFAULT_SPLIT_RATIOS: tuple[float, float, float] = (0.70, 0.10, 0.20)
 
 DATA_SOURCES_METADATA: dict[str, dict[str, str]] = {
     "cropgrids": {
@@ -73,12 +78,10 @@ def _subsample_cropgrids(
 
     remaining_quota = max_rows - len(vn_df)
     if remaining_quota <= 0:
-        # Never dilute Vietnam coverage even if Vietnam rows alone exceed max_rows.
         return vn_df.reset_index(drop=True)
     if len(sea_df) <= remaining_quota:
         return cg_df.reset_index(drop=True)
 
-    # Spatially stratified seeded sampling over non-VN SEA cells
     blocks = assign_spatial_blocks(
         sea_df["cell_lon"].to_numpy(dtype=np.float64),
         sea_df["cell_lat"].to_numpy(dtype=np.float64),
@@ -133,6 +136,7 @@ def _sample_background_cells(
     existing_cells: set[tuple[float, float]],
     rng: np.random.Generator,
     grid_deg: float = GRID_DEG,
+    exclude_bbox: tuple[float, float, float, float] | None = None,
 ) -> list[tuple[float, float]]:
     if n_background <= 0:
         return []
@@ -159,12 +163,19 @@ def _sample_background_cells(
     if total_cells == 0:
         return []
 
+    def _is_excluded(lo: float, la: float) -> bool:
+        if exclude_bbox is None:
+            return False
+        e_min_lo, e_min_la, e_max_lo, e_max_la = exclude_bbox
+        return e_min_lo <= lo <= e_max_lo and e_min_la <= la <= e_max_la
+
     if total_cells <= max(n_background * 4, 50_000):
         avail = [
             (float(lo), float(la))
             for lo in lon_centers
             for la in lat_centers
             if (float(lo), float(la)) not in existing_cells
+            and not _is_excluded(float(lo), float(la))
         ]
         if len(avail) <= n_background:
             return avail
@@ -174,20 +185,101 @@ def _sample_background_cells(
     chosen: list[tuple[float, float]] = []
     chosen_set: set[tuple[float, float]] = set()
     batch_size = max(n_background * 2, 1024)
-    for _ in range(25):
+    for _ in range(30):
         if len(chosen) >= n_background:
             break
         lo_idx = rng.integers(0, n_lon, size=batch_size)
         la_idx = rng.integers(0, n_lat, size=batch_size)
         for i_lo, i_la in zip(lo_idx, la_idx):
-            pair = (float(lon_centers[int(i_lo)]), float(lat_centers[int(i_la)]))
-            if pair not in existing_cells and pair not in chosen_set:
+            lo_v = float(lon_centers[int(i_lo)])
+            la_v = float(lat_centers[int(i_la)])
+            pair = (lo_v, la_v)
+            if (
+                pair not in existing_cells
+                and pair not in chosen_set
+                and not _is_excluded(lo_v, la_v)
+            ):
                 chosen_set.add(pair)
                 chosen.append(pair)
                 if len(chosen) >= n_background:
                     break
 
     return chosen
+
+
+def _sample_valid_tropical_background(
+    n_target: int,
+    sea_bbox: tuple[float, float, float, float],
+    tropical_bbox: tuple[float, float, float, float],
+    tile_bboxes: dict[str, tuple[float, float, float, float]] | None,
+    existing_cells: set[tuple[float, float]],
+    worldclim_tifs: dict[str, Path],
+    sea_soilgrids_tifs: dict[str, Path],
+    tropical_soilgrids_tiles: dict[str, dict[str, Path]] | None,
+    tropical_worldclim_tifs: dict[str, Path] | None,
+    rng: np.random.Generator,
+) -> list[tuple[float, float]]:
+    if n_target <= 0:
+        return []
+
+    sample_bboxes = (
+        [tuple(float(v) for v in b) for b in tile_bboxes.values()]
+        if tile_bboxes
+        else [tropical_bbox]
+    )
+    areas = np.array(
+        [max(1e-6, (b[2] - b[0]) * (b[3] - b[1])) for b in sample_bboxes],
+        dtype=np.float64,
+    )
+    weights = areas / areas.sum()
+
+    valid_chosen: list[tuple[float, float]] = []
+    tried_cells: set[tuple[float, float]] = set(existing_cells)
+
+    for attempt in range(5):
+        remaining = n_target - len(valid_chosen)
+        if remaining <= 0:
+            break
+        oversample = max(int(remaining * (3.5 if attempt == 0 else 5.0)), 256)
+        candidates: list[tuple[float, float]] = []
+        for tb, w in zip(sample_bboxes, weights):
+            quota = max(1, int(math.ceil(oversample * float(w))))
+            cand = _sample_background_cells(
+                bbox=tb,
+                n_background=quota,
+                existing_cells=tried_cells,
+                rng=rng,
+                grid_deg=GRID_DEG,
+                exclude_bbox=sea_bbox,
+            )
+            tried_cells.update(cand)
+            candidates.extend(cand)
+
+        if not candidates:
+            break
+
+        c_lons = np.array([p[0] for p in candidates], dtype=np.float64)
+        c_lats = np.array([p[1] for p in candidates], dtype=np.float64)
+        env = sample_environment_features_multi_tile(
+            lons=c_lons,
+            lats=c_lats,
+            worldclim_tifs=worldclim_tifs,
+            sea_soilgrids_tifs=sea_soilgrids_tifs,
+            tropical_soilgrids_tiles=tropical_soilgrids_tiles,
+            sea_bbox=sea_bbox,
+            tropical_worldclim_tifs=tropical_worldclim_tifs,
+        )
+        ok = (
+            env["soil_ph"].notna() & env["bio1"].notna() & env["bio12"].notna()
+        ).to_numpy(dtype=bool)
+        ok_idx = np.flatnonzero(ok)
+        if ok_idx.size > 0:
+            if ok_idx.size > remaining:
+                ok_idx = rng.choice(ok_idx, size=remaining, replace=False)
+            for idx in ok_idx:
+                valid_chosen.append(candidates[int(idx)])
+
+    return valid_chosen[:n_target]
 
 
 def build_crop_sdm_dataset(
@@ -203,8 +295,15 @@ def build_crop_sdm_dataset(
     max_cropgrids_rows: int | None = None,
     block_deg: float = 2.0,
     seed: int = 42,
+    split_ratios: tuple[float, float, float] = DEFAULT_SPLIT_RATIOS,
+    min_harv_area_ha: float = 50.0,
+    tropical_bbox: tuple[float, float, float, float] | None = None,
+    tropical_worldclim_tifs: dict[str, Path] | None = None,
+    tropical_soilgrids_tiles: dict[str, dict[str, Path]] | None = None,
+    tropical_soil_tile_bboxes: dict[str, tuple[float, float, float, float]] | None = None,
+    n_tropical_background: int = 0,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Assemble the unified real-data multi-label Crop SDM dataset and audit report."""
+    """Assemble the unified real-data multi-label Crop SDM dataset (v1.1) and audit report."""
     rng = np.random.default_rng(seed)
     crop_ids = [str(entry["crop_id"]) for entry in crops_cfg]
     crop_id_set = set(crop_ids)
@@ -241,7 +340,9 @@ def build_crop_sdm_dataset(
         and not gbif_df.empty
         and {"cell_lon", "cell_lat", "crop_id"}.issubset(gbif_df.columns)
     ):
-        gb = gbif_df.loc[gbif_df["crop_id"].isin(crop_id_set), ["cell_lon", "cell_lat", "crop_id"]].copy()
+        gb = gbif_df.loc[
+            gbif_df["crop_id"].isin(crop_id_set), ["cell_lon", "cell_lat", "crop_id"]
+        ].copy()
         if not gb.empty:
             gb["cell_lon"] = np.round(gb["cell_lon"].astype(np.float64), 4)
             gb["cell_lat"] = np.round(gb["cell_lat"].astype(np.float64), 4)
@@ -270,7 +371,7 @@ def build_crop_sdm_dataset(
         )
         gbif_cells = set()
 
-    # 1c. Sample uniform 0.05-deg background cells excluding all known CROPGRIDS & GBIF cells
+    # 1c. Sample SEA background cells + optional global tropical land background outside SEA
     occupied_cells = cg_full_cells | gbif_cells
     bg_cells = _sample_background_cells(
         bbox=bbox,
@@ -279,6 +380,23 @@ def build_crop_sdm_dataset(
         rng=rng,
         grid_deg=GRID_DEG,
     )
+
+    trop_bg_cells: list[tuple[float, float]] = []
+    if n_tropical_background > 0 and (
+        tropical_bbox is not None or tropical_soil_tile_bboxes is not None
+    ):
+        trop_bg_cells = _sample_valid_tropical_background(
+            n_target=n_tropical_background,
+            sea_bbox=bbox,
+            tropical_bbox=tropical_bbox or bbox,
+            tile_bboxes=tropical_soil_tile_bboxes,
+            existing_cells=occupied_cells | set(bg_cells),
+            worldclim_tifs=worldclim_tifs,
+            sea_soilgrids_tifs=soilgrids_tifs,
+            tropical_soilgrids_tiles=tropical_soilgrids_tiles,
+            tropical_worldclim_tifs=tropical_worldclim_tifs,
+            rng=rng,
+        )
 
     # 1d. Combine unique cells with explicit label_source
     union_coords: list[tuple[float, float]] = []
@@ -307,6 +425,13 @@ def build_crop_sdm_dataset(
         union_coords.append(pair)
         label_sources.append("land_background")
 
+    for pair in trop_bg_cells:
+        if pair in seen_coords:
+            continue
+        seen_coords.add(pair)
+        union_coords.append(pair)
+        label_sources.append("tropical_background")
+
     if union_coords:
         cell_lons = np.array([p[0] for p in union_coords], dtype=np.float64)
         cell_lats = np.array([p[1] for p in union_coords], dtype=np.float64)
@@ -314,13 +439,25 @@ def build_crop_sdm_dataset(
         cell_lons = np.empty(0, dtype=np.float64)
         cell_lats = np.empty(0, dtype=np.float64)
 
-    # 2. Sample all 17 environmental features & strictly drop ocean/NoData pixels
-    env_df = sample_environment_features(
-        lons=cell_lons,
-        lats=cell_lats,
-        worldclim_tifs=worldclim_tifs,
-        soilgrids_tifs=soilgrids_tifs,
-    )
+    # 2. Sample all 17 environmental features (multi-tile if tropical tiles provided) & drop ocean/NoData
+    if tropical_soilgrids_tiles or tropical_worldclim_tifs is not None:
+        env_df = sample_environment_features_multi_tile(
+            lons=cell_lons,
+            lats=cell_lats,
+            worldclim_tifs=worldclim_tifs,
+            sea_soilgrids_tifs=soilgrids_tifs,
+            tropical_soilgrids_tiles=tropical_soilgrids_tiles,
+            sea_bbox=bbox,
+            tropical_worldclim_tifs=tropical_worldclim_tifs,
+        )
+    else:
+        env_df = sample_environment_features(
+            lons=cell_lons,
+            lats=cell_lats,
+            worldclim_tifs=worldclim_tifs,
+            soilgrids_tifs=soilgrids_tifs,
+        )
+
     valid_land_mask = (
         env_df["soil_ph"].notna()
         & env_df["bio1"].notna()
@@ -332,7 +469,10 @@ def build_crop_sdm_dataset(
     valid_sources = np.asarray(label_sources, dtype=object)[valid_land_mask]
     env_valid = env_df.loc[valid_land_mask].reset_index(drop=True)
 
-    # 3. Tri-state multi-label target encoding (1, 0, -1)
+    # 3. Tri-state multi-label target encoding (1, 0, -1) with CRITICAL out-of-SEA CROPGRIDS masking
+    in_sea_mask = _in_bbox_mask(valid_lons, valid_lats, bbox)
+    in_vn_mask = _in_bbox_mask(valid_lons, valid_lats, vn_bbox)
+
     coord_index = pd.MultiIndex.from_arrays(
         [valid_lons, valid_lats], names=["cell_lon", "cell_lat"]
     )
@@ -373,22 +513,28 @@ def build_crop_sdm_dataset(
             gb_pos = np.zeros(len(coord_index), dtype=bool)
 
         if strategy == "cropgrids":
-            target_data[crop_id] = cg_pos.astype(np.int8)
+            # Inside SEA_TRAIN: observed (1 or 0). Outside SEA_TRAIN: unobserved (-1, NEVER 0!).
+            arr = np.where(in_sea_mask, cg_pos.astype(np.int8), np.int8(-1)).astype(np.int8)
+            target_data[crop_id] = arr
         elif strategy == "gbif":
-            arr = np.where(is_pure_cg, -1, 0).astype(np.int8)
-            arr[gb_pos] = 1
+            # Pure SEA cropgrids_grid rows -> -1; all GBIF target-group & land/tropical background -> 1/0
+            arr = np.where(is_pure_cg, np.int8(-1), np.int8(0)).astype(np.int8)
+            arr[gb_pos] = np.int8(1)
             target_data[crop_id] = arr
         elif strategy == "both":
-            target_data[crop_id] = (cg_pos | gb_pos).astype(np.int8)
+            arr = np.where(in_sea_mask, (cg_pos | gb_pos).astype(np.int8), np.int8(-1)).astype(np.int8)
+            arr[(~in_sea_mask) & gb_pos] = np.int8(1)
+            target_data[crop_id] = arr
         else:
             raise ValueError(f"Unsupported label_strategy {strategy!r} for crop {crop_id!r}")
 
-    # 4. Assemble DataFrame, add metadata & Spatial Block CV split
+    # 4. Assemble DataFrame, add metadata & 70/10/20 Spatial Block CV split
     meta_df = pd.DataFrame(
         {
             "lon": valid_lons,
             "lat": valid_lats,
-            "in_vietnam": _in_bbox_mask(valid_lons, valid_lats, vn_bbox),
+            "in_sea": in_sea_mask,
+            "in_vietnam": in_vn_mask,
             "label_source": valid_sources,
         }
     )
@@ -403,9 +549,10 @@ def build_crop_sdm_dataset(
         df_final,
         label_cols=crop_ids,
         block_deg=block_deg,
+        ratios=split_ratios,
         seed=seed,
     )
-    df_final.insert(5, "split", splits)
+    df_final.insert(6, "split", splits)
 
     # 5. Persist CSV & Audit JSON
     out_dir = Path(out_dir)
@@ -427,11 +574,21 @@ def build_crop_sdm_dataset(
         for col in ENV_FEATURE_COLS
     }
 
+    in_sea_count = int(df_final["in_sea"].sum())
+    in_vn_count = int(df_final["in_vietnam"].sum())
+
     audit: dict[str, Any] = {
         "pipeline_version": PIPELINE_VERSION,
         "synthetic_fao_rows": 0,
         "total_rows": int(len(df_final)),
-        "vietnam_rows": int(df_final["in_vietnam"].sum()),
+        "in_sea": in_sea_count,
+        "in_sea_rows": in_sea_count,
+        "out_of_sea_rows": int(len(df_final) - in_sea_count),
+        "in_vietnam": in_vn_count,
+        "in_vietnam_rows": in_vn_count,
+        "vietnam_rows": in_vn_count,
+        "min_harv_area_ha": float(min_harv_area_ha),
+        "split_ratios": [round(float(r), 4) for r in split_ratios],
         "n_crops": len(crop_ids),
         "n_env_features": len(ENV_FEATURE_COLS),
         "split_counts": split_counts,

@@ -183,6 +183,130 @@ def test_gbif_filters_fossils_high_uncertainty_and_thins_to_005_deg(tmp_path: Pa
     assert int(df_cached.iloc[0]["gbif_id"]) == 104
 
 
+def test_gbif_merges_scientific_name_and_synonyms_with_tropical_bbox_and_retry(
+    tmp_path: Path,
+) -> None:
+    crops_cfg = [
+        {
+            "crop_id": "dragon_fruit",
+            "scientific_name": "Selenicereus undatus",
+            "gbif_synonyms": ["Hylocereus undatus"],
+            "cropgrids_name": None,
+            "label_strategy": "gbif",
+            "gbif_scope": "tropical_belt",
+        },
+    ]
+
+    calls = {"search_attempts": 0, "queried_keys": [], "queried_lon_ranges": []}
+
+    def fake_get(url: str, params: dict | None = None, timeout: float = 30.0, **kwargs):
+        params = params or {}
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.headers = {}
+        resp.raise_for_status.return_value = None
+
+        if url.endswith("/species/match"):
+            name = params.get("name")
+            if name == "Selenicereus undatus":
+                resp.json.return_value = {"matchType": "EXACT", "usageKey": 111111}
+            elif name == "Hylocereus undatus":
+                resp.json.return_value = {"matchType": "SYNONYM", "usageKey": 222222}
+            else:
+                raise AssertionError(f"Unexpected species match name: {name}")
+            return resp
+
+        if url.endswith("/occurrence/search"):
+            calls["search_attempts"] += 1
+            if calls["search_attempts"] == 1:
+                resp.status_code = 429
+                return resp
+
+            tkey = params.get("taxonKey")
+            calls["queried_keys"].append(tkey)
+            calls["queried_lon_ranges"].append(params.get("decimalLongitude"))
+            if tkey == 111111:
+                resp.json.return_value = {
+                    "endOfRecords": True,
+                    "results": [
+                        {
+                            "key": 501,
+                            "decimalLongitude": -99.12,
+                            "decimalLatitude": 19.42,
+                            "coordinateUncertaintyInMeters": 100.0,
+                            "basisOfRecord": "HUMAN_OBSERVATION",
+                            "countryCode": "MX",
+                            "year": 2023,
+                        },
+                        {
+                            "key": 502,
+                            "decimalLongitude": 108.11,
+                            "decimalLatitude": 10.92,
+                            "coordinateUncertaintyInMeters": 500.0,
+                            "basisOfRecord": "HUMAN_OBSERVATION",
+                            "countryCode": "VN",
+                            "year": 2022,
+                        },
+                    ],
+                }
+            elif tkey == 222222:
+                resp.json.return_value = {
+                    "endOfRecords": True,
+                    "results": [
+                        # Same 0.05-deg cell as 502 but lower uncertainty -> should win thinning!
+                        {
+                            "key": 503,
+                            "decimalLongitude": 108.12,
+                            "decimalLatitude": 10.91,
+                            "coordinateUncertaintyInMeters": 25.0,
+                            "basisOfRecord": "PRESERVED_SPECIMEN",
+                            "countryCode": "VN",
+                            "year": 2021,
+                        },
+                        # Distinct tropical Africa cell from synonym -> must be merged!
+                        {
+                            "key": 504,
+                            "decimalLongitude": 36.82,
+                            "decimalLatitude": -1.28,
+                            "coordinateUncertaintyInMeters": 200.0,
+                            "basisOfRecord": "HUMAN_OBSERVATION",
+                            "countryCode": "KE",
+                            "year": 2023,
+                        },
+                    ],
+                }
+            else:
+                raise AssertionError(f"Unexpected taxonKey: {tkey}")
+            return resp
+
+        raise AssertionError(f"Unexpected GBIF URL: {url}")
+
+    mock_session = MagicMock()
+    mock_session.get.side_effect = fake_get
+
+    out_csv = tmp_path / "gbif_tropical.csv"
+    with (
+        patch("src.crop_sdm.fetch_gbif.requests.Session", return_value=mock_session),
+        patch("src.crop_sdm.fetch_gbif.time.sleep"),
+    ):
+        df = fetch_gbif_occurrences(
+            crops_cfg=crops_cfg,
+            bbox=(92.0, -10.0, 126.0, 26.0),
+            out_csv=out_csv,
+            max_per_crop=1500,
+            tropical_bbox=(-115.0, -25.0, 155.0, 30.0),
+            tropical_max_per_crop=3000,
+            grid_deg=0.05,
+            overwrite=True,
+        )
+
+    assert set(calls["queried_keys"]) == {111111, 222222}
+    assert all(r == "-115.0,155.0" for r in calls["queried_lon_ranges"])
+    assert calls["search_attempts"] == 3  # 1 retry on 429 + 2 successful searches
+    assert len(df) == 3  # MX, VN (thinned), KE
+    assert set(df["gbif_id"].astype(int).tolist()) == {501, 503, 504}
+
+
 def test_cropgrids_slices_ascending_and_descending_lat_and_filters_sentinels(tmp_path: Path) -> None:
     raw_dir = tmp_path / "cropgrids_raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -284,6 +408,19 @@ def test_cropgrids_slices_ascending_and_descending_lat_and_filters_sentinels(tmp
     assert int(df_sorted.loc[1, "coffee"]) == 1
     assert df_sorted.loc[1, "harv_rice"] == pytest.approx(3.0)
     assert df_sorted.loc[1, "harv_coffee"] == pytest.approx(10.0)
+
+    # Commercial 50 ha threshold with adaptive_p90_cap preserves small-patch crops (>=5 ha floor)
+    with patch("src.crop_sdm.fetch_cropgrids.HttpRangeFile"):
+        df_50 = fetch_cropgrids_sea(
+            crops_cfg=crops_cfg,
+            bbox=bbox,
+            raw_dir=raw_dir,
+            min_harv_area_ha=50.0,
+            overwrite=False,
+            adaptive_p90_cap=True,
+        )
+    assert int(df_50["rice"].sum()) == 1
+    assert int(df_50["coffee"].sum()) == 1
 
 
 def test_http_range_file_extracts_single_zip_member_without_full_download() -> None:

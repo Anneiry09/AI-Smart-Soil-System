@@ -1,6 +1,6 @@
 {
-  "model_version": "crop-sdm-v1.0",
-  "pipeline_version": "real-data-crop-sdm-v1.0",
+  "model_version": "crop-sdm-v1.1",
+  "pipeline_version": "real-data-crop-sdm-v1.1",
   "synthetic_fao_rows": 0,
   "zero_synthetic_fao_confirmed": true,
   "zero_pickle_xgb_bundle": true,
@@ -24,23 +24,23 @@
     "soil_bdod_gcm3"
   ],
   "train_medians": {
-    "bio1": 25.156666,
-    "bio4": 203.12051,
-    "bio5": 32.09,
-    "bio6": 16.118375,
-    "bio12": 1741.0,
-    "bio14": 9.0,
-    "bio15": 82.813485,
-    "bio18": 568.0,
-    "bio19": 72.0,
-    "elev_m": 194.0,
+    "bio1": 25.169834,
+    "bio4": 187.81429,
+    "bio5": 31.993,
+    "bio6": 16.581,
+    "bio12": 1671.0,
+    "bio14": 8.0,
+    "bio15": 83.0535,
+    "bio18": 528.0,
+    "bio19": 64.0,
+    "elev_m": 218.0,
     "soil_ph": 5.6,
-    "soil_clay_pct": 32.033333,
-    "soil_sand_pct": 33.7,
-    "soil_silt_pct": 33.833332,
-    "soil_soc_gkg": 28.566668,
-    "soil_cec_cmolkg": 18.0,
-    "soil_bdod_gcm3": 1.2
+    "soil_clay_pct": 31.833334,
+    "soil_sand_pct": 33.766666,
+    "soil_silt_pct": 33.333332,
+    "soil_soc_gkg": 28.7,
+    "soil_cec_cmolkg": 18.033333,
+    "soil_bdod_gcm3": 1.206667
   },
   "crops": [
     {
@@ -50,7 +50,9 @@
       "scientific_name": "Oryza sativa",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.629914
+      "train_prior": 0.481762,
+      "fallback_prob": 0.481762,
+      "best_iteration": 224
     },
     {
       "crop_id": "maize",
@@ -59,7 +61,9 @@
       "scientific_name": "Zea mays",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.513505
+      "train_prior": 0.224183,
+      "fallback_prob": 0.224183,
+      "best_iteration": 143
     },
     {
       "crop_id": "rubber",
@@ -68,16 +72,9 @@
       "scientific_name": "Hevea brasiliensis",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.704793
-    },
-    {
-      "crop_id": "coffee",
-      "name_vi": "Cà phê",
-      "group": "industrial",
-      "scientific_name": "Coffea canephora",
-      "label_strategy": "cropgrids",
-      "label_source": "cropgrids",
-      "fallback_prob": 0.140497
+      "train_prior": 0.343291,
+      "fallback_prob": 0.343291,
+      "best_iteration": 80
     },
     {
       "crop_id": "cassava",
@@ -86,7 +83,9 @@
       "scientific_name": "Manihot esculenta",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.546176
+      "train_prior": 0.231961,
+      "fallback_prob": 0.231961,
+      "best_iteration": 115
     },
     {
       "crop_id": "cashew",
@@ -95,7 +94,9 @@
       "scientific_name": "Anacardium occidentale",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.307789
+      "train_prior": 0.082759,
+      "fallback_prob": 0.082759,
+      "best_iteration": 66
     },
     {
       "crop_id": "sugarcane",
@@ -104,7 +105,9 @@
       "scientific_name": "Saccharum officinarum",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.430905
+      "train_prior": 0.218152,
+      "fallback_prob": 0.218152,
+      "best_iteration": 213
     },
     {
       "crop_id": "groundnut",
@@ -113,7 +116,9 @@
       "scientific_name": "Arachis hypogaea",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.381991
+      "train_prior": 0.038316,
+      "fallback_prob": 0.038316,
+      "best_iteration": 249
     },
     {
       "crop_id": "coconut",
@@ -122,16 +127,9 @@
       "scientific_name": "Cocos nucifera",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.187104
-    },
-    {
-      "crop_id": "bean",
-      "name_vi": "Đậu các loại",
-      "group": "legume",
-      "scientific_name": "Phaseolus vulgaris",
-      "label_strategy": "cropgrids",
-      "label_source": "cropgrids",
-      "fallback_prob": 0.274196
+      "train_prior": 0.053332,
+      "fallback_prob": 0.053332,
+      "best_iteration": 192
     },
     {
       "crop_id": "banana",
@@ -140,7 +138,9 @@
       "scientific_name": "Musa acuminata",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.380853
+      "train_prior": 0.106219,
+      "fallback_prob": 0.106219,
+      "best_iteration": 90
     },
     {
       "crop_id": "sweetpotato",
@@ -149,7 +149,9 @@
       "scientific_name": "Ipomoea batatas",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.201747
+      "train_prior": 0.069268,
+      "fallback_prob": 0.069268,
+      "best_iteration": 133
     },
     {
       "crop_id": "tea",
@@ -158,7 +160,9 @@
       "scientific_name": "Camellia sinensis",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.075125
+      "train_prior": 0.033047,
+      "fallback_prob": 0.033047,
+      "best_iteration": 73
     },
     {
       "crop_id": "pepper",
@@ -167,7 +171,9 @@
       "scientific_name": "Piper nigrum",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.176244
+      "train_prior": 0.077394,
+      "fallback_prob": 0.077394,
+      "best_iteration": 62
     },
     {
       "crop_id": "mango",
@@ -176,7 +182,9 @@
       "scientific_name": "Mangifera indica",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.321202
+      "train_prior": 0.114504,
+      "fallback_prob": 0.114504,
+      "best_iteration": 127
     },
     {
       "crop_id": "onion",
@@ -185,7 +193,9 @@
       "scientific_name": "Allium cepa",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.236018
+      "train_prior": 0.080029,
+      "fallback_prob": 0.080029,
+      "best_iteration": 128
     },
     {
       "crop_id": "cinnamon",
@@ -194,7 +204,9 @@
       "scientific_name": "Cinnamomum cassia",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.127023
+      "train_prior": 0.06568,
+      "fallback_prob": 0.06568,
+      "best_iteration": 78
     },
     {
       "crop_id": "orange",
@@ -203,7 +215,9 @@
       "scientific_name": "Citrus sinensis",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.141943
+      "train_prior": 0.084315,
+      "fallback_prob": 0.084315,
+      "best_iteration": 110
     },
     {
       "crop_id": "watermelon",
@@ -212,7 +226,9 @@
       "scientific_name": "Citrullus lanatus",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.178521
+      "train_prior": 0.04876,
+      "fallback_prob": 0.04876,
+      "best_iteration": 151
     },
     {
       "crop_id": "grapefruitetc",
@@ -221,16 +237,9 @@
       "scientific_name": "Citrus maxima",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.094075
-    },
-    {
-      "crop_id": "soybean",
-      "name_vi": "Đậu tương",
-      "group": "legume",
-      "scientific_name": "Glycine max",
-      "label_strategy": "cropgrids",
-      "label_source": "cropgrids",
-      "fallback_prob": 0.155233
+      "train_prior": 0.049141,
+      "fallback_prob": 0.049141,
+      "best_iteration": 102
     },
     {
       "crop_id": "pimento",
@@ -239,7 +248,9 @@
       "scientific_name": "Capsicum annuum",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.096782
+      "train_prior": 0.053998,
+      "fallback_prob": 0.053998,
+      "best_iteration": 179
     },
     {
       "crop_id": "pineapple",
@@ -248,7 +259,9 @@
       "scientific_name": "Ananas comosus",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.149634
+      "train_prior": 0.099267,
+      "fallback_prob": 0.099267,
+      "best_iteration": 81
     },
     {
       "crop_id": "cabbage",
@@ -257,16 +270,9 @@
       "scientific_name": "Brassica oleracea",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.116102
-    },
-    {
-      "crop_id": "sesame",
-      "name_vi": "Vừng",
-      "group": "oilseed",
-      "scientific_name": "Sesamum indicum",
-      "label_strategy": "cropgrids",
-      "label_source": "cropgrids",
-      "fallback_prob": 0.14345
+      "train_prior": 0.069077,
+      "fallback_prob": 0.069077,
+      "best_iteration": 153
     },
     {
       "crop_id": "potato",
@@ -275,7 +281,9 @@
       "scientific_name": "Solanum tuberosum",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.039224
+      "train_prior": 0.017936,
+      "fallback_prob": 0.017936,
+      "best_iteration": 90
     },
     {
       "crop_id": "cauliflower",
@@ -284,25 +292,9 @@
       "scientific_name": "Brassica oleracea var. botrytis",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.022304
-    },
-    {
-      "crop_id": "aniseetc",
-      "name_vi": "Hoa hồi",
-      "group": "spice",
-      "scientific_name": "Illicium verum",
-      "label_strategy": "cropgrids",
-      "label_source": "cropgrids",
-      "fallback_prob": 0.000892
-    },
-    {
-      "crop_id": "grape",
-      "name_vi": "Nho",
-      "group": "fruit",
-      "scientific_name": "Vitis vinifera",
-      "label_strategy": "cropgrids",
-      "label_source": "cropgrids",
-      "fallback_prob": 0.000615
+      "train_prior": 0.023142,
+      "fallback_prob": 0.023142,
+      "best_iteration": 179
     },
     {
       "crop_id": "cucumberetc",
@@ -311,25 +303,31 @@
       "scientific_name": "Cucumis sativus",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
-      "fallback_prob": 0.064388
+      "train_prior": 0.049586,
+      "fallback_prob": 0.049586,
+      "best_iteration": 210
     },
     {
-      "crop_id": "durian",
-      "name_vi": "Sầu riêng",
-      "group": "fruit",
-      "scientific_name": "Durio zibethinus",
+      "crop_id": "coffee_arabica",
+      "name_vi": "Cà phê Arabica",
+      "group": "industrial",
+      "scientific_name": "Coffea arabica",
       "label_strategy": "gbif",
       "label_source": "gbif",
-      "fallback_prob": 0.118297
+      "train_prior": 0.140795,
+      "fallback_prob": 0.140795,
+      "best_iteration": 164
     },
     {
-      "crop_id": "dragon_fruit",
-      "name_vi": "Thanh long",
-      "group": "fruit",
-      "scientific_name": "Selenicereus undatus",
+      "crop_id": "coffee_robusta",
+      "name_vi": "Cà phê Robusta",
+      "group": "industrial",
+      "scientific_name": "Coffea canephora",
       "label_strategy": "gbif",
       "label_source": "gbif",
-      "fallback_prob": 0.097003
+      "train_prior": 0.027683,
+      "fallback_prob": 0.027683,
+      "best_iteration": 119
     },
     {
       "crop_id": "avocado",
@@ -338,216 +336,156 @@
       "scientific_name": "Persea americana",
       "label_strategy": "gbif",
       "label_source": "gbif",
-      "fallback_prob": 0.123817
+      "train_prior": 0.258662,
+      "fallback_prob": 0.258662,
+      "best_iteration": 136
     },
     {
-      "crop_id": "lychee",
-      "name_vi": "Vải thiều",
+      "crop_id": "dragon_fruit",
+      "name_vi": "Thanh long",
       "group": "fruit",
-      "scientific_name": "Litchi chinensis",
+      "scientific_name": "Selenicereus undatus",
       "label_strategy": "gbif",
       "label_source": "gbif",
-      "fallback_prob": 0.092271
+      "train_prior": 0.189198,
+      "fallback_prob": 0.189198,
+      "best_iteration": 116
     },
     {
-      "crop_id": "longan",
-      "name_vi": "Nhãn",
+      "crop_id": "durian",
+      "name_vi": "Sầu riêng",
       "group": "fruit",
-      "scientific_name": "Dimocarpus longan",
+      "scientific_name": "Durio zibethinus",
       "label_strategy": "gbif",
       "label_source": "gbif",
-      "fallback_prob": 0.080442
-    },
-    {
-      "crop_id": "jackfruit",
-      "name_vi": "Mít",
-      "group": "fruit",
-      "scientific_name": "Artocarpus heterophyllus",
-      "label_strategy": "gbif",
-      "label_source": "gbif",
-      "fallback_prob": 0.242114
-    },
-    {
-      "crop_id": "strawberry",
-      "name_vi": "Dâu tây",
-      "group": "fruit",
-      "scientific_name": "Fragaria x ananassa",
-      "label_strategy": "gbif",
-      "label_source": "gbif",
-      "fallback_prob": 0.006309
-    },
-    {
-      "crop_id": "rambutan",
-      "name_vi": "Chôm chôm",
-      "group": "fruit",
-      "scientific_name": "Nephelium lappaceum",
-      "label_strategy": "gbif",
-      "label_source": "gbif",
-      "fallback_prob": 0.193218
-    },
-    {
-      "crop_id": "mangosteen",
-      "name_vi": "Măng cụt",
-      "group": "fruit",
-      "scientific_name": "Garcinia mangostana",
-      "label_strategy": "gbif",
-      "label_source": "gbif",
-      "fallback_prob": 0.100946
-    },
-    {
-      "crop_id": "melaleuca",
-      "name_vi": "Tràm",
-      "group": "forestry",
-      "scientific_name": "Melaleuca cajuputi",
-      "label_strategy": "gbif",
-      "label_source": "gbif",
-      "fallback_prob": 0.070978
+      "train_prior": 0.03108,
+      "fallback_prob": 0.03108,
+      "best_iteration": 142
     }
   ],
   "thresholds": {
-    "rice": 0.39,
-    "maize": 0.42,
-    "rubber": 0.37,
-    "coffee": 0.25,
-    "cassava": 0.29,
-    "cashew": 0.42,
-    "sugarcane": 0.22,
-    "groundnut": 0.24,
-    "coconut": 0.37,
-    "bean": 0.14,
-    "banana": 0.21,
-    "sweetpotato": 0.21,
-    "tea": 0.24,
-    "pepper": 0.17,
-    "mango": 0.31,
-    "onion": 0.24,
-    "cinnamon": 0.5,
-    "orange": 0.37,
-    "watermelon": 0.11,
-    "grapefruitetc": 0.27,
-    "soybean": 0.11,
-    "pimento": 0.63,
-    "pineapple": 0.26,
-    "cabbage": 0.41,
-    "sesame": 0.22,
-    "potato": 0.06,
-    "cauliflower": 0.06,
-    "aniseetc": 0.5,
-    "grape": 0.06,
-    "cucumberetc": 0.25,
-    "durian": 0.09,
-    "dragon_fruit": 0.06,
-    "avocado": 0.16,
-    "lychee": 0.24,
-    "longan": 0.05,
-    "jackfruit": 0.06,
-    "strawberry": 0.5,
-    "rambutan": 0.16,
-    "mangosteen": 0.07,
-    "melaleuca": 0.31
+    "rice": 0.36,
+    "maize": 0.24,
+    "rubber": 0.24,
+    "cassava": 0.18,
+    "cashew": 0.22,
+    "sugarcane": 0.21,
+    "groundnut": 0.36,
+    "coconut": 0.26,
+    "banana": 0.18,
+    "sweetpotato": 0.34,
+    "tea": 0.05,
+    "pepper": 0.21,
+    "mango": 0.14,
+    "onion": 0.36,
+    "cinnamon": 0.18,
+    "orange": 0.2,
+    "watermelon": 0.25,
+    "grapefruitetc": 0.18,
+    "pimento": 0.47,
+    "pineapple": 0.17,
+    "cabbage": 0.19,
+    "potato": 0.05,
+    "cauliflower": 0.48,
+    "cucumberetc": 0.47,
+    "coffee_arabica": 0.38,
+    "coffee_robusta": 0.5,
+    "avocado": 0.36,
+    "dragon_fruit": 0.19,
+    "durian": 0.26
   },
   "mlp_thresholds": {
-    "rice": 0.38,
-    "maize": 0.07,
-    "rubber": 0.33,
-    "coffee": 0.07,
-    "cassava": 0.31,
-    "cashew": 0.42,
-    "sugarcane": 0.09,
-    "groundnut": 0.23,
-    "coconut": 0.17,
-    "bean": 0.07,
-    "banana": 0.27,
-    "sweetpotato": 0.1,
-    "tea": 0.36,
-    "pepper": 0.24,
-    "mango": 0.21,
-    "onion": 0.26,
-    "cinnamon": 0.26,
-    "orange": 0.58,
-    "watermelon": 0.06,
-    "grapefruitetc": 0.05,
-    "soybean": 0.07,
-    "pimento": 0.9,
-    "pineapple": 0.87,
-    "cabbage": 0.26,
-    "sesame": 0.45,
-    "potato": 0.06,
-    "cauliflower": 0.08,
-    "aniseetc": 0.5,
-    "grape": 0.5,
-    "cucumberetc": 0.24,
-    "durian": 0.1,
-    "dragon_fruit": 0.28,
-    "avocado": 0.13,
-    "lychee": 0.23,
-    "longan": 0.3,
-    "jackfruit": 0.13,
-    "strawberry": 0.19,
-    "rambutan": 0.15,
-    "mangosteen": 0.11,
-    "melaleuca": 0.15
+    "rice": 0.41,
+    "maize": 0.31,
+    "rubber": 0.21,
+    "cassava": 0.38,
+    "cashew": 0.35,
+    "sugarcane": 0.26,
+    "groundnut": 0.3,
+    "coconut": 0.2,
+    "banana": 0.24,
+    "sweetpotato": 0.32,
+    "tea": 0.18,
+    "pepper": 0.4,
+    "mango": 0.11,
+    "onion": 0.42,
+    "cinnamon": 0.09,
+    "orange": 0.33,
+    "watermelon": 0.27,
+    "grapefruitetc": 0.26,
+    "pimento": 0.47,
+    "pineapple": 0.24,
+    "cabbage": 0.39,
+    "potato": 0.12,
+    "cauliflower": 0.46,
+    "cucumberetc": 0.37,
+    "coffee_arabica": 0.25,
+    "coffee_robusta": 0.06,
+    "avocado": 0.25,
+    "dragon_fruit": 0.45,
+    "durian": 0.21
   },
   "dataset_stats": {
-    "total_rows": 46738,
-    "vietnam_rows": 34379,
-    "n_crops": 40,
+    "total_rows": 52285,
+    "in_sea_rows": 45857,
+    "vietnam_rows": 34363,
+    "n_crops": 29,
     "n_features": 17,
     "split_counts": {
-      "train": 32506,
-      "val": 7508,
-      "test": 6724,
-      "vn_test": 4917
+      "train": 36591,
+      "val": 5250,
+      "test": 10444,
+      "vn_test": 8408
     }
   },
   "benchmark_summary": [
     {
       "model": "logistic_baseline",
-      "test_macro_roc_auc": 0.8209,
-      "test_macro_pr_auc": 0.4761,
-      "test_macro_f1": 0.4762,
-      "test_mean_brier": 0.161,
-      "test_ece_10bin": 0.1467,
-      "vn_test_macro_roc_auc": 0.8528,
-      "vn_test_macro_pr_auc": 0.6352,
-      "vn_test_macro_f1": 0.5465,
-      "vn_test_mean_brier": 0.1463,
-      "vn_test_ece_10bin": 0.1347,
-      "artifact_size_mb": 0.0075,
-      "load_time_ms": 11.75,
-      "inference_ms_per_req": 2.37
+      "test_macro_roc_auc": 0.8026,
+      "test_macro_pr_auc": 0.449,
+      "test_macro_f1": 0.4388,
+      "test_mean_brier": 0.2096,
+      "test_ece_10bin": 0.2334,
+      "vn_test_macro_roc_auc": 0.7738,
+      "vn_test_macro_pr_auc": 0.4844,
+      "vn_test_macro_f1": 0.4457,
+      "vn_test_mean_brier": 0.2265,
+      "vn_test_ece_10bin": 0.245,
+      "artifact_size_mb": 0.0058,
+      "load_time_ms": 6.98,
+      "inference_ms_per_req": 5.097
     },
     {
       "model": "mlp_compact",
-      "test_macro_roc_auc": 0.7844,
-      "test_macro_pr_auc": 0.5503,
-      "test_macro_f1": 0.5196,
-      "test_mean_brier": 0.091,
-      "test_ece_10bin": 0.0376,
-      "vn_test_macro_roc_auc": 0.8698,
-      "vn_test_macro_pr_auc": 0.727,
-      "vn_test_macro_f1": 0.6653,
-      "vn_test_mean_brier": 0.0825,
-      "vn_test_ece_10bin": 0.0376,
-      "artifact_size_mb": 1.036,
-      "load_time_ms": 72.93,
-      "inference_ms_per_req": 4.648
+      "test_macro_roc_auc": 0.827,
+      "test_macro_pr_auc": 0.5025,
+      "test_macro_f1": 0.4633,
+      "test_mean_brier": 0.1079,
+      "test_ece_10bin": 0.0657,
+      "vn_test_macro_roc_auc": 0.8017,
+      "vn_test_macro_pr_auc": 0.5181,
+      "vn_test_macro_f1": 0.4423,
+      "vn_test_mean_brier": 0.1191,
+      "vn_test_ece_10bin": 0.073,
+      "artifact_size_mb": 0.7568,
+      "load_time_ms": 102.04,
+      "inference_ms_per_req": 5.767
     },
     {
       "model": "xgboost_compact",
-      "test_macro_roc_auc": 0.8686,
-      "test_macro_pr_auc": 0.5881,
-      "test_macro_f1": 0.5607,
-      "test_mean_brier": 0.0793,
-      "test_ece_10bin": 0.0155,
-      "vn_test_macro_roc_auc": 0.8827,
-      "vn_test_macro_pr_auc": 0.7268,
-      "vn_test_macro_f1": 0.6982,
-      "vn_test_mean_brier": 0.0659,
-      "vn_test_ece_10bin": 0.0299,
-      "artifact_size_mb": 1.1733,
-      "load_time_ms": 76.9,
-      "inference_ms_per_req": 11.467
+      "test_macro_roc_auc": 0.8446,
+      "test_macro_pr_auc": 0.5276,
+      "test_macro_f1": 0.4573,
+      "test_mean_brier": 0.107,
+      "test_ece_10bin": 0.0564,
+      "vn_test_macro_roc_auc": 0.8104,
+      "vn_test_macro_pr_auc": 0.5314,
+      "vn_test_macro_f1": 0.4518,
+      "vn_test_mean_brier": 0.1207,
+      "vn_test_ece_10bin": 0.0652,
+      "artifact_size_mb": 0.9525,
+      "load_time_ms": 138.14,
+      "inference_ms_per_req": 12.054
     }
   ],
   "citations": {
@@ -573,5 +511,222 @@
       "url": "https://geodata.ucdavis.edu/climate/worldclim/2_1/base"
     }
   },
-  "elapsed_seconds": 136.16
+  "train_val_test_summary": [
+    {
+      "group": "all",
+      "n_crops_group": 29,
+      "n_crops_evaluated": 29,
+      "split": "train",
+      "macro_roc_auc": 0.9564,
+      "macro_pr_auc": 0.7594,
+      "macro_f1": 0.6694,
+      "mean_brier": 0.0451,
+      "ece_10bin": 0.0217
+    },
+    {
+      "group": "all",
+      "n_crops_group": 29,
+      "n_crops_evaluated": 29,
+      "split": "val",
+      "macro_roc_auc": 0.8866,
+      "macro_pr_auc": 0.5309,
+      "macro_f1": 0.5471,
+      "mean_brier": 0.0612,
+      "ece_10bin": 0.0079
+    },
+    {
+      "group": "all",
+      "n_crops_group": 29,
+      "n_crops_evaluated": 29,
+      "split": "test",
+      "macro_roc_auc": 0.8446,
+      "macro_pr_auc": 0.5276,
+      "macro_f1": 0.4573,
+      "mean_brier": 0.107,
+      "ece_10bin": 0.0564
+    },
+    {
+      "group": "all",
+      "n_crops_group": 29,
+      "n_crops_evaluated": 27,
+      "split": "vn_test",
+      "macro_roc_auc": 0.8104,
+      "macro_pr_auc": 0.5314,
+      "macro_f1": 0.4518,
+      "mean_brier": 0.1207,
+      "ece_10bin": 0.0652
+    },
+    {
+      "group": "cropgrids",
+      "n_crops_group": 24,
+      "n_crops_evaluated": 24,
+      "split": "train",
+      "macro_roc_auc": 0.9648,
+      "macro_pr_auc": 0.7793,
+      "macro_f1": 0.6839,
+      "mean_brier": 0.0403,
+      "ece_10bin": 0.0217
+    },
+    {
+      "group": "cropgrids",
+      "n_crops_group": 24,
+      "n_crops_evaluated": 24,
+      "split": "val",
+      "macro_roc_auc": 0.9099,
+      "macro_pr_auc": 0.5627,
+      "macro_f1": 0.5725,
+      "mean_brier": 0.0568,
+      "ece_10bin": 0.0083
+    },
+    {
+      "group": "cropgrids",
+      "n_crops_group": 24,
+      "n_crops_evaluated": 24,
+      "split": "test",
+      "macro_roc_auc": 0.8456,
+      "macro_pr_auc": 0.5627,
+      "macro_f1": 0.4788,
+      "mean_brier": 0.113,
+      "ece_10bin": 0.0576
+    },
+    {
+      "group": "cropgrids",
+      "n_crops_group": 24,
+      "n_crops_evaluated": 24,
+      "split": "vn_test",
+      "macro_roc_auc": 0.8359,
+      "macro_pr_auc": 0.5439,
+      "macro_f1": 0.4503,
+      "mean_brier": 0.1218,
+      "ece_10bin": 0.0652
+    },
+    {
+      "group": "gbif",
+      "n_crops_group": 5,
+      "n_crops_evaluated": 5,
+      "split": "train",
+      "macro_roc_auc": 0.9158,
+      "macro_pr_auc": 0.6637,
+      "macro_f1": 0.6002,
+      "mean_brier": 0.0681,
+      "ece_10bin": 0.0233
+    },
+    {
+      "group": "gbif",
+      "n_crops_group": 5,
+      "n_crops_evaluated": 5,
+      "split": "val",
+      "macro_roc_auc": 0.7747,
+      "macro_pr_auc": 0.3785,
+      "macro_f1": 0.425,
+      "mean_brier": 0.0827,
+      "ece_10bin": 0.0144
+    },
+    {
+      "group": "gbif",
+      "n_crops_group": 5,
+      "n_crops_evaluated": 5,
+      "split": "test",
+      "macro_roc_auc": 0.8398,
+      "macro_pr_auc": 0.3593,
+      "macro_f1": 0.3538,
+      "mean_brier": 0.0785,
+      "ece_10bin": 0.0137
+    },
+    {
+      "group": "gbif",
+      "n_crops_group": 5,
+      "n_crops_evaluated": 3,
+      "split": "vn_test",
+      "macro_roc_auc": 0.6062,
+      "macro_pr_auc": 0.4318,
+      "macro_f1": 0.4639,
+      "mean_brier": 0.1156,
+      "ece_10bin": 0.0845
+    }
+  ],
+  "spatial_5fold_cv": {
+    "n_folds": 5,
+    "cv5_macro_roc_auc_mean": 0.862,
+    "cv5_macro_roc_auc_std": 0.0219,
+    "cv5_macro_pr_auc_mean": 0.4849,
+    "cv5_macro_pr_auc_std": 0.0641,
+    "cv5_macro_f1_mean": 0.4442,
+    "cv5_macro_f1_std": 0.0539,
+    "cv5_mean_brier_mean": 0.077,
+    "cv5_mean_brier_std": 0.0086,
+    "cv5_cg_macro_roc_auc_mean": 0.8683,
+    "cv5_cg_macro_roc_auc_std": 0.0282,
+    "cv5_gbif_macro_roc_auc_mean": 0.8316,
+    "cv5_gbif_macro_roc_auc_std": 0.0102,
+    "folds": [
+      {
+        "fold": 1,
+        "n_train": 36256,
+        "n_val": 5572,
+        "n_test": 10457,
+        "macro_roc_auc": 0.8393,
+        "macro_pr_auc": 0.4024,
+        "macro_f1": 0.3876,
+        "mean_brier": 0.0756,
+        "cg_macro_roc_auc": 0.8399,
+        "gbif_macro_roc_auc": 0.8366
+      },
+      {
+        "fold": 2,
+        "n_train": 36477,
+        "n_val": 5351,
+        "n_test": 10457,
+        "macro_roc_auc": 0.84,
+        "macro_pr_auc": 0.415,
+        "macro_f1": 0.3928,
+        "mean_brier": 0.0702,
+        "cg_macro_roc_auc": 0.8393,
+        "gbif_macro_roc_auc": 0.8433
+      },
+      {
+        "fold": 3,
+        "n_train": 36494,
+        "n_val": 5334,
+        "n_test": 10457,
+        "macro_roc_auc": 0.8811,
+        "macro_pr_auc": 0.5627,
+        "macro_f1": 0.5234,
+        "mean_brier": 0.0778,
+        "cg_macro_roc_auc": 0.895,
+        "gbif_macro_roc_auc": 0.8143
+      },
+      {
+        "fold": 4,
+        "n_train": 36263,
+        "n_val": 5565,
+        "n_test": 10457,
+        "macro_roc_auc": 0.8937,
+        "macro_pr_auc": 0.5219,
+        "macro_f1": 0.4901,
+        "mean_brier": 0.0686,
+        "cg_macro_roc_auc": 0.9077,
+        "gbif_macro_roc_auc": 0.8264
+      },
+      {
+        "fold": 5,
+        "n_train": 35090,
+        "n_val": 6738,
+        "n_test": 10457,
+        "macro_roc_auc": 0.8559,
+        "macro_pr_auc": 0.5225,
+        "macro_f1": 0.427,
+        "mean_brier": 0.0929,
+        "cg_macro_roc_auc": 0.8597,
+        "gbif_macro_roc_auc": 0.8375
+      }
+    ]
+  },
+  "early_stopping_summary": {
+    "n_fitted_crops": 29,
+    "avg_best_iteration_all": 134.66,
+    "avg_best_iteration_cropgrids": 134.5,
+    "avg_best_iteration_gbif": 135.4
+  },
+  "elapsed_seconds": 271.72
 }

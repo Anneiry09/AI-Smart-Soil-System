@@ -397,6 +397,7 @@ def fetch_cropgrids_sea(
     raw_dir: Path,
     min_harv_area_ha: float = 5.0,
     overwrite: bool = False,
+    adaptive_p90_cap: bool = True,
 ) -> pd.DataFrame:
     """Selectively fetch CROPGRIDS v1.08 NetCDF files and assemble active cropland labels in bbox."""
     cg_crops = [entry for entry in crops_cfg if entry.get("cropgrids_name")]
@@ -454,9 +455,16 @@ def fetch_cropgrids_sea(
         "cell_lat": np.round(lat_grid[active_mask], 4),
         "total_cropland_ha": total_cropland[active_mask].astype(np.float32),
     }
+    base_thr = float(min_harv_area_ha)
     for crop_id, _, _ in crop_paths:
         harv_vals = crop_arrays[crop_id][active_mask].astype(np.float32)
-        data[crop_id] = (harv_vals >= float(min_harv_area_ha)).astype(np.int8)
+        if adaptive_p90_cap and base_thr > 5.0:
+            nz = harv_vals[harv_vals > 0.0]
+            p90 = float(np.percentile(nz, 90)) if nz.size > 0 else 5.0
+            eff_thr = max(5.0, min(base_thr, p90))
+        else:
+            eff_thr = base_thr
+        data[crop_id] = (harv_vals >= eff_thr).astype(np.int8)
         data[f"harv_{crop_id}"] = harv_vals
 
     return pd.DataFrame(data)

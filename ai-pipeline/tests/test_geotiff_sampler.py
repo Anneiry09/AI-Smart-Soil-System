@@ -11,17 +11,15 @@ from src.common.http_client import download_file
 
 AI_PIPELINE_ROOT = Path(__file__).resolve().parents[1]
 
-EXPECTED_CROPGRIDS_30 = {
+EXPECTED_CROPGRIDS_24 = {
     "rice",
     "maize",
     "rubber",
-    "coffee",
     "cassava",
     "cashew",
     "sugarcane",
     "groundnut",
     "coconut",
-    "bean",
     "banana",
     "sweetpotato",
     "tea",
@@ -32,29 +30,20 @@ EXPECTED_CROPGRIDS_30 = {
     "orange",
     "watermelon",
     "grapefruitetc",
-    "soybean",
     "pimento",
     "pineapple",
     "cabbage",
-    "sesame",
     "potato",
     "cauliflower",
-    "aniseetc",
-    "grape",
     "cucumberetc",
 }
 
-EXPECTED_GBIF_10 = {
-    "durian",
-    "dragon_fruit",
+EXPECTED_GBIF_5 = {
+    "coffee_arabica",
+    "coffee_robusta",
     "avocado",
-    "lychee",
-    "longan",
-    "jackfruit",
-    "strawberry",
-    "rambutan",
-    "mangosteen",
-    "melaleuca",
+    "dragon_fruit",
+    "durian",
 }
 
 
@@ -311,11 +300,17 @@ def test_configs_valid_schema() -> None:
     regions = json.loads(regions_path.read_text(encoding="utf-8"))
     assert regions["SEA_TRAIN"] == [92.0, -10.0, 126.0, 26.0]
     assert regions["VN_CORE"] == [102.0, 8.0, 110.0, 24.0]
+    assert regions["TROPICAL_BELT"] == [-115.0, -25.0, 155.0, 30.0]
+    assert regions["TROPICAL_SOIL_TILES"] == {
+        "americas": [-115.0, -25.0, -35.0, 30.0],
+        "africa": [-20.0, -25.0, 55.0, 25.0],
+        "asia_pacific": [65.0, -20.0, 155.0, 30.0],
+    }
     assert regions["GRID_RES_DEG"] == 0.05
 
     crops = json.loads(crops_path.read_text(encoding="utf-8"))
     assert isinstance(crops, list)
-    assert len(crops) == 40
+    assert len(crops) == 29
 
     required_keys = {
         "crop_id",
@@ -328,12 +323,13 @@ def test_configs_valid_schema() -> None:
     }
 
     crop_ids = [c["crop_id"] for c in crops]
-    assert len(set(crop_ids)) == 40
+    assert len(set(crop_ids)) == 29
 
     cropgrids_crops = []
     gbif_crops = []
+    by_id = {}
     for crop in crops:
-        assert set(crop.keys()) == required_keys
+        assert required_keys.issubset(set(crop.keys()))
         assert isinstance(crop["crop_id"], str) and crop["crop_id"]
         assert isinstance(crop["name_vi"], str) and crop["name_vi"]
         assert isinstance(crop["group"], str) and crop["group"]
@@ -341,15 +337,22 @@ def test_configs_valid_schema() -> None:
         assert isinstance(crop["gbif_synonyms"], list)
         assert all(isinstance(s, str) for s in crop["gbif_synonyms"])
         assert crop["label_strategy"] in {"cropgrids", "gbif", "both"}
+        by_id[crop["crop_id"]] = crop
 
         if crop["label_strategy"] == "cropgrids":
             assert isinstance(crop["cropgrids_name"], str) and crop["cropgrids_name"]
             cropgrids_crops.append(crop)
         elif crop["label_strategy"] == "gbif":
             assert crop["cropgrids_name"] is None
+            assert crop.get("gbif_scope") == "tropical_belt"
             gbif_crops.append(crop)
 
-    assert len(cropgrids_crops) == 30
-    assert len(gbif_crops) == 10
-    assert {c["cropgrids_name"] for c in cropgrids_crops} == EXPECTED_CROPGRIDS_30
-    assert {c["crop_id"] for c in gbif_crops} == EXPECTED_GBIF_10
+    assert len(cropgrids_crops) == 24
+    assert len(gbif_crops) == 5
+    assert {c["cropgrids_name"] for c in cropgrids_crops} == EXPECTED_CROPGRIDS_24
+    assert {c["crop_id"] for c in gbif_crops} == EXPECTED_GBIF_5
+    assert by_id["coffee_arabica"]["scientific_name"] == "Coffea arabica"
+    assert by_id["coffee_robusta"]["scientific_name"] == "Coffea canephora"
+    assert "Coffea robusta" in by_id["coffee_robusta"]["gbif_synonyms"]
+    assert by_id["dragon_fruit"]["scientific_name"] == "Selenicereus undatus"
+    assert "Hylocereus undatus" in by_id["dragon_fruit"]["gbif_synonyms"]

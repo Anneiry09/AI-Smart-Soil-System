@@ -15,7 +15,9 @@ from src.crop_sdm.fetch_soilgrids import (
     SOILGRIDS_COL_MAP,
     combine_topsoil_depths,
     fetch_soilgrids_sea,
+    fetch_soilgrids_tiles,
     sample_environment_features,
+    sample_environment_features_multi_tile,
 )
 from src.crop_sdm.fetch_worldclim import (
     WORLDCLIM_BIO_IDS,
@@ -339,3 +341,167 @@ def test_sample_environment_features_returns_exact_17_columns_and_masks_ocean(tm
         "soil_bdod_gcm3",
     ]:
         assert np.isnan(df.loc[1, soil_col]), f"Expected NaN for ocean pixel in {soil_col}"
+
+
+def test_worldclim_clips_tropical_belt_reusing_cached_zip(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw"
+    clipped_dir = tmp_path / "clipped_tropical"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+
+    # Create cached global-like zips spanning [-120, 160] x [-30, 35] at 5-deg pixels (13 rows x 56 cols)
+    with zipfile.ZipFile(raw_dir / "wc2.1_5m_bio.zip", "w") as zf:
+        for k in range(1, 20):
+            tif_tmp = tmp_path / f"wc2.1_5m_bio_{k}.tif"
+            arr = np.full((13, 56), float(k * 10), dtype=np.float32)
+            _write_geotiff(
+                tif_tmp,
+                arr,
+                lon0=-120.0,
+                lat0=35.0,
+                scale_x=5.0,
+                scale_y=5.0,
+                nodata="-9999",
+                mode="F",
+            )
+            zf.write(tif_tmp, arcname=f"wc2.1_5m_bio_{k}.tif")
+            tif_tmp.unlink()
+
+    with zipfile.ZipFile(raw_dir / "wc2.1_5m_elev.zip", "w") as zf:
+        elev_tmp = tmp_path / "wc2.1_5m_elev.tif"
+        arr_e = np.full((13, 56), 1234.0, dtype=np.float32)
+        _write_geotiff(
+            elev_tmp,
+            arr_e,
+            lon0=-120.0,
+            lat0=35.0,
+            scale_x=5.0,
+            scale_y=5.0,
+            nodata="-9999",
+            mode="F",
+        )
+        zf.write(elev_tmp, arcname="wc2.1_5m_elev.tif")
+        elev_tmp.unlink()
+
+    tropical_bbox = (-115.0, -25.0, 155.0, 30.0)
+    with patch("src.crop_sdm.fetch_worldclim.download_file") as mock_dl:
+        mock_dl.side_effect = lambda url, dest, **kw: Path(dest)
+        out = fetch_worldclim_sea(
+            raw_dir=raw_dir,
+            clipped_dir=clipped_dir,
+            bbox=tropical_bbox,
+            resolution="5m",
+            region_tag="tropical",
+        )
+        assert mock_dl.call_count == 2
+
+    assert out["bio1"] == clipped_dir / "bio1_5m_tropical.tif"
+    assert out["elev_m"] == clipped_dir / "elev_m_5m_tropical.tif"
+    r_bio1 = GeoTiffRaster.from_file(out["bio1"])
+    # Points in Americas (-75, 5), Africa (36, -1), SEA (108, 12) all sampled cleanly
+    vals = r_bio1.sample(np.array([-75.0, 36.0, 108.0]), np.array([5.0, -1.0, 12.0]))
+    np.testing.assert_allclose(vals, np.array([10.0, 10.0, 10.0]))
+
+
+def test_fetch_soilgrids_tiles_and_sample_multi_tile(tmp_path: Path) -> None:
+    # Build synthetic WorldClim covering global tropical belt [-115, 155] x [-25, 30]
+    wc_dir = tmp_path / "wc"
+    wc_tifs: dict[str, Path] = {}
+    for key in [f"bio{k}" for k in WORLDCLIM_BIO_IDS] + ["elev_m"]:
+        arr = np.full((6, 27), 22.0, dtype=np.float32)
+        wc_tifs[key] = _write_geotiff(
+            wc_dir / f"{key}.tif",
+            arr,
+            lon0=-115.0,
+            lat0=35.0,
+            scale_x=10.0,
+            scale_y=10.0,
+            nodata="-9999",
+            mode="F",
+        )
+
+    def _make_sg_tile(
+        tile_dir: Path,
+        lon0: float,
+        lat0: float,
+        sx: float,
+        sy: float,
+        ph_grid: np.ndarray,
+    ) -> dict[str, Path]:
+        tifs: dict[str, Path] = {}
+        for prop in SOILGRIDS_COL_MAP:
+            arr = ph_grid.copy() if prop == "phh2o" else np.full_like(ph_grid, 25.0)
+            tifs[prop] = _write_geotiff(
+                tile_dir / f"{prop}.tif",
+                arr,
+                lon0=lon0,
+                lat0=lat0,
+                scale_x=sx,
+                scale_y=sy,
+                nodata="-9999",
+                mode="F",
+            )
+        return tifs
+
+    # SEA tile [92, 126] x [-10, 26]: left half land (pH=5.5), right half ocean (-9999)
+    sea_tifs = _make_sg_tile(
+        tmp_path / "sg_sea",
+        lon0=92.0,
+        lat0=26.0,
+        sx=17.0,
+        sy=36.0,
+        ph_grid=np.array([[5.5, -9999.0]], dtype=np.float32),
+    )
+    # Americas tile [-115, -35] x [-25, 30]: pH=6.4
+    americas_tifs = _make_sg_tile(
+        tmp_path / "sg_am",
+        lon0=-115.0,
+        lat0=30.0,
+        sx=80.0,
+        sy=55.0,
+        ph_grid=np.array([[6.4]], dtype=np.float32),
+    )
+    # Asia-Pacific tile [65, 155] x [-20, 30]: pH=7.1 everywhere (must NOT overwrite SEA ocean!)
+    apac_tifs = _make_sg_tile(
+        tmp_path / "sg_apac",
+        lon0=65.0,
+        lat0=30.0,
+        sx=90.0,
+        sy=50.0,
+        ph_grid=np.array([[7.1]], dtype=np.float32),
+    )
+
+    lons = np.array([100.0, 120.0, -75.0, 77.0])  # SEA land, SEA ocean, Colombia, India (APAC outside SEA)
+    lats = np.array([12.0, 12.0, 5.0, 15.0])
+
+    df = sample_environment_features_multi_tile(
+        lons=lons,
+        lats=lats,
+        worldclim_tifs=wc_tifs,
+        sea_soilgrids_tifs=sea_tifs,
+        tropical_soilgrids_tiles={"americas": americas_tifs, "asia_pacific": apac_tifs},
+        sea_bbox=(92.0, -10.0, 126.0, 26.0),
+    )
+
+    assert list(df.columns) == ENV_FEATURE_COLS
+    assert df.loc[0, "soil_ph"] == pytest.approx(5.5, abs=1e-5)  # SEA high-res land
+    assert np.isnan(df.loc[1, "soil_ph"])  # SEA ocean stays NaN (not leaked from APAC!)
+    assert np.isnan(df.loc[1, "soil_clay_pct"])
+    assert df.loc[2, "soil_ph"] == pytest.approx(6.4, abs=1e-5)  # Americas tile
+    assert df.loc[3, "soil_ph"] == pytest.approx(7.1, abs=1e-5)  # APAC outside SEA
+
+    # Verify fetch_soilgrids_tiles delegates cleanly per tile
+    with patch("src.crop_sdm.fetch_soilgrids.fetch_soilgrids_sea") as mock_fetch:
+        mock_fetch.side_effect = lambda out_dir, bbox, width, height, **kw: {
+            "phh2o": Path(out_dir) / "phh2o.tif"
+        }
+        tiles_out = fetch_soilgrids_tiles(
+            out_dir=tmp_path / "tiles_out",
+            tiles={
+                "americas": (-115.0, -25.0, -35.0, 30.0),
+                "africa": (-20.0, -25.0, 55.0, 25.0),
+            },
+            width=400,
+            height=300,
+        )
+        assert mock_fetch.call_count == 2
+        assert set(tiles_out.keys()) == {"americas", "africa"}

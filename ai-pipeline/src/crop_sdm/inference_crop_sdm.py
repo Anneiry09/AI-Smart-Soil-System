@@ -56,7 +56,7 @@ class CropSDMModel:
         feature_cols = list(meta["feature_cols"])
         train_medians = {str(k): float(v) for k, v in meta["train_medians"].items()}
         crops = list(meta["crops"])
-        model_version = str(meta.get("model_version", "crop-sdm-v1.0"))
+        model_version = str(meta.get("model_version", "crop-sdm-v1.1"))
 
         if backend == "xgboost":
             zip_path = artifact_dir / XGB_BUNDLE_FILENAME
@@ -188,7 +188,13 @@ class CropSDMModel:
         env_features: dict[str, float],
         top_k: int = 5,
         ph_override: float | None = None,
+        rank_by: str = "suitability",
     ) -> list[dict[str, Any]]:
+        if rank_by not in {"suitability", "probability"}:
+            raise ValueError(
+                f"Unsupported rank_by {rank_by!r}; expected 'suitability' or 'probability'"
+            )
+
         row = dict(env_features)
         if ph_override is not None:
             row["soil_ph"] = float(ph_override)
@@ -196,16 +202,27 @@ class CropSDMModel:
         proba_df = self.predict_proba(pd.DataFrame([row]))
         prob_row = proba_df.iloc[0]
 
-        ranked_cids = sorted(
-            self.crop_ids,
-            key=lambda cid: (-float(prob_row[cid]), cid),
-        )
-
-        limit = max(0, min(int(top_k), len(ranked_cids)))
-        results: list[dict[str, Any]] = []
-        for rank_idx, cid in enumerate(ranked_cids[:limit], start=1):
+        scored: list[tuple[str, float, float, float, float]] = []
+        for cid in self.crop_ids:
             meta = self.crop_meta[cid]
             prob = float(prob_row[cid])
+            prior = float(meta.get("train_prior", meta.get("fallback_prob", 0.0)))
+            denom = prob + prior
+            suitability = (prob / denom) if denom > 0.0 else 0.0
+            lift = prob / max(prior, 1e-4)
+            scored.append((cid, prob, suitability, lift, prior))
+
+        if rank_by == "suitability":
+            scored.sort(key=lambda t: (-t[2], -t[1], t[0]))
+        else:
+            scored.sort(key=lambda t: (-t[1], t[0]))
+
+        limit = max(0, min(int(top_k), len(scored)))
+        results: list[dict[str, Any]] = []
+        for rank_idx, (cid, prob, suitability, lift, prior) in enumerate(
+            scored[:limit], start=1
+        ):
+            meta = self.crop_meta[cid]
             threshold = float(self.thresholds.get(cid, 0.5))
             label_source = str(
                 meta.get("label_source") or meta.get("label_strategy", "unknown")
@@ -218,6 +235,9 @@ class CropSDMModel:
                     "group": str(meta.get("group", "unknown")),
                     "label_source": label_source,
                     "probability": round(prob, 6),
+                    "suitability_score": round(suitability, 6),
+                    "ecological_lift": round(lift, 4),
+                    "prior": round(prior, 6),
                     "threshold": round(threshold, 4),
                     "recommended": bool(prob >= threshold),
                 }
