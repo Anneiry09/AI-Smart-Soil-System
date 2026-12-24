@@ -251,3 +251,79 @@ def test_spatial_split_supports_unlabeled_and_missing_coords_fallback() -> None:
         + audit_row_fb["n_rows_test"]
         == 24
     )
+
+
+def test_two_pass_prevents_train_starvation_for_overlapping_rare_crops() -> None:
+    rows = []
+    # 12 blocks (10 rows each = 120 rows; target val/test = 18 rows -> fits 2 blocks each)
+    for b in range(12):
+        lon_b = 100.0 + 2.0 * (b % 4)
+        lat_b = 10.0 + 2.0 * (b // 4)
+        for k in range(10):
+            rows.append(
+                {
+                    "lon": lon_b + 0.1 * (k + 1),
+                    "lat": lat_b + 0.1 * (k + 1),
+                    "crop_a": 1 if b in (0, 1, 2) else 0,
+                    "crop_b": 1 if b in (3, 4, 5) else 0,
+                    "crop_c": 1 if b in (1, 2, 4) else 0,
+                }
+            )
+    df = pd.DataFrame(rows)
+
+    for seed in range(30):
+        _, audit = split_by_spatial_blocks(
+            df,
+            label_cols=["crop_a", "crop_b", "crop_c"],
+            block_deg=2.0,
+            ratios=(0.70, 0.15, 0.15),
+            seed=seed,
+        )
+        assert audit["zero_block_overlap"] is True
+        for crop in ("crop_a", "crop_b", "crop_c"):
+            assert audit["per_label_counts"][crop]["train"] > 0, (
+                f"{crop} had 0 train positives for seed={seed}"
+            )
+
+
+def test_assign_spatial_blocks_handles_negative_and_fractional_block_deg() -> None:
+    neg_blocks = assign_spatial_blocks(
+        np.array([-5.5, -0.1]),
+        np.array([-0.1, -5.5]),
+        block_deg=2.0,
+    )
+    assert list(neg_blocks) == ["B_-6_-2", "B_-2_-6"]
+
+    frac_blocks = assign_spatial_blocks(
+        np.array([100.1, 100.6, -0.1]),
+        np.array([10.1, 10.6, 0.1]),
+        block_deg=0.5,
+    )
+    assert frac_blocks[0] != frac_blocks[1]
+    assert list(frac_blocks) == ["B_100_10", "B_100.5_10.5", "B_-0.5_0"]
+
+
+def test_duplicate_index_nan_coords_uses_positional_fallback_ids() -> None:
+    df = pd.DataFrame(
+        {
+            "lon": [np.nan] * 6,
+            "lat": [np.nan] * 6,
+        },
+        index=[0, 0, 0, 1, 1, 1],
+    )
+
+    splits, audit = split_by_spatial_blocks(
+        df,
+        label_cols=None,
+        block_deg=2.0,
+        ratios=(0.70, 0.15, 0.15),
+        seed=42,
+        fallback_group_col=None,
+    )
+
+    assert splits.index.equals(df.index)
+    assert audit["zero_block_overlap"] is True
+    assert audit["n_blocks_total"] == 6
+    assert (
+        audit["n_rows_train"] + audit["n_rows_val"] + audit["n_rows_test"] == 6
+    )

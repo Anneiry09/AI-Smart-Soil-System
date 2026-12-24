@@ -28,11 +28,23 @@ def assign_spatial_blocks(
     blocks = np.full(lons_arr.shape, UNKNOWN_BLOCK_ID, dtype=object)
     finite = np.isfinite(lons_arr) & np.isfinite(lats_arr)
     if np.any(finite):
-        lon_bins = (np.floor(lons_arr[finite] / block_deg) * block_deg).astype(np.int64)
-        lat_bins = (np.floor(lats_arr[finite] / block_deg) * block_deg).astype(np.int64)
-        blocks[finite] = [
-            f"B_{int(lon_b)}_{int(lat_b)}" for lon_b, lat_b in zip(lon_bins, lat_bins)
-        ]
+        lon_idx = np.floor(lons_arr[finite] / block_deg).astype(np.int64)
+        lat_idx = np.floor(lats_arr[finite] / block_deg).astype(np.int64)
+        if float(block_deg).is_integer():
+            step = int(block_deg)
+            blocks[finite] = [
+                f"B_{int(lx) * step}_{int(ly) * step}"
+                for lx, ly in zip(lon_idx, lat_idx)
+            ]
+        else:
+            edge_lons = np.round(lon_idx * block_deg, 6)
+            edge_lats = np.round(lat_idx * block_deg, 6)
+            formatted: list[str] = []
+            for ex, ey in zip(edge_lons, edge_lats):
+                fx = 0.0 if ex == 0.0 else float(ex)
+                fy = 0.0 if ey == 0.0 else float(ey)
+                formatted.append(f"B_{fx:g}_{fy:g}")
+            blocks[finite] = formatted
     return blocks
 
 
@@ -64,10 +76,10 @@ def _resolve_group_ids(
             if pd.notna(val):
                 group_ids[pos] = f"G_{val}"
             else:
-                group_ids[pos] = f"ROW_{df.index[pos]}"
+                group_ids[pos] = f"ROW_{int(pos)}"
     else:
         for pos in unknown_positions:
-            group_ids[pos] = f"ROW_{df.index[pos]}"
+            group_ids[pos] = f"ROW_{int(pos)}"
 
     return group_ids
 
@@ -132,9 +144,24 @@ def split_by_spatial_blocks(
             label_cols, key=lambda c: (len(pos_blocks_by_label[c]), c)
         )
 
+        # Pass 1: guarantee at least one train block for every label with positives
+        if "train" in active_splits:
+            for col in ordered_labels:
+                pos_blocks = pos_blocks_by_label[col]
+                if not pos_blocks:
+                    continue
+                if any(block_to_split.get(b) == "train" for b in pos_blocks):
+                    continue
+                unassigned = [b for b in pos_blocks if b not in block_to_split]
+                if not unassigned:
+                    continue
+                chosen = unassigned[int(rng.integers(len(unassigned)))]
+                _assign(chosen, "train")
+
+        # Pass 2: assign val/test blocks for labels with >= 3 positive blocks
         for col in ordered_labels:
             pos_blocks = pos_blocks_by_label[col]
-            if not pos_blocks:
+            if len(pos_blocks) < 3:
                 continue
 
             assigned_splits = {
@@ -147,24 +174,15 @@ def split_by_spatial_blocks(
             order = rng.permutation(len(unassigned))
             unassigned = [unassigned[int(i)] for i in order]
 
-            if (
-                "train" not in assigned_splits
-                and "train" in active_splits
-                and unassigned
-            ):
-                _assign(unassigned.pop(0), "train")
-                assigned_splits.add("train")
-
-            if len(pos_blocks) >= 3:
-                for eval_split in ("val", "test"):
-                    if (
-                        eval_split not in assigned_splits
-                        and eval_split in active_splits
-                        and unassigned
-                        and current_rows[eval_split] < target_rows[eval_split]
-                    ):
-                        _assign(unassigned.pop(0), eval_split)
-                        assigned_splits.add(eval_split)
+            for eval_split in ("val", "test"):
+                if (
+                    eval_split not in assigned_splits
+                    and eval_split in active_splits
+                    and unassigned
+                    and current_rows[eval_split] < target_rows[eval_split]
+                ):
+                    _assign(unassigned.pop(0), eval_split)
+                    assigned_splits.add(eval_split)
 
     remaining = [b for b in all_blocks if b not in block_to_split]
     if remaining:
