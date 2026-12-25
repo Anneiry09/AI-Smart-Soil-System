@@ -139,8 +139,9 @@ def _create_mock_processed_data(data_dir: Path, seed: int = 42) -> Path:
             cec = float(6.0 + 0.35 * clay + 0.25 * soc + rng.normal(0.0, 1.2))
             ph = float(rng.uniform(4.8, 7.6))
             ec = float(rng.uniform(0.1, 1.8))
-            wp = float(np.clip(4.0 + 0.42 * clay + 0.12 * soc + rng.normal(0.0, 1.5), 3.0, 40.0))
-            fc = float(np.clip(wp + 8.0 + 0.15 * silt + 0.18 * soc + rng.normal(0.0, 1.5), wp + 3.0, 62.0))
+            bdod = float(np.clip(1.55 - 0.012 * soc - 0.003 * clay + rng.normal(0.0, 0.08), 0.75, 1.75))
+            wp = float(np.clip(4.0 + 0.42 * clay + 0.12 * soc - 2.0 * (bdod - 1.3) + rng.normal(0.0, 1.5), 3.0, 40.0))
+            fc = float(np.clip(wp + 8.0 + 0.15 * silt + 0.18 * soc - 4.0 * (bdod - 1.3) + rng.normal(0.0, 1.5), wp + 3.0, 62.0))
             tex = classify_usda_texture(clay, sand, silt)
             sq_rows.append(
                 {
@@ -162,6 +163,7 @@ def _create_mock_processed_data(data_dir: Path, seed: int = 42) -> Path:
                     "usda_texture": tex,
                     "soc_gkg": soc,
                     "cec_cmolkg": cec,
+                    "bdod_gcm3": bdod,
                     "fc_vol_pct": fc,
                     "wp_vol_pct": wp,
                     "awc_vol_pct": fc - wp,

@@ -22,6 +22,7 @@ CANONICAL_SQI_FEATURES: tuple[str, ...] = (
     "silt_pct",
     "soc_gkg",
     "cec_cmolkg",
+    "bdod_gcm3",
     "fc_vol_pct",
     "wp_vol_pct",
 )
@@ -53,6 +54,7 @@ CANONICAL_OUTPUT_COLS: tuple[str, ...] = (
     "usda_texture",
     "soc_gkg",
     "cec_cmolkg",
+    "bdod_gcm3",
     "fc_vol_pct",
     "wp_vol_pct",
     "awc_vol_pct",
@@ -482,6 +484,7 @@ def _harmonize_wosis(wosis_df: pd.DataFrame | None) -> pd.DataFrame:
     out["silt_pct"] = _series_num(src, "silt_pct")
     out["soc_gkg"] = _series_num(src, "soc_gkg")
     out["cec_cmolkg"] = _series_num(src, "cec_cmolkg")
+    out["bdod_gcm3"] = _series_num(src, "bdod_gcm3")
     out["fc_vol_pct"] = _series_num(src, "fc_vol_pct")
     out["wp_vol_pct"] = _series_num(src, "wp_vol_pct")
     return out

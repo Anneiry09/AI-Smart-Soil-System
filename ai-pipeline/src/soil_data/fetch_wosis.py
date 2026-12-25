@@ -10,6 +10,9 @@ Target layers and standardized output units:
 - ``soc_gkg`` (``ms:wosis_latest_orgc``): Soil organic carbon (``g/kg``).
 - ``cec_cmolkg`` (``ms:wosis_latest_cecph7``): Cation exchange capacity at pH 7
   (``cmol(c)/kg``).
+- ``bdod_gcm3`` (``ms:wosis_latest_bdfiod``): Fine-earth oven-dry bulk density
+  (``g/cm3``, matching SoilGrids ``bdod``). Values in ``cg/cm3`` (>10) or
+  ``kg/m3`` (>200) are normalized to ``g/cm3``.
 - ``fc_vol_pct`` (``ms:wosis_latest_wv0033``): Volumetric water content at -33 kPa
   (field capacity) in volumetric ``%`` (``cm3/100cm3``, 0..100). Values in
   ``cm3/cm3`` (0..1) are normalized by multiplying by 100.
@@ -45,6 +48,7 @@ WOSIS_LAYERS: dict[str, str] = {
     "silt_pct": "ms:wosis_latest_silt",
     "soc_gkg": "ms:wosis_latest_orgc",
     "cec_cmolkg": "ms:wosis_latest_cecph7",
+    "bdod_gcm3": "ms:wosis_latest_bdfiod",
     "fc_vol_pct": "ms:wosis_latest_wv0033",
     "wp_vol_pct": "ms:wosis_latest_wv1500",
 }
@@ -58,9 +62,16 @@ _WATER_RETENTION_TYPENAMES = {
     "ms:wosis_latest_wv0033",
     "ms:wosis_latest_wv1500",
 }
+_BDOD_TYPENAMES = {
+    "ms:wosis_latest_bdfiod",
+    "ms:wosis_latest_bdfi33",
+    "ms:wosis_latest_bdwsod",
+}
 
 _G_PER_KG_UNITS = {"g/kg", "gkg-1", "g/kg-1", "g.kg-1", "g*kg-1"}
 _FRACTION_VOL_UNITS = {"cm3/cm3", "cm3cm-3", "cm3.cm-3", "m3/m3", "m3m-3", "v/v"}
+_CG_PER_CM3_UNITS = {"cg/cm3", "cgcm-3", "cg.cm-3"}
+_KG_PER_M3_UNITS = {"kg/m3", "kgm-3", "kg.m-3"}
 
 _LAYER_OUTPUT_COLS = [
     "profile_id",
@@ -281,7 +292,70 @@ def _normalize_layer_units(df: pd.DataFrame, typename: str) -> pd.DataFrame:
                     p95,
                 )
 
+    elif typename in _BDOD_TYPENAMES:
+        kg_mask = units.isin(_KG_PER_M3_UNITS)
+        if kg_mask.any():
+            df.loc[kg_mask, "value"] = df.loc[kg_mask, "value"] / 1000.0
+        cg_mask = units.isin(_CG_PER_CM3_UNITS)
+        if cg_mask.any():
+            df.loc[cg_mask, "value"] = df.loc[cg_mask, "value"] / 100.0
+
+        unannotated_mask = units == ""
+        if unannotated_mask.any():
+            vals = df.loc[unannotated_mask, "value"]
+            p95 = float(vals.quantile(0.95))
+            if p95 > 200.0:
+                df.loc[unannotated_mask, "value"] = vals / 1000.0
+                logger.info(
+                    "Normalized %d unannotated %s rows from kg/m3 to g/cm3 (p95=%.1f).",
+                    int(unannotated_mask.sum()),
+                    typename,
+                    p95,
+                )
+            elif p95 > 10.0:
+                df.loc[unannotated_mask, "value"] = vals / 100.0
+                logger.info(
+                    "Normalized %d unannotated %s rows from cg/cm3 to g/cm3 (p95=%.1f).",
+                    int(unannotated_mask.sum()),
+                    typename,
+                    p95,
+                )
+
     return df
+
+
+def _build_topsoil_wfs_filter(bbox: tuple[float, float, float, float] | None) -> str:
+    """Build OGC FES 2.0 XML filter restricting horizons to topsoil (and optional lat,lon BBOX)."""
+    clauses: list[str] = []
+    if bbox is not None:
+        min_lon, min_lat, max_lon, max_lat = (float(v) for v in bbox)
+        clauses.append(
+            "<fes:BBOX>"
+            "<fes:ValueReference>geom</fes:ValueReference>"
+            '<gml:Envelope srsName="urn:ogc:def:crs:EPSG::4326">'
+            f"<gml:lowerCorner>{min_lat} {min_lon}</gml:lowerCorner>"
+            f"<gml:upperCorner>{max_lat} {max_lon}</gml:upperCorner>"
+            "</gml:Envelope>"
+            "</fes:BBOX>"
+        )
+    clauses.append(
+        "<fes:PropertyIsLessThanOrEqualTo>"
+        "<fes:ValueReference>upper_depth</fes:ValueReference>"
+        f"<fes:Literal>{int(_TOPSOIL_MAX_UPPER_CM)}</fes:Literal>"
+        "</fes:PropertyIsLessThanOrEqualTo>"
+    )
+    clauses.append(
+        "<fes:PropertyIsLessThanOrEqualTo>"
+        "<fes:ValueReference>lower_depth</fes:ValueReference>"
+        f"<fes:Literal>{int(_TOPSOIL_MAX_LOWER_CM)}</fes:Literal>"
+        "</fes:PropertyIsLessThanOrEqualTo>"
+    )
+    return (
+        '<fes:Filter xmlns:fes="http://www.opengis.net/fes/2.0" '
+        'xmlns:gml="http://www.opengis.net/gml/3.2">'
+        f"<fes:And>{''.join(clauses)}</fes:And>"
+        "</fes:Filter>"
+    )
 
 
 def _filter_topsoil_df(df: pd.DataFrame) -> pd.DataFrame:
@@ -321,6 +395,7 @@ def fetch_wosis_layer(
     max_records: int = 20000,
     timeout: float = 60.0,
     overwrite: bool = False,
+    server_topsoil_filter: bool = False,
 ) -> pd.DataFrame:
     """Fetch a WoSIS WFS 2.0.0 layer, filter topsoil horizons, normalize units, and cache CSV.
 
@@ -363,7 +438,10 @@ def fetch_wosis_layer(
 
     typename = WOSIS_LAYERS.get(layer_name, layer_name)
     bbox_param: str | None = None
-    if bbox is not None:
+    filter_param: str | None = None
+    if server_topsoil_filter:
+        filter_param = _build_topsoil_wfs_filter(bbox)
+    elif bbox is not None:
         min_lon, min_lat, max_lon, max_lat = (float(v) for v in bbox)
         bbox_param = f"{min_lat},{min_lon},{max_lat},{max_lon},urn:ogc:def:crs:EPSG::4326"
 
@@ -385,7 +463,9 @@ def fetch_wosis_layer(
                     "COUNT": count,
                     "STARTINDEX": start_index,
                 }
-                if bbox_param is not None:
+                if filter_param is not None:
+                    params["FILTER"] = filter_param
+                elif bbox_param is not None:
                     params["BBOX"] = bbox_param
 
                 payload = _request_json_with_retry(

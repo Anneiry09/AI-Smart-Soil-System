@@ -389,17 +389,17 @@ def _train_xgb_regressor(
     seed: int,
     X_val: np.ndarray | None = None,
     y_val: np.ndarray | None = None,
-    num_boost_round: int = 300,
+    num_boost_round: int = 400,
     early_stopping_rounds: int | None = 25,
 ) -> xgb.Booster:
     dtrain = xgb.DMatrix(X_train, label=y_train, feature_names=feature_names)
     params: dict[str, Any] = {
         "objective": "reg:squarederror",
-        "max_depth": 4,
-        "eta": 0.06,
+        "max_depth": 5,
+        "eta": 0.05,
         "subsample": 0.85,
         "colsample_bytree": 0.85,
-        "min_child_weight": 3.0,
+        "min_child_weight": 5.0,
         "reg_lambda": 2.0,
         "eval_metric": "rmse",
         "nthread": 1,
@@ -1156,8 +1156,32 @@ def _run_regression_task(
             )
         return out_agg
 
-    # Fit on Train and evaluate on held-out spatial Test
+    # Fit on Train and evaluate on held-out spatial Test (+ Southeast Asia regional test subset)
     rows: list[dict[str, Any]] = []
+    if "lon" in test_sub.columns and "lat" in test_sub.columns:
+        t_lon = pd.to_numeric(test_sub["lon"], errors="coerce").to_numpy(dtype=np.float64)
+        t_lat = pd.to_numeric(test_sub["lat"], errors="coerce").to_numpy(dtype=np.float64)
+        sea_mask = (
+            np.isfinite(t_lon)
+            & np.isfinite(t_lat)
+            & (t_lon >= 92.0)
+            & (t_lon <= 126.0)
+            & (t_lat >= -10.0)
+            & (t_lat <= 26.0)
+        )
+    else:
+        sea_mask = np.zeros(len(test_sub), dtype=bool)
+    n_sea_test = int(np.sum(sea_mask))
+
+    def _sea_metrics(y_pred_all: np.ndarray) -> dict[str, Any]:
+        if n_sea_test < 3:
+            return {"sea_test_n": n_sea_test, "sea_test_r2": float("nan"), "sea_test_mae": float("nan")}
+        ms = _safe_reg_metrics(y_test[sea_mask], y_pred_all[sea_mask])
+        return {
+            "sea_test_n": n_sea_test,
+            "sea_test_r2": round(ms["r2"], 6) if math.isfinite(ms["r2"]) else float("nan"),
+            "sea_test_mae": round(ms["mae"], 6),
+        }
 
     ridge = Pipeline([("scaler", StandardScaler()), ("reg", Ridge(alpha=1.0))])
     ridge.fit(X_train, y_train)
@@ -1175,13 +1199,14 @@ def _run_regression_task(
             "test_spearman": round(m_ridge["spearman"], 6)
             if math.isfinite(m_ridge["spearman"])
             else float("nan"),
+            **_sea_metrics(ridge_test_pred),
             **_agg_cv("ridge"),
         }
     )
 
     rf = RandomForestRegressor(
         n_estimators=200,
-        max_depth=10,
+        max_depth=12,
         min_samples_leaf=3,
         n_jobs=1,
         random_state=seed,
@@ -1201,6 +1226,7 @@ def _run_regression_task(
             "test_spearman": round(m_rf["spearman"], 6)
             if math.isfinite(m_rf["spearman"])
             else float("nan"),
+            **_sea_metrics(rf_test_pred),
             **_agg_cv("rf"),
         }
     )
@@ -1212,7 +1238,7 @@ def _run_regression_task(
         seed=seed,
         X_val=X_val if len(val_sub) >= 3 else None,
         y_val=y_val if len(val_sub) >= 3 else None,
-        num_boost_round=300,
+        num_boost_round=400,
         early_stopping_rounds=25,
     )
     xgb_test_pred = np.asarray(xgb_booster.inplace_predict(X_test), dtype=np.float64).ravel()
@@ -1230,6 +1256,7 @@ def _run_regression_task(
             "test_spearman": round(m_xgb["spearman"], 6)
             if math.isfinite(m_xgb["spearman"])
             else float("nan"),
+            **_sea_metrics(xgb_test_pred),
             **xgb_cv,
         }
     )
@@ -1253,6 +1280,7 @@ def _run_regression_task(
                 "test_spearman": round(m_tex["spearman"], 6)
                 if math.isfinite(m_tex["spearman"])
                 else float("nan"),
+                **_sea_metrics(tex_pred),
                 **_agg_cv("texture_median_baseline"),
             }
         )

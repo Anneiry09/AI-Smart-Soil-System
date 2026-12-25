@@ -18,7 +18,7 @@ from src.soil_data.build_soil_quality_dataset import (
     transform_data_driven_sqi,
 )
 
-MODEL_VERSION = "soil-guard-sqi-v1.0"
+MODEL_VERSION = "soil-guard-sqi-v1.1"
 SENSOR_GUARD_CLASSES: tuple[str, ...] = (
     "VALID_SOIL",
     "IN_AIR",
@@ -39,6 +39,7 @@ FIELD_SOIL_FEATURES: list[str] = [
     "silt_pct",
     "soc_gkg",
     "cec_cmolkg",
+    "bdod_gcm3",
 ]
 PEDOTRANSFER_FEATURES: list[str] = [
     "clay_pct",
@@ -47,7 +48,18 @@ PEDOTRANSFER_FEATURES: list[str] = [
     "soc_gkg",
     "cec_cmolkg",
     "ph_h2o",
+    "bdod_gcm3",
 ]
+
+_SOILGRIDS_ALIAS_MAP: dict[str, str] = {
+    "soil_ph": "ph_h2o",
+    "soil_clay_pct": "clay_pct",
+    "soil_sand_pct": "sand_pct",
+    "soil_silt_pct": "silt_pct",
+    "soil_soc_gkg": "soc_gkg",
+    "soil_cec_cmolkg": "cec_cmolkg",
+    "soil_bdod_gcm3": "bdod_gcm3",
+}
 
 DEFAULT_SQI_TIER_CUTOFFS: tuple[float, float] = (33.33, 66.67)
 
@@ -329,7 +341,12 @@ class SoilModel:
         row: dict[str, float] = {}
         for k, v in raw_dict.items():
             fval = _to_finite_float(v)
-            row[str(k)] = fval if fval is not None else float("nan")
+            val_num = fval if fval is not None else float("nan")
+            key_str = str(k)
+            row[key_str] = val_num
+            canonical = _SOILGRIDS_ALIAS_MAP.get(key_str)
+            if canonical is not None and (canonical not in row or not math.isfinite(row[canonical])):
+                row[canonical] = val_num
 
         usda_texture = classify_usda_texture(
             row.get("clay_pct", float("nan")),

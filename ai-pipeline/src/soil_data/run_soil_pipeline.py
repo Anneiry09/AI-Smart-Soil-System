@@ -62,6 +62,7 @@ def _load_or_fetch_wosis(
     page_size: int,
     max_records: int,
     skip_download: bool,
+    server_topsoil_filter: bool = False,
 ) -> pd.DataFrame:
     layer_dfs: dict[str, pd.DataFrame] = {}
 
@@ -86,6 +87,7 @@ def _load_or_fetch_wosis(
                     page_size=page_size,
                     max_records=max_records,
                     overwrite=False,
+                    server_topsoil_filter=server_topsoil_filter,
                 )
         return aggregate_wosis_topsoil(layer_dfs)
 
@@ -98,6 +100,7 @@ def _load_or_fetch_wosis(
             page_size=page_size,
             max_records=max_records,
             overwrite=False,
+            server_topsoil_filter=server_topsoil_filter,
         )
     return aggregate_wosis_topsoil(layer_dfs)
 
@@ -125,8 +128,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--wosis-region",
         choices=("SEA_TRAIN", "VN_CORE", "TROPICAL_BELT"),
-        default="SEA_TRAIN",
-        help="WoSIS geographic bounding box from config/regions.json (default: SEA_TRAIN).",
+        default=None,
+        help="WoSIS bounding box from config/regions.json (default: SEA_TRAIN for smoke, TROPICAL_BELT for full).",
     )
     parser.add_argument(
         "--out-dir",
@@ -145,7 +148,9 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
 
     t0 = time.perf_counter()
     regions = _load_regions(_AI_PIPELINE_ROOT)
-    wosis_region = getattr(args, "wosis_region", "SEA_TRAIN")
+    wosis_region = getattr(args, "wosis_region", None)
+    if wosis_region is None:
+        wosis_region = "SEA_TRAIN" if args.mode == "smoke" else "TROPICAL_BELT"
     wosis_bbox = tuple(float(v) for v in regions[wosis_region])
 
     raw_root = _AI_PIPELINE_ROOT / "data" / "raw"
@@ -158,14 +163,16 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         wosis_dir = raw_root / "wosis" / "smoke"
         wosis_page_size = 500
         wosis_max_records = 500
+        server_topsoil_filter = False
         default_out = _AI_PIPELINE_ROOT / "data" / "processed" / "smoke" / "soil_data"
     else:
         mendeley_datasets = FULL_MENDELEY_DATASETS
         wosis_dir = raw_root / "wosis" / (
             "full" if wosis_region == "SEA_TRAIN" else f"full_{wosis_region.lower()}"
         )
-        wosis_page_size = 2000
-        wosis_max_records = 20000
+        wosis_page_size = 5000 if wosis_region == "TROPICAL_BELT" else 2000
+        wosis_max_records = 100000 if wosis_region == "TROPICAL_BELT" else 20000
+        server_topsoil_filter = wosis_region == "TROPICAL_BELT"
         default_out = _AI_PIPELINE_ROOT / "data" / "processed" / "soil_data"
 
     out_dir = Path(args.out_dir) if args.out_dir is not None else default_out
@@ -202,13 +209,16 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         file=sys.stderr,
         flush=True,
     )
-    wosis_df = _load_or_fetch_wosis(
-        wosis_dir=wosis_dir,
-        bbox=wosis_bbox,
-        page_size=wosis_page_size,
-        max_records=wosis_max_records,
-        skip_download=bool(args.skip_download),
-    )
+    wosis_kwargs: dict[str, Any] = {
+        "wosis_dir": wosis_dir,
+        "bbox": wosis_bbox,
+        "page_size": wosis_page_size,
+        "max_records": wosis_max_records,
+        "skip_download": bool(args.skip_download),
+    }
+    if server_topsoil_filter:
+        wosis_kwargs["server_topsoil_filter"] = True
+    wosis_df = _load_or_fetch_wosis(**wosis_kwargs)
 
     print(
         f"[3/4] Building Sensor Guard batch dataset -> {out_dir}...",

@@ -67,9 +67,48 @@ def test_wosis_layers_registry_matches_expected_10_layers() -> None:
         "silt_pct": "ms:wosis_latest_silt",
         "soc_gkg": "ms:wosis_latest_orgc",
         "cec_cmolkg": "ms:wosis_latest_cecph7",
+        "bdod_gcm3": "ms:wosis_latest_bdfiod",
         "fc_vol_pct": "ms:wosis_latest_wv0033",
         "wp_vol_pct": "ms:wosis_latest_wv1500",
     }
+
+
+def test_wosis_server_topsoil_filter_and_bdod_unit_guard(tmp_path: Path) -> None:
+    observed: list[dict] = []
+    features = [
+        _make_feature(201, 1, 105.5, 10.2, 0.0, 15.0, 135.0),  # cg/cm3 -> 1.35 g/cm3
+        _make_feature(202, 2, 106.0, 11.0, 0.0, 20.0, 142.0),  # cg/cm3 -> 1.42 g/cm3
+    ]
+
+    def fake_get(url: str, params: dict | None = None, timeout: float = 60.0, **kwargs):
+        params = dict(params or {})
+        observed.append(params)
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status.return_value = None
+        if params.get("STARTINDEX") == 0:
+            resp.json.return_value = {"type": "FeatureCollection", "features": features}
+        else:
+            resp.json.return_value = {"type": "FeatureCollection", "features": []}
+        return resp
+
+    with patch("src.soil_data.fetch_wosis.requests.Session.get", side_effect=fake_get):
+        df = fetch_wosis_layer(
+            layer_name="bdod_gcm3",
+            bbox=(95.0, 7.0, 120.0, 26.0),
+            out_csv=tmp_path / "bdod.csv",
+            page_size=10,
+            max_records=100,
+            server_topsoil_filter=True,
+        )
+
+    assert "BBOX" not in observed[0]
+    assert "FILTER" in observed[0]
+    flt = observed[0]["FILTER"]
+    assert "<gml:lowerCorner>7.0 95.0</gml:lowerCorner>" in flt
+    assert "<gml:upperCorner>26.0 120.0</gml:upperCorner>" in flt
+    assert "<fes:ValueReference>upper_depth</fes:ValueReference>" in flt
+    assert np.allclose(sorted(df["value"].tolist()), [1.35, 1.42])
 
 
 def test_wosis_bbox_uses_lat_lon_axis_order_and_paginates(tmp_path: Path) -> None:
