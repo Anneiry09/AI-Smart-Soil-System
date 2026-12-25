@@ -1,6 +1,7 @@
 import math
 import os
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -68,7 +69,7 @@ def _sanitize_validation_obj(obj):
 async def _safe_validation_exception_handler(request: Request, exc: RequestValidationError):
     return JSONResponse(
         status_code=422,
-        content={"detail": _sanitize_validation_obj(exc.errors())},
+        content={"detail": jsonable_encoder(_sanitize_validation_obj(exc.errors()))},
     )
 
 # Cấu hình CORS theo whitelist để Web Dashboard và Mobile App truy cập an toàn
