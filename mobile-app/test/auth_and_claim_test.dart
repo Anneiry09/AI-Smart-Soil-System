@@ -181,13 +181,15 @@ void main() {
     expect(find.text('Quản lý phiên đo thực tế'), findsNothing);
     expect(find.text('Kết nối thiết bị (Quét QR)'), findsWidgets);
 
+    await tester.tap(find.byKey(const Key('device-row-continuous')));
+    await tester.pumpAndSettle();
     final continuousBtn = tester.widget<OutlinedButton>(
       find.byKey(const Key('continuous-measure-cta')),
     );
     expect(continuousBtn.onPressed, isNull);
   });
 
-  testWidgets('ControlTab does not contain test-session widget or test-mode switch', (tester) async {
+  testWidgets('ControlTab does not contain test-session widget or env-label input', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.lightTheme(),
@@ -224,8 +226,9 @@ void main() {
     expect(find.text('Quản lý phiên đo thực tế'), findsNothing);
     expect(find.text('Đất trồng thực tế (chạy AI)'), findsNothing);
     expect(find.text('Nước cất'), findsNothing);
-    expect(find.byKey(const Key('continuous-measure-cta')), findsOneWidget);
-    expect(find.text('Nhãn vị trí hoặc loại đất mặc định'), findsOneWidget);
+    expect(find.text('Nhãn vị trí hoặc loại đất mặc định'), findsNothing);
+    expect(find.text('Lưu nhãn môi trường'), findsNothing);
+    expect(find.byKey(const Key('device-row-continuous')), findsOneWidget);
   });
 
   testWidgets(

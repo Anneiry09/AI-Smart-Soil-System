@@ -182,6 +182,7 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
   bool _isManuallyMoved = false;
   bool _isCollectingGps = false;
   bool _isSaving = false;
+  bool _showOptionalNote = false;
   String? _gpsStatusText;
   String? _gpsWarningText;
   String? _errorText;
@@ -191,6 +192,7 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
   void initState() {
     super.initState();
     _labelCtrl = TextEditingController(text: widget.initialPointLabel ?? '');
+    _showOptionalNote = (widget.initialPointLabel ?? '').trim().isNotEmpty;
     if (widget.initialLat != null && widget.initialLon != null) {
       _pinCenter = LatLng(widget.initialLat!, widget.initialLon!);
       _gpsAnchorCenter = _pinCenter;
@@ -883,33 +885,7 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
               ),
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: _labelCtrl,
-              maxLength: 60,
-              style: const TextStyle(
-                fontSize: 15,
-                color: AppColors.inkPrimary,
-              ),
-              decoration: const InputDecoration(
-                labelText: 'Tên điểm đo (không bắt buộc)',
-                hintText: 'Ví dụ: Gốc sầu riêng số 3',
-                labelStyle: TextStyle(
-                  fontSize: 15,
-                  color: AppColors.inkSecondary,
-                ),
-                hintStyle: TextStyle(
-                  fontSize: 15,
-                  color: AppColors.inkMuted,
-                ),
-                counterText: '',
-                contentPadding: EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 14,
-                ),
-              ),
-            ),
             if (_errorText != null) ...[
-              const SizedBox(height: 8),
               Text(
                 _errorText!,
                 style: const TextStyle(
@@ -917,8 +893,8 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                   color: AppColors.dangerInk,
                 ),
               ),
+              const SizedBox(height: 10),
             ],
-            const SizedBox(height: 14),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.botanical,
@@ -968,6 +944,45 @@ class _PinConfirmationSheetBodyState extends State<_PinConfirmationSheetBody> {
                 _isCollectingGps ? 'Dừng dò vị trí' : 'Lấy chỗ đang đứng',
               ),
             ),
+            const SizedBox(height: 6),
+            if (!_showOptionalNote)
+              TextButton.icon(
+                key: const Key('pin-toggle-note-btn'),
+                onPressed: _isSaving
+                    ? null
+                    : () => setState(() => _showOptionalNote = true),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('Thêm ghi chú ngắn (không bắt buộc)'),
+              )
+            else ...[
+              const SizedBox(height: 6),
+              TextField(
+                key: const Key('pin-optional-note-field'),
+                controller: _labelCtrl,
+                maxLength: 60,
+                style: const TextStyle(
+                  fontSize: 15,
+                  color: AppColors.inkPrimary,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Ghi chú điểm đo (không bắt buộc)',
+                  hintText: 'Ví dụ: Gốc gần bờ mương',
+                  labelStyle: TextStyle(
+                    fontSize: 14.5,
+                    color: AppColors.inkSecondary,
+                  ),
+                  hintStyle: TextStyle(
+                    fontSize: 14.5,
+                    color: AppColors.inkMuted,
+                  ),
+                  counterText: '',
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 12,
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 6),
             TextButton(
               style: TextButton.styleFrom(

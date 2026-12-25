@@ -6,10 +6,17 @@ import '../models/auth_models.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/user_avatar_view.dart';
+import 'edit_profile_screen.dart';
 
 class ProfilePrivacyScreen extends StatefulWidget {
   final AuthUser user;
   final int ownedDeviceCount;
+  final int zoneCount;
+  final bool? isAutoRefresh;
+  final ValueChanged<bool>? onToggleAutoRefresh;
+  final ValueChanged<AuthUser>? onUserUpdated;
+  final VoidCallback? onLogout;
   final VoidCallback onAccountDeleted;
   final Future<Map<String, dynamic>> Function()? onExportData;
   final Future<OtpChallengeResponse> Function()? onRequestDeleteOtp;
@@ -24,6 +31,11 @@ class ProfilePrivacyScreen extends StatefulWidget {
     super.key,
     required this.user,
     this.ownedDeviceCount = 0,
+    this.zoneCount = 0,
+    this.isAutoRefresh,
+    this.onToggleAutoRefresh,
+    this.onUserUpdated,
+    this.onLogout,
     required this.onAccountDeleted,
     this.onExportData,
     this.onRequestDeleteOtp,
@@ -44,18 +56,50 @@ class _ProfilePrivacyScreenState extends State<ProfilePrivacyScreen> {
   bool _isExporting = false;
   bool _isSendingOtp = false;
   bool _isDeleting = false;
+  late AuthUser _user;
+  late bool _autoRefreshLocal;
   int _otpCooldownSeconds = 0;
   String? _otpNotice;
   Timer? _otpCooldownTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _user = widget.user;
+    _autoRefreshLocal = widget.isAutoRefresh ?? true;
+  }
+
+  @override
+  void didUpdateWidget(covariant ProfilePrivacyScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.user != widget.user) {
+      _user = widget.user;
+    }
+  }
 
   bool get _canSubmitDelete {
     final confirmOk =
         _confirmCtrl.text.trim().toUpperCase() == 'XOA TAI KHOAN';
     if (!confirmOk) return false;
-    if (widget.user.hasPassword) {
+    if (_user.hasPassword) {
       return _passwordCtrl.text.isNotEmpty;
     }
     return RegExp(r'^\d{6}$').hasMatch(_otpCtrl.text.trim());
+  }
+
+  Future<void> _openEditProfileScreen() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => EditProfileScreen(
+          user: _user,
+          onUserUpdated: (updated) {
+            if (!mounted) return;
+            setState(() => _user = updated);
+            widget.onUserUpdated?.call(updated);
+          },
+        ),
+      ),
+    );
   }
 
   @override
@@ -314,7 +358,7 @@ class _ProfilePrivacyScreenState extends State<ProfilePrivacyScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final user = widget.user;
+    final user = _user;
     final displayName =
         user.fullName.trim().isNotEmpty ? user.fullName.trim() : 'Chưa cập nhật';
     final displayPhone = (user.phone != null && user.phone!.trim().isNotEmpty)
@@ -336,7 +380,7 @@ class _ProfilePrivacyScreenState extends State<ProfilePrivacyScreen> {
           ),
           child: AppBar(
             title: const Text(
-              'Hồ sơ & Quyền riêng tư',
+              'Cài đặt & Hồ sơ',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
@@ -355,47 +399,81 @@ class _ProfilePrivacyScreenState extends State<ProfilePrivacyScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Card 1: Thông tin tài khoản
+                  // Card 1: Hồ sơ người dùng (chạm để mở bảng chỉnh sửa hồ sơ, avatar & mật khẩu)
                   SurfaceCard(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 36,
-                              height: 36,
-                              decoration: BoxDecoration(
-                                color: AppColors.optimalBg,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: const Icon(
-                                Icons.person_outline_rounded,
-                                color: AppColors.botanical,
-                                size: 20,
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            const Expanded(
-                              child: Text(
-                                'Thông tin tài khoản',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppColors.inkPrimary,
+                        InkWell(
+                          key: const Key('profile-card-edit-trigger'),
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: _openEditProfileScreen,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              children: [
+                                UserAvatarView(
+                                  fullName: displayName,
+                                  avatarData: user.avatarData,
+                                  size: 54,
                                 ),
-                              ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Text(
+                                            displayName,
+                                            style: const TextStyle(
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.w800,
+                                              color: AppColors.inkPrimary,
+                                            ),
+                                          ),
+                                          StatusPill(
+                                            label: roleLabel,
+                                            tone: _roleTone(user.role),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        '${widget.ownedDeviceCount} máy đo đang kết nối · ${widget.zoneCount} lô vườn',
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          color: AppColors.inkSecondary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      const Text(
+                                        'Chỉnh sửa hồ sơ, ảnh đại diện & mật khẩu',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppColors.botanical,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: AppColors.inkMuted,
+                                  size: 22,
+                                ),
+                              ],
                             ),
-                            StatusPill(
-                              label: roleLabel,
-                              tone: _roleTone(user.role),
-                            ),
-                          ],
+                          ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
                         const Divider(),
                         const SizedBox(height: 8),
-                        _buildInfoRow('Họ tên', displayName),
                         _buildInfoRow('Email', user.email),
                         _buildInfoRow('Số điện thoại', displayPhone),
                         _buildInfoRow('Vai trò', roleLabel),
@@ -766,6 +844,67 @@ class _ProfilePrivacyScreenState extends State<ProfilePrivacyScreen> {
                       ],
                     ),
                   ),
+                  if (widget.onToggleAutoRefresh != null) ...[
+                    const SizedBox(height: 16),
+                    SurfaceCard(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      child: SwitchListTile.adaptive(
+                        key: const Key('settings-auto-refresh-switch'),
+                        contentPadding: EdgeInsets.zero,
+                        activeTrackColor: AppColors.botanical,
+                        title: const Text(
+                          'Tự cập nhật dữ liệu',
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.inkPrimary,
+                          ),
+                        ),
+                        subtitle: const Text(
+                          'Tự động làm mới chỉ số đất định kỳ khi mở ứng dụng',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AppColors.inkSecondary,
+                          ),
+                        ),
+                        value: _autoRefreshLocal,
+                        onChanged: (val) {
+                          setState(() => _autoRefreshLocal = val);
+                          widget.onToggleAutoRefresh?.call(val);
+                        },
+                      ),
+                    ),
+                  ],
+                  if (widget.onLogout != null) ...[
+                    const SizedBox(height: 16),
+                    OutlinedButton.icon(
+                      key: const Key('settings-logout-btn'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 48),
+                        foregroundColor: AppColors.dangerInk,
+                        side: const BorderSide(color: AppColors.dangerBorder),
+                        backgroundColor: AppColors.surface,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        widget.onLogout?.call();
+                      },
+                      icon: const Icon(Icons.logout_rounded, size: 19),
+                      label: const Text(
+                        'Đăng xuất',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 20),
                 ],
               ),

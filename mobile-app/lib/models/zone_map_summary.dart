@@ -1,4 +1,5 @@
 import 'package:latlong2/latlong.dart';
+import '../utils/crop_catalog.dart';
 import 'survey_map.dart';
 
 class GpsSample {
@@ -63,6 +64,7 @@ class FarmZoneItem {
   final int farmId;
   final String farmName;
   final String name;
+  final String? cropType;
   final double? areaM2;
   final Map<String, dynamic>? boundaryGeojson;
 
@@ -71,11 +73,16 @@ class FarmZoneItem {
     required this.farmId,
     required this.farmName,
     required this.name,
+    this.cropType,
     this.areaM2,
     this.boundaryGeojson,
   });
 
   String get displayLabel => '$farmName — $name (#$id)';
+
+  String get cropLabelVi => CropCatalog.shortLabel(cropType);
+
+  String get pillLabel => '$name · $cropLabelVi';
 
   List<LatLng> get boundaryPoints {
     final polygons = parseGeoJsonPolygons(boundaryGeojson);
@@ -85,11 +92,13 @@ class FarmZoneItem {
   factory FarmZoneItem.fromJson(Map<String, dynamic> json) {
     final farmId = (json['farm_id'] as num).toInt();
     final rawBoundary = json['boundary_geojson'];
+    final rawCrop = json['crop_type']?.toString().trim();
     return FarmZoneItem(
       id: (json['id'] as num).toInt(),
       farmId: farmId,
       farmName: (json['farm_name'] ?? 'Vườn #$farmId').toString(),
       name: (json['name'] ?? 'Lô #${json['id']}').toString(),
+      cropType: (rawCrop != null && rawCrop.isNotEmpty) ? rawCrop : null,
       areaM2: (json['area_m2'] as num?)?.toDouble(),
       boundaryGeojson: rawBoundary is Map
           ? Map<String, dynamic>.from(rawBoundary)
@@ -102,6 +111,7 @@ class FarmZoneItem {
         'farm_id': farmId,
         'farm_name': farmName,
         'name': name,
+        if (cropType != null) 'crop_type': cropType,
         if (areaM2 != null) 'area_m2': areaM2,
         if (boundaryGeojson != null) 'boundary_geojson': boundaryGeojson,
       };

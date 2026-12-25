@@ -5,6 +5,7 @@ class AuthUser {
   final String email;
   final String fullName;
   final String? phone;
+  final String? avatarData;
   final String role;
   final bool isActive;
   final String accountStatus;
@@ -19,6 +20,7 @@ class AuthUser {
     required this.email,
     required this.fullName,
     this.phone,
+    this.avatarData,
     required this.role,
     required this.isActive,
     this.accountStatus = 'ACTIVE',
@@ -34,12 +36,37 @@ class AuthUser {
 
   bool get isStaff => isAdmin || role.toUpperCase() == 'TECHNICIAN';
 
+  AuthUser copyWith({
+    String? fullName,
+    String? phone,
+    String? avatarData,
+    bool clearAvatar = false,
+    bool? hasPassword,
+  }) {
+    return AuthUser(
+      id: id,
+      email: email,
+      fullName: fullName ?? this.fullName,
+      phone: phone ?? this.phone,
+      avatarData: clearAvatar ? null : (avatarData ?? this.avatarData),
+      role: role,
+      isActive: isActive,
+      accountStatus: accountStatus,
+      emailVerified: emailVerified,
+      phoneVerified: phoneVerified,
+      preferredOtpChannel: preferredOtpChannel,
+      hasPassword: hasPassword ?? this.hasPassword,
+      createdAt: createdAt,
+    );
+  }
+
   factory AuthUser.fromJson(Map<String, dynamic> json) {
     return AuthUser(
       id: (json['id'] as num).toInt(),
       email: (json['email'] ?? '').toString(),
       fullName: (json['full_name'] ?? '').toString(),
       phone: json['phone']?.toString(),
+      avatarData: json['avatar_data']?.toString(),
       role: (json['role'] ?? 'USER').toString(),
       isActive: json['is_active'] != false,
       accountStatus: (json['account_status'] ?? 'ACTIVE').toString(),
@@ -58,6 +85,7 @@ class AuthUser {
         'email': email,
         'full_name': fullName,
         'phone': phone,
+        'avatar_data': avatarData,
         'role': role,
         'is_active': isActive,
         'account_status': accountStatus,

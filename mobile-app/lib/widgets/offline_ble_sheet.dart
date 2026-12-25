@@ -11,9 +11,11 @@ import '../services/ble_soil_service.dart';
 import '../services/gps_session_collector.dart';
 import '../services/offline_local_store.dart';
 import '../theme/app_theme.dart';
+import '../utils/crop_catalog.dart';
 import '../utils/farmer_labels.dart';
 import '../utils/offline_soil_preview.dart';
 import 'pin_confirmation_sheet.dart';
+import 'zone_picker_sheet.dart';
 
 typedef OfflinePinConfirmCallback = Future<OfflinePinResult?> Function({
   required String title,
@@ -37,6 +39,7 @@ Future<OfflineBatchRecord?> showOfflineBleMeasureSheet(
   BleSoilService? bleService,
   GpsSessionCollector? gpsCollector,
   OfflinePinConfirmCallback? pinConfirmOverride,
+  bool autoStartWhenConnected = false,
   ValueChanged<OfflineBatchRecord>? onBatchSaved,
 }) {
   return showModalBottomSheet<OfflineBatchRecord>(
@@ -63,6 +66,7 @@ Future<OfflineBatchRecord?> showOfflineBleMeasureSheet(
           bleService: bleService,
           gpsCollector: gpsCollector,
           pinConfirmOverride: pinConfirmOverride,
+          autoStartWhenConnected: autoStartWhenConnected,
           onBatchSaved: onBatchSaved,
         ),
       ),
@@ -80,6 +84,7 @@ class OfflineBleMeasureSheet extends StatefulWidget {
   final BleSoilService? bleService;
   final GpsSessionCollector? gpsCollector;
   final OfflinePinConfirmCallback? pinConfirmOverride;
+  final bool autoStartWhenConnected;
   final ValueChanged<OfflineBatchRecord>? onBatchSaved;
 
   const OfflineBleMeasureSheet({
@@ -93,6 +98,7 @@ class OfflineBleMeasureSheet extends StatefulWidget {
     this.bleService,
     this.gpsCollector,
     this.pinConfirmOverride,
+    this.autoStartWhenConnected = false,
     this.onBatchSaved,
   });
 
@@ -163,6 +169,13 @@ class _OfflineBleMeasureSheetState extends State<OfflineBleMeasureSheet> {
       _connectedDevice = activeConnected;
       _checkingBluetooth = false;
       _isScanning = false;
+      if (widget.autoStartWhenConnected) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_isMeasuring && !_isFinalizing) {
+            unawaited(_startMeasurement());
+          }
+        });
+      }
     } else {
       _checkBluetoothAndScan();
     }
@@ -548,6 +561,15 @@ class _OfflineBleMeasureSheetState extends State<OfflineBleMeasureSheet> {
         initialCoordSource: finalEst != null ? 'gps_filtered' : null,
         cachedZonePolygons: polygons,
       );
+    } else if (finalEst != null &&
+        shouldAutoSaveGpsLocation(finalEst.accuracyM)) {
+      // GPS đủ chuẩn (<= 12 m): tự động lưu ngay không cần bật bảng ghim tay.
+      pinResult = OfflinePinResult(
+        lat: finalEst.lat,
+        lon: finalEst.lon,
+        accuracyM: finalEst.accuracyM,
+        coordSource: 'gps_filtered',
+      );
     } else {
       pinResult = await showOfflinePinConfirmationSheet(
         context,
@@ -854,47 +876,46 @@ class _OfflineBleMeasureSheetState extends State<OfflineBleMeasureSheet> {
           ),
         ),
         const SizedBox(height: 12),
-        if (widget.zones.isNotEmpty) ...[
-          DropdownButtonFormField<int?>(
-            key: ValueKey<String>('ble-zone-$_selectedZoneId-${widget.zones.length}'),
-            initialValue: _selectedZoneId,
-            isExpanded: true,
-            decoration: const InputDecoration(
-              labelText: 'Khu vực / lô đo (từ bộ nhớ đệm)',
-            ),
-            items: [
-              const DropdownMenuItem<int?>(
-                value: null,
-                child: Text('Không gắn lô cụ thể'),
+        Builder(
+          builder: (_) {
+            final zone = _findSelectedZone();
+            if (zone == null) return const SizedBox.shrink();
+            return Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: AppColors.canvas,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.border),
               ),
-              ...widget.zones.map(
-                (z) => DropdownMenuItem<int?>(
-                  value: z.id,
-                  child: Text(
-                    z.displayLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+              child: Row(
+                children: [
+                  Container(
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(
+                      color: zoneAccentColor(zone.id),
+                      shape: BoxShape.circle,
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Đo cho ${zone.name} · ${CropCatalog.shortLabel(zone.cropType)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.inkPrimary,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
-            onChanged: _isMeasuring
-                ? null
-                : (val) => setState(() => _selectedZoneId = val),
-          ),
-          const SizedBox(height: 10),
-        ],
-        TextField(
-          controller: _envCtrl,
-          enabled: !_isMeasuring,
-          maxLength: 60,
-          decoration: const InputDecoration(
-            labelText: 'Ghi chú môi trường đo (không bắt buộc)',
-            hintText: 'Ví dụ: Đất trồng thực tế, Gốc cây số 5',
-            counterText: '',
-          ),
+            );
+          },
         ),
-        const SizedBox(height: 14),
         if (_isMeasuring) ...[
           SurfaceCard(
             padding: const EdgeInsets.all(14),

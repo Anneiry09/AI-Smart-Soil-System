@@ -354,7 +354,7 @@ void main() {
 
     await tester.tap(find.text('Lịch sử'));
     await tester.pumpAndSettle();
-    expect(find.text('Đối chiếu dữ liệu đo'), findsOneWidget);
+    expect(find.text('Lịch sử đo đất'), findsOneWidget);
   });
 
   testWidgets(
@@ -531,17 +531,21 @@ void main() {
     );
 
     expect(find.text('Đo điểm này'), findsNothing);
-    expect(find.text('Đo tự động tại chỗ'), findsWidgets);
-    expect(
-      find.text('Chỉ dùng khi cắm yên que đo 1 chỗ, không cầm đi quanh vườn'),
-      findsOneWidget,
-    );
-    expect(find.byKey(const Key('continuous-measure-cta')), findsOneWidget);
+    expect(find.text('Lưu nhãn môi trường'), findsNothing);
     expect(find.textContaining('Máy đo vườn sầu riêng'), findsOneWidget);
+    expect(find.byKey(const Key('device-row-zones')), findsOneWidget);
+    expect(find.byKey(const Key('device-row-continuous')), findsOneWidget);
+    expect(find.byKey(const Key('device-row-wifi')), findsOneWidget);
+    expect(find.byKey(const Key('device-row-manage')), findsOneWidget);
+    expectNoForbiddenTechTerms();
+
+    await tester.tap(find.byKey(const Key('device-row-continuous')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('continuous-measure-cta')), findsOneWidget);
     expectNoForbiddenTechTerms();
   });
 
-  testWidgets('ControlTab renders zone selector and active continuous state cleanly on 360x640',
+  testWidgets('ControlTab renders zone row and active continuous state cleanly on 360x640',
       (tester) async {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1.0;
@@ -592,8 +596,8 @@ void main() {
     );
 
     expect(find.text('Đo điểm này'), findsNothing);
-    expect(find.text('Khu vực / lô đo'), findsOneWidget);
-    expect(find.byKey(const Key('continuous-measure-cta')), findsOneWidget);
+    expect(find.text('Quản lý lô vườn & cây trồng'), findsOneWidget);
+    expect(find.textContaining('Lô A'), findsWidgets);
     expectNoForbiddenTechTerms();
 
     await tester.pumpWidget(
@@ -621,11 +625,9 @@ void main() {
       ),
     );
 
+    await tester.tap(find.byKey(const Key('device-row-continuous')));
+    await tester.pumpAndSettle();
     expect(find.textContaining('Đang đo tự động tại chỗ'), findsOneWidget);
-    expect(
-      find.text('Chỉ dùng khi cắm yên que đo 1 chỗ, không cầm đi quanh vườn'),
-      findsOneWidget,
-    );
     expect(find.text('Dừng đo'), findsOneWidget);
     expectNoForbiddenTechTerms();
   });
@@ -880,10 +882,11 @@ void main() {
       ),
     );
 
-    expect(find.textContaining('Mã #12'), findsOneWidget);
-    expect(find.textContaining('101'), findsOneWidget);
+    expect(find.text('Lịch sử đo đất'), findsOneWidget);
+    expect(find.textContaining('Mã #12'), findsNothing);
+    expect(find.byKey(const Key('history-open-raw-btn')), findsOneWidget);
 
-    await tester.tap(find.text('Dữ liệu đo thô'));
+    await tester.tap(find.byKey(const Key('history-open-raw-btn')));
     await tester.pumpAndSettle();
     expect(find.text('Thô #105'), findsOneWidget);
     expect(find.text('Xóa đang gom'), findsOneWidget);
@@ -1189,13 +1192,12 @@ void main() {
       ),
     );
 
-    await tester.scrollUntilVisible(
-      find.text('Quản lý Wi-Fi ESP32'),
-      150,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.byType(WifiControlCard), findsOneWidget);
+    expect(find.byKey(const Key('device-row-wifi')), findsOneWidget);
     expect(find.textContaining('VuonSauRieng_2.4G'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('device-row-wifi')));
+    await tester.pumpAndSettle();
+    expect(find.byType(WifiControlCard), findsOneWidget);
 
     await tester.tap(find.text('Quản lý Wi-Fi ESP32'));
     await tester.pumpAndSettle();
@@ -1211,6 +1213,139 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(QrCodeView), findsOneWidget);
     expect(find.text('Mở Cài đặt Wi-Fi'), findsOneWidget);
+  });
+
+  testWidgets('OverviewTab shows zone target-crop evaluation card and empty-land card',
+      (tester) async {
+    final sampleSoil = SoilData(
+      id: 21,
+      deviceId: 'ESP32_SOIL_01',
+      moisture: 60.0,
+      temperature: 27.0,
+      ec: 820,
+      ph: 6.3,
+      nitrogen: 50,
+      phosphorus: 30,
+      potassium: 95,
+      createdAt: DateTime.now(),
+    );
+    final aiWithTarget = AiRecommendation.fromJson({
+      'device_id': 'ESP32_SOIL_01',
+      'ai_evaluation': {
+        'overall_title': 'Đất tốt',
+        'risk_level': 'LOW',
+        'soil_health': {'health_score': 82.0, 'code': 'GOOD'},
+        'target_crop_evaluation': {
+          'crop_id': 'durian',
+          'crop_vi': 'Sầu riêng',
+          'suitability_score': 0.86,
+          'confidence_percent': 86.0,
+          'recommended': true,
+          'recommendation_tier': 'HIGH_SUITABILITY',
+          'tier_label_vi': 'Phù hợp tốt',
+          'advisory_vi': 'Đất rất phù hợp cho sầu riêng.',
+        },
+      },
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: OverviewTab(
+            latestData: sampleSoil,
+            aiRecommendation: aiWithTarget,
+            activeZone: const FarmZoneItem(
+              id: 1,
+              farmId: 1,
+              farmName: 'Vườn chính',
+              name: 'Lô A',
+              cropType: 'durian',
+            ),
+            isLoading: false,
+            isAutoRefresh: false,
+            errorMessage: null,
+            completedActionKeys: const {},
+            onToggleActionStep: (_) {},
+            onRefresh: () async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Sầu riêng · Phù hợp tốt'), findsOneWidget);
+    expect(find.text('86%'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: OverviewTab(
+            latestData: sampleSoil,
+            aiRecommendation: AiRecommendation.fromJson({
+              'health_score': 78.0,
+              'risk_level': 'LOW',
+              'summary': 'Đất ổn định.',
+              'recommended_crops': const [],
+            }),
+            activeZone: const FarmZoneItem(
+              id: 2,
+              farmId: 1,
+              farmName: 'Vườn chính',
+              name: 'Lô B',
+              cropType: null,
+            ),
+            isLoading: false,
+            isAutoRefresh: false,
+            errorMessage: null,
+            completedActionKeys: const {},
+            onToggleActionStep: (_) {},
+            onRefresh: () async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Đất trống — AI gợi ý cây phù hợp'), findsOneWidget);
+  });
+
+  testWidgets('SoilMapScreen defaults to Tất cả các lô scope pill when zones exist',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: const Scaffold(
+          body: SoilMapScreen(
+            deviceId: 'ESP32_SOIL_01',
+            embeddedInTab: true,
+            autoLoadOnInit: false,
+            enableTileLayer: false,
+            cachedZones: [
+              FarmZoneItem(
+                id: 1,
+                farmId: 1,
+                farmName: 'Vườn chính',
+                name: 'Lô A',
+                cropType: 'durian',
+              ),
+              FarmZoneItem(
+                id: 2,
+                farmId: 1,
+                farmName: 'Vườn chính',
+                name: 'Lô B',
+                cropType: 'coffee_robusta',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('map-scope-pill')), findsOneWidget);
+    expect(find.text('Tất cả các lô (2)'), findsOneWidget);
   });
 
   testWidgets('QrCodeView shows safe fallback instead of throwing on >134 byte input',

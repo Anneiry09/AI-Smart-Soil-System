@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Ứng dụng cần quyền truy cập camera để quét mã QR trên hộp máy đo đất khi kết nối thiết bị.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Ứng dụng cần quyền truy cập thư viện ảnh để bạn chọn ảnh đại diện cho hồ sơ cá nhân.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Ứng dụng cần quyền truy cập vị trí chính xác (GPS) để gắn tọa độ cho từng điểm đo đất trên bản đồ trang trại.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>

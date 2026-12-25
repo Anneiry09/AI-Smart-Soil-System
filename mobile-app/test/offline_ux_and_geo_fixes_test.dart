@@ -337,21 +337,26 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Đang kết nối BLE: ESP32_SOIL_01'), findsOneWidget);
+      expect(find.text('BLE'), findsOneWidget);
       expect(find.text('Đo 1 điểm (Offline BLE)'), findsNothing);
       expect(find.text('Đo điểm này'), findsNothing);
-      expect(find.text('Cần có mạng'), findsOneWidget);
 
+      await tester.tap(find.byKey(const Key('device-row-continuous')));
+      await tester.pumpAndSettle();
       final continuousBtn = tester.widget<OutlinedButton>(
         find.byKey(const Key('continuous-measure-cta')),
       );
       expect(continuousBtn.onPressed, isNull);
+      Navigator.of(tester.element(find.byKey(const Key('continuous-measure-cta')))).pop();
+      await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Ngắt BLE'));
+      await tester.tap(find.byKey(const Key('device-row-manage')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ngắt Bluetooth (ESP32_SOIL_01)'));
       expect(disconnectTapped, isTrue);
     });
 
-    testWidgets('HistoryTab renders data_quality badges and secondary record code', (tester) async {
+    testWidgets('HistoryTab renders clean data_quality badge without raw record code clutter', (tester) async {
       final now = DateTime(2026, 12, 21, 19, 31, 3);
       await tester.pumpWidget(
         MaterialApp(
@@ -387,8 +392,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('TV #103'), findsNothing);
-      expect(find.textContaining('Mã #103'), findsOneWidget);
-      expect(find.text('Ngoài không khí · không chạy AI'), findsOneWidget);
+      expect(find.textContaining('Mã #103'), findsNothing);
+      expect(find.text('Ngoài không khí'), findsOneWidget);
     });
 
     testWidgets('SoilMapScreen offline connects 4 pending batches into hull polygon with area > 0', (tester) async {

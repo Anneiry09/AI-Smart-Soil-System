@@ -37,6 +37,23 @@ class _RefreshOutcome {
   const _RefreshOutcome(this.status, [this.accessToken]);
 }
 
+class PagedResult<T> {
+  final List<T> items;
+  final int totalCount;
+  final int page;
+  final int pageSize;
+
+  const PagedResult({
+    required this.items,
+    required this.totalCount,
+    required this.page,
+    required this.pageSize,
+  });
+
+  int get totalPages =>
+      totalCount <= 0 ? 1 : ((totalCount + pageSize - 1) ~/ pageSize);
+}
+
 class ApiService {
   static const String primaryRoot = String.fromEnvironment(
     'API_ROOT',
@@ -630,6 +647,76 @@ class ApiService {
     throw Exception(_extractError(res, 'Phiên đăng nhập không hợp lệ'));
   }
 
+  static Future<AuthUser> updateProfile({
+    String? fullName,
+    String? avatarData,
+    bool clearAvatar = false,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (fullName != null && fullName.trim().isNotEmpty) {
+      payload['full_name'] = fullName.trim();
+    }
+    if (clearAvatar) {
+      payload['clear_avatar'] = true;
+    } else if (avatarData != null) {
+      payload['avatar_data'] = avatarData;
+    }
+    final res = await _authorizedRequest(
+      (root, headers) => _client.patch(
+        Uri.parse('$root/auth/me'),
+        headers: headers,
+        body: json.encode(payload),
+      ),
+      jsonContent: true,
+    );
+    if (res.statusCode == 200) {
+      final user = AuthUser.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+      await _storage.saveUser(user);
+      return user;
+    }
+    throw Exception(_extractError(res, 'Không thể cập nhật hồ sơ'));
+  }
+
+  static Future<AuthUser> changePassword({
+    String? currentPassword,
+    required String newPassword,
+  }) async {
+    final payload = <String, dynamic>{'new_password': newPassword};
+    if (currentPassword != null && currentPassword.isNotEmpty) {
+      payload['current_password'] = currentPassword;
+    }
+    final res = await _authorizedRequest(
+      (root, headers) => _client.post(
+        Uri.parse('$root/auth/me/change-password'),
+        headers: headers,
+        body: json.encode(payload),
+      ),
+      jsonContent: true,
+    );
+    if (res.statusCode == 200) {
+      final body = Map<String, dynamic>.from(_decodeBody(res) as Map);
+      final access = body['access_token']?.toString();
+      final refresh = body['refresh_token']?.toString();
+      if (access != null &&
+          access.isNotEmpty &&
+          refresh != null &&
+          refresh.isNotEmpty) {
+        await _storage.saveTokens(
+          accessToken: access,
+          refreshToken: refresh,
+        );
+      }
+      final user = AuthUser.fromJson(
+        Map<String, dynamic>.from(body['user'] as Map),
+      );
+      await _storage.saveUser(user);
+      return user;
+    }
+    throw Exception(_extractError(res, 'Không thể đổi mật khẩu'));
+  }
+
   static Future<Map<String, dynamic>> exportPersonalData() async {
     final res = await _authorizedRequest(
       (root, headers) => _client.get(
@@ -786,13 +873,29 @@ class ApiService {
     throw Exception(_extractError(res, 'Server phản hồi lỗi'));
   }
 
-  static Future<List<SoilData>> fetchTelemetryHistory({
+  static int _parseTotalCountHeader(http.Response res, int fallback) {
+    final raw = res.headers['x-total-count'];
+    if (raw == null || raw.trim().isEmpty) return fallback;
+    return int.tryParse(raw.trim()) ?? fallback;
+  }
+
+  static Future<PagedResult<SoilData>> fetchTelemetryHistoryPage({
     String? deviceId,
-    int limit = 15,
+    int page = 1,
+    int pageSize = 10,
+    int? zoneId,
   }) async {
-    final params = <String, String>{'limit': limit.toString()};
+    final safePage = page < 1 ? 1 : page;
+    final offset = (safePage - 1) * pageSize;
+    final params = <String, String>{
+      'limit': pageSize.toString(),
+      'offset': offset.toString(),
+    };
     if (deviceId != null && deviceId.isNotEmpty) {
       params['device_id'] = deviceId;
+    }
+    if (zoneId != null) {
+      params['zone_id'] = zoneId.toString();
     }
     final query = Uri(queryParameters: params).query;
     final res = await _authorizedRequest(
@@ -803,20 +906,41 @@ class ApiService {
     );
     if (res.statusCode == 200) {
       final list = _decodeBody(res) as List<dynamic>;
-      return list
+      final items = list
           .map((item) => SoilData.fromJson(Map<String, dynamic>.from(item as Map)))
           .toList();
+      final total = _parseTotalCountHeader(res, offset + items.length);
+      return PagedResult<SoilData>(
+        items: items,
+        totalCount: total,
+        page: safePage,
+        pageSize: pageSize,
+      );
     }
     throw Exception(_extractError(res, 'Không thể tải lịch sử'));
   }
 
+  static Future<List<SoilData>> fetchTelemetryHistory({
+    String? deviceId,
+    int limit = 15,
+  }) async {
+    final paged = await fetchTelemetryHistoryPage(
+      deviceId: deviceId,
+      page: 1,
+      pageSize: limit,
+    );
+    return paged.items;
+  }
+
   static Future<AiRecommendation?> fetchAiRecommendation({
     required String deviceId,
+    int? zoneId,
   }) async {
     if (deviceId.isEmpty) return null;
+    final query = zoneId != null ? '?zone_id=$zoneId' : '';
     final res = await _authorizedRequest(
       (root, headers) => _client.get(
-        Uri.parse('$root/recommendations/${_encodeSeg(deviceId)}'),
+        Uri.parse('$root/recommendations/${_encodeSeg(deviceId)}$query'),
         headers: headers,
       ),
     );
@@ -866,7 +990,33 @@ class ApiService {
         .toList();
   }
 
-  static Future<FarmZoneItem> createQuickZone(String zoneName) async {
+  static Future<FarmZoneItem> createQuickZone(
+    String zoneName, {
+    String? cropType,
+  }) async {
+    final cleanedCrop = cropType?.trim();
+    final quickRes = await _authorizedRequest(
+      (root, headers) => _client.post(
+        Uri.parse('$root/farms/zones/quick'),
+        headers: headers,
+        body: json.encode({
+          'name': zoneName.trim(),
+          'crop_type':
+              (cleanedCrop != null && cleanedCrop.isNotEmpty) ? cleanedCrop : null,
+        }),
+      ),
+      jsonContent: true,
+    );
+    if (quickRes.statusCode == 201) {
+      return FarmZoneItem.fromJson(
+        Map<String, dynamic>.from(_decodeBody(quickRes) as Map),
+      );
+    }
+    if (quickRes.statusCode != 404) {
+      throw Exception(_extractError(quickRes, 'Không tạo được lô/khu vực mới'));
+    }
+
+    // Fallback tương thích server cũ chưa có /farms/zones/quick
     final farmRes = await _authorizedRequest(
       (root, headers) => _client.get(Uri.parse('$root/farms/'), headers: headers),
     );
@@ -901,7 +1051,11 @@ class ApiService {
       (root, headers) => _client.post(
         Uri.parse('$root/farms/$farmId/zones'),
         headers: headers,
-        body: json.encode({'name': zoneName.trim()}),
+        body: json.encode({
+          'name': zoneName.trim(),
+          if (cleanedCrop != null && cleanedCrop.isNotEmpty)
+            'crop_type': cleanedCrop,
+        }),
       ),
       jsonContent: true,
     );
@@ -913,9 +1067,41 @@ class ApiService {
       id: (zMap['id'] as num).toInt(),
       farmId: farmId,
       farmName: farmName,
-      name: (zMap['name'] ?? zoneName).toString(),
-      areaM2: (zMap['area_m2'] as num?)?.toDouble(),
+      name: (zMap['name'] ?? zoneName.trim()).toString(),
+      cropType: zMap['crop_type']?.toString(),
     );
+  }
+
+  static Future<FarmZoneItem> updateZone({
+    required int zoneId,
+    String? name,
+    String? cropType,
+    bool updateCropType = true,
+    String farmName = 'Vườn của tôi',
+  }) async {
+    final payload = <String, dynamic>{};
+    if (name != null && name.trim().isNotEmpty) {
+      payload['name'] = name.trim();
+    }
+    if (updateCropType) {
+      final cleaned = cropType?.trim();
+      payload['crop_type'] =
+          (cleaned != null && cleaned.isNotEmpty) ? cleaned : '';
+    }
+    final res = await _authorizedRequest(
+      (root, headers) => _client.patch(
+        Uri.parse('$root/farms/zones/$zoneId'),
+        headers: headers,
+        body: json.encode(payload),
+      ),
+      jsonContent: true,
+    );
+    if (res.statusCode != 200) {
+      throw Exception(_extractError(res, 'Không cập nhật được thông tin lô'));
+    }
+    final map = Map<String, dynamic>.from(_decodeBody(res) as Map);
+    map.putIfAbsent('farm_name', () => farmName);
+    return FarmZoneItem.fromJson(map);
   }
 
   static Future<List<SoilData>> fetchUnpinnedMedians({
@@ -1150,11 +1336,17 @@ class ApiService {
     throw Exception(_extractError(res, 'Không thể gửi lệnh điều khiển máy đo'));
   }
 
-  static Future<List<RawSoilData>> fetchRawTelemetryHistory({
+  static Future<PagedResult<RawSoilData>> fetchRawTelemetryHistoryPage({
     String? deviceId,
-    int limit = 25,
+    int page = 1,
+    int pageSize = 10,
   }) async {
-    final params = <String, String>{'limit': limit.toString()};
+    final safePage = page < 1 ? 1 : page;
+    final offset = (safePage - 1) * pageSize;
+    final params = <String, String>{
+      'limit': pageSize.toString(),
+      'offset': offset.toString(),
+    };
     if (deviceId != null && deviceId.isNotEmpty) {
       params['device_id'] = deviceId;
     }
@@ -1167,11 +1359,30 @@ class ApiService {
     );
     if (res.statusCode == 200) {
       final list = _decodeBody(res) as List<dynamic>;
-      return list
+      final items = list
           .map((e) => RawSoilData.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList();
+      final total = _parseTotalCountHeader(res, offset + items.length);
+      return PagedResult<RawSoilData>(
+        items: items,
+        totalCount: total,
+        page: safePage,
+        pageSize: pageSize,
+      );
     }
     throw Exception(_extractError(res, 'Không thể tải dữ liệu đo thô'));
+  }
+
+  static Future<List<RawSoilData>> fetchRawTelemetryHistory({
+    String? deviceId,
+    int limit = 25,
+  }) async {
+    final paged = await fetchRawTelemetryHistoryPage(
+      deviceId: deviceId,
+      page: 1,
+      pageSize: limit,
+    );
+    return paged.items;
   }
 
   static Future<int> deleteRawRecord(int rawId) async {

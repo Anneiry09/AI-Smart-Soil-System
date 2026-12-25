@@ -9,6 +9,7 @@ import 'package:http/testing.dart';
 
 import 'package:smart_soil_app/models/auth_models.dart';
 import 'package:smart_soil_app/models/device_control.dart';
+import 'package:smart_soil_app/models/zone_map_summary.dart';
 import 'package:smart_soil_app/screens/app_shell_screen.dart';
 import 'package:smart_soil_app/services/api_service.dart';
 import 'package:smart_soil_app/services/auth_storage.dart';
@@ -130,6 +131,15 @@ void main() {
           enableAutoFetch: false,
           currentUser: testUser,
           initialOwnedDevices: [makeDevice(isOnline: true)],
+          initialZones: const [
+            FarmZoneItem(
+              id: 1,
+              farmId: 1,
+              farmName: 'Vườn chính',
+              name: 'Lô A',
+              cropType: 'durian',
+            ),
+          ],
           initialControl: DeviceControlState.fromJson({
             'device_id': 'ESP32_SOIL_01',
             'is_measuring': false,
@@ -181,6 +191,15 @@ void main() {
           enableAutoFetch: false,
           currentUser: testUser,
           initialOwnedDevices: [makeDevice(isOnline: false)],
+          initialZones: const [
+            FarmZoneItem(
+              id: 1,
+              farmId: 1,
+              farmName: 'Vườn chính',
+              name: 'Lô A',
+              cropType: 'durian',
+            ),
+          ],
           initialControl: DeviceControlState.fromJson({
             'device_id': 'ESP32_SOIL_01',
             'is_measuring': false,
@@ -239,6 +258,15 @@ void main() {
           enableAutoFetch: false,
           currentUser: testUser,
           initialOwnedDevices: [makeDevice(isOnline: true)],
+          initialZones: const [
+            FarmZoneItem(
+              id: 1,
+              farmId: 1,
+              farmName: 'Vườn chính',
+              name: 'Lô A',
+              cropType: 'durian',
+            ),
+          ],
           initialControl: DeviceControlState.fromJson({
             'device_id': 'ESP32_SOIL_01',
             'is_measuring': false,
@@ -297,6 +325,15 @@ void main() {
           enableAutoFetch: false,
           currentUser: testUser,
           initialOwnedDevices: [makeDevice(isOnline: true)],
+          initialZones: const [
+            FarmZoneItem(
+              id: 1,
+              farmId: 1,
+              farmName: 'Vườn chính',
+              name: 'Lô A',
+              cropType: 'durian',
+            ),
+          ],
           initialControl: DeviceControlState.fromJson({
             'device_id': 'ESP32_SOIL_01',
             'is_measuring': true,

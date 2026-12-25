@@ -23,6 +23,7 @@ import '../widgets/offline_ble_sheet.dart';
 import '../widgets/offline_queue_sheet.dart';
 import '../widgets/pin_confirmation_sheet.dart';
 import '../widgets/unified_measure_dock.dart';
+import '../widgets/zone_picker_sheet.dart';
 import 'control_tab.dart';
 import 'device_claim_screen.dart';
 import 'history_tab.dart';
@@ -33,6 +34,7 @@ import 'soil_map_screen.dart';
 class AppShellScreen extends StatefulWidget {
   final bool enableAutoFetch;
   final AuthUser? currentUser;
+  final ValueChanged<AuthUser>? onUserUpdated;
   final List<OwnedDevice>? initialOwnedDevices;
   final bool initialHasHistoricalData;
   final VoidCallback? onLogout;
@@ -42,6 +44,7 @@ class AppShellScreen extends StatefulWidget {
   final WifiOverview? initialWifiOverview;
   final List<SoilData>? initialHistory;
   final List<RawSoilData>? initialRawHistory;
+  final List<FarmZoneItem>? initialZones;
   final OfflineLocalStore? offlineStore;
   final OfflineSyncManager? syncManager;
   final BleSoilService? bleService;
@@ -51,6 +54,7 @@ class AppShellScreen extends StatefulWidget {
     super.key,
     this.enableAutoFetch = true,
     this.currentUser,
+    this.onUserUpdated,
     this.initialOwnedDevices,
     this.initialHasHistoricalData = false,
     this.onLogout,
@@ -60,6 +64,7 @@ class AppShellScreen extends StatefulWidget {
     this.initialWifiOverview,
     this.initialHistory,
     this.initialRawHistory,
+    this.initialZones,
     this.offlineStore,
     this.syncManager,
     this.bleService,
@@ -75,6 +80,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   bool _hasOpenedMapTab = false;
   int _mapRefreshToken = 0;
   int? _lastMedianRecordId;
+  AuthUser? _currentUser;
   List<OwnedDevice> _ownedDevices = [];
   bool _hasHistoricalData = false;
   String? _activeDeviceId;
@@ -84,6 +90,14 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   SoilData? _latestData;
   List<SoilData> _history = [];
   List<RawSoilData> _rawHistory = [];
+  static const int _historyPageSize = 10;
+  int _medianPage = 1;
+  int? _medianTotalCount;
+  bool _isLoadingMedianPage = false;
+  int _rawPage = 1;
+  int? _rawTotalCount;
+  bool _isLoadingRawPage = false;
+  bool _hasLoadedRawOnce = false;
   DeviceControlState? _controlState;
   bool _isControlBusy = false;
   bool _isStopDialogOpen = false;
@@ -194,6 +208,12 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         _bleService.isConnected ? _bleService.connectedDevice?.deviceId : null;
     _bleService.connectedDeviceListenable.addListener(_onBleConnectionChanged);
     _ownedDevices = List<OwnedDevice>.from(widget.initialOwnedDevices ?? const []);
+    _currentUser = widget.currentUser;
+    if (widget.initialZones != null && widget.initialZones!.isNotEmpty) {
+      _zones = List<FarmZoneItem>.from(widget.initialZones!);
+      _selectedZoneId = _zones.first.id;
+      _hasUserSelectedZone = true;
+    }
     _hasHistoricalData = widget.initialHasHistoricalData ||
         widget.initialLatest != null ||
         (widget.initialHistory?.isNotEmpty ?? false);
@@ -287,6 +307,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     try {
       final cache = await _offlineStore.loadCache(userId);
       final queue = await _offlineStore.loadQueue(userId);
+      final savedZoneId = await _offlineStore.loadSelectedZoneId(userId);
       if (!mounted) return;
       setState(() {
         _offlineQueue = queue;
@@ -298,7 +319,13 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           if (_zones.isEmpty && cache.zones.isNotEmpty) {
             _zones = List<FarmZoneItem>.from(cache.zones);
             if (!_hasUserSelectedZone && _selectedZoneId == null) {
-              _selectedZoneId = _zones.first.id;
+              if (savedZoneId != null &&
+                  _zones.any((z) => z.id == savedZoneId)) {
+                _selectedZoneId = savedZoneId;
+                _hasUserSelectedZone = true;
+              } else {
+                _selectedZoneId = _zones.first.id;
+              }
             }
           }
           if (_cachedSurveyPoints.isEmpty &&
@@ -461,7 +488,89 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     return refs;
   }
 
-  Future<void> _openOfflineBleMeasure() async {
+  FarmZoneItem? get _activeZone {
+    final zid = _selectedZoneId;
+    if (zid == null) return null;
+    for (final z in _zones) {
+      if (z.id == zid) return z;
+    }
+    return null;
+  }
+
+  void _selectZone(int? zoneId, {bool refreshAfter = true}) {
+    setState(() {
+      _hasUserSelectedZone = true;
+      _selectedZoneId = zoneId;
+      if (_hasOpenedMapTab) {
+        _mapRefreshToken++;
+      }
+    });
+    final userId = widget.currentUser?.id;
+    if (userId != null) {
+      unawaited(_offlineStore.saveSelectedZoneId(userId, zoneId));
+    }
+    if (refreshAfter && widget.enableAutoFetch && !_isOfflineMode) {
+      unawaited(_loadData(silent: true));
+    }
+  }
+
+  void _upsertZoneInState(FarmZoneItem zone) {
+    setState(() {
+      final idx = _zones.indexWhere((z) => z.id == zone.id);
+      if (idx >= 0) {
+        _zones = List<FarmZoneItem>.from(_zones)..[idx] = zone;
+      } else {
+        _zones = [..._zones, zone];
+      }
+      _hasUserSelectedZone = true;
+      _selectedZoneId = zone.id;
+      if (_hasOpenedMapTab) {
+        _mapRefreshToken++;
+      }
+    });
+    final userId = widget.currentUser?.id;
+    if (userId != null) {
+      unawaited(_offlineStore.saveSelectedZoneId(userId, zone.id));
+    }
+    if (widget.enableAutoFetch && !_isOfflineMode) {
+      unawaited(_loadData(silent: true));
+    }
+  }
+
+  Future<FarmZoneItem?> _openZonePicker({bool requireForMeasure = false}) async {
+    final picked = await showZonePickerSheet(
+      context,
+      zones: _zones,
+      selectedZoneId: _selectedZoneId,
+      requireForMeasure: requireForMeasure,
+      isOfflineMode: _isOfflineMode,
+      onCreateZone: (name, cropType) async {
+        return ApiService.createQuickZone(name, cropType: cropType);
+      },
+      onUpdateZone: (zoneId, name, cropType) async {
+        final existing = _zones.where((z) => z.id == zoneId).firstOrNull;
+        return ApiService.updateZone(
+          zoneId: zoneId,
+          name: name,
+          cropType: cropType,
+          farmName: existing?.farmName ?? 'Vườn của tôi',
+        );
+      },
+    );
+    if (picked != null && mounted) {
+      _upsertZoneInState(picked);
+      if (!requireForMeasure) {
+        AppToast.show(
+          context,
+          'Đang làm việc trên ${picked.pillLabel}',
+          tone: AppToastTone.success,
+        );
+      }
+    }
+    return picked;
+  }
+
+  Future<void> _openOfflineBleMeasure({bool autoStartWhenConnected = false}) async {
     final userId = widget.currentUser?.id ?? 0;
     final saved = await showOfflineBleMeasureSheet(
       context,
@@ -472,6 +581,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       existingMapPoints: _buildOfflineReferencePoints(),
       store: _offlineStore,
       bleService: _bleService,
+      autoStartWhenConnected: autoStartWhenConnected,
       onBatchSaved: (_) {
         unawaited(_reloadOfflineQueue());
         unawaited(_syncManager?.refreshCounts());
@@ -483,9 +593,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     await _reloadOfflineQueue();
     await _syncManager?.refreshCounts();
     if (saved != null && mounted) {
+      final zName = _activeZone?.name ?? 'lô đã chọn';
       AppToast.show(
         context,
-        'Đã lưu điểm đo ngoại tuyến vào hàng đợi đồng bộ.',
+        'Đã lưu điểm đo ngoại tuyến vào $zName.',
         tone: AppToastTone.success,
       );
     }
@@ -559,9 +670,19 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         return;
       case CenterMeasureMode.offlineBle:
       case CenterMeasureMode.offlineBleConnected:
-        await _openOfflineBleMeasure();
+        if (_activeZone == null) {
+          final picked = await _openZonePicker(requireForMeasure: true);
+          if (picked == null || !mounted) return;
+        }
+        await _openOfflineBleMeasure(
+          autoStartWhenConnected: mode == CenterMeasureMode.offlineBleConnected,
+        );
         return;
       case CenterMeasureMode.onlineWifi:
+        if (_activeZone == null) {
+          final picked = await _openZonePicker(requireForMeasure: true);
+          if (picked == null || !mounted) return;
+        }
         await _handleDeviceCommand(
           'start_batch',
           10,
@@ -731,6 +852,40 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     if (!mounted || _isPinSheetOpen) return;
     _isPinSheetOpen = true;
     try {
+      // GPS đủ chuẩn (<= 12 m): tự động xác nhận lưu luôn không làm phiền người dùng.
+      if (estimate != null && shouldAutoSaveGpsLocation(estimate.accuracyM)) {
+        try {
+          await ApiService.patchBatchLocation(
+            batchId: batchId,
+            locationStatus: 'CONFIRMED',
+            lat: estimate.lat,
+            lon: estimate.lon,
+            accuracyM: estimate.accuracyM,
+            coordSource: 'gps_filtered',
+            zoneId: _selectedZoneId,
+          );
+          if (mounted) {
+            setState(() {
+              if (_hasOpenedMapTab) {
+                _mapRefreshToken++;
+              }
+            });
+            final zName = _activeZone?.name;
+            AppToast.show(
+              context,
+              zName != null
+                  ? 'Đã tự lưu điểm đo vào $zName (GPS ±${estimate.accuracyM.round()} m).'
+                  : 'Đã tự lưu điểm đo lên bản đồ (GPS ±${estimate.accuracyM.round()} m).',
+              tone: AppToastTone.success,
+            );
+          }
+          return;
+        } catch (_) {
+          // Nếu auto-save gặp lỗi mạng thì mở bảng xác nhận thủ công như bình thường.
+        }
+      }
+
+      if (!mounted) return;
       final confirmed = await showPinConfirmationSheet(
         context,
         batchId: batchId,
@@ -954,7 +1109,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
 
       SoilData? latest = _latestData;
       List<SoilData> history = _history;
+      int? medianTotal = _medianTotalCount;
       List<RawSoilData> rawList = _rawHistory;
+      int? rawTotal = _rawTotalCount;
       AiRecommendation? aiRec = _aiRecommendation;
       DeviceControlState? ctrlState = activeId != null ? _controlState : null;
       WifiOverview? wifiOver = activeId != null ? _wifiOverview : null;
@@ -966,9 +1123,13 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             anyNetworkSuccess = true;
             return v;
           }),
-          safeFetch(
-            () => ApiService.fetchTelemetryHistory(deviceId: activeId, limit: 12),
-            _history,
+          safeFetch<PagedResult<SoilData>?>(
+            () => ApiService.fetchTelemetryHistoryPage(
+              deviceId: activeId,
+              page: _medianPage,
+              pageSize: _historyPageSize,
+            ),
+            null,
           ),
           if (activeId != null)
             safeFetch(
@@ -977,10 +1138,17 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             )
           else
             Future<DeviceControlState?>.value(null),
-          safeFetch(
-            () => ApiService.fetchRawTelemetryHistory(deviceId: activeId, limit: 25),
-            _rawHistory,
-          ),
+          if (_hasLoadedRawOnce)
+            safeFetch<PagedResult<RawSoilData>?>(
+              () => ApiService.fetchRawTelemetryHistoryPage(
+                deviceId: activeId,
+                page: _rawPage,
+                pageSize: _historyPageSize,
+              ),
+              null,
+            )
+          else
+            Future<PagedResult<RawSoilData>?>.value(null),
           if (activeId != null)
             safeFetch(
               () => ApiService.fetchDeviceWifiOverview(deviceId: activeId!),
@@ -991,16 +1159,27 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           safeFetch(() => ApiService.fetchAllZones(), _zones),
         ]);
         latest = results[0] as SoilData?;
-        history = (results[1] as List<SoilData>?) ?? _history;
+        final pagedMedian = results[1] as PagedResult<SoilData>?;
+        if (pagedMedian != null) {
+          history = pagedMedian.items;
+          medianTotal = pagedMedian.totalCount;
+        }
         ctrlState = results[2] as DeviceControlState?;
-        rawList = (results[3] as List<RawSoilData>?) ?? _rawHistory;
+        final pagedRaw = results[3] as PagedResult<RawSoilData>?;
+        if (pagedRaw != null) {
+          rawList = pagedRaw.items;
+          rawTotal = pagedRaw.totalCount;
+        }
         wifiOver = results[4] as WifiOverview?;
         zones = (results[5] as List<FarmZoneItem>?) ?? _zones;
 
         final aiTargetDevice = activeId ?? latest?.deviceId;
         if (aiTargetDevice != null && aiTargetDevice.isNotEmpty) {
           aiRec = await safeFetch<AiRecommendation?>(
-            () => ApiService.fetchAiRecommendation(deviceId: aiTargetDevice),
+            () => ApiService.fetchAiRecommendation(
+              deviceId: aiTargetDevice,
+              zoneId: _selectedZoneId,
+            ),
             _aiRecommendation,
           );
         } else {
@@ -1045,22 +1224,38 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
               ).then((v) => wifiOver = v),
             );
           } else if (_selectedTabIndex == 3) {
-            futures.addAll([
-              safeFetch(
-                () => ApiService.fetchTelemetryHistory(
+            futures.add(
+              safeFetch<PagedResult<SoilData>?>(
+                () => ApiService.fetchTelemetryHistoryPage(
                   deviceId: activeId,
-                  limit: 12,
+                  page: _medianPage,
+                  pageSize: _historyPageSize,
                 ),
-                _history,
-              ).then((v) => history = v ?? _history),
-              safeFetch(
-                () => ApiService.fetchRawTelemetryHistory(
-                  deviceId: activeId,
-                  limit: 25,
-                ),
-                _rawHistory,
-              ).then((v) => rawList = v ?? _rawHistory),
-            ]);
+                null,
+              ).then((v) {
+                if (v != null) {
+                  history = v.items;
+                  medianTotal = v.totalCount;
+                }
+              }),
+            );
+            if (_hasLoadedRawOnce) {
+              futures.add(
+                safeFetch<PagedResult<RawSoilData>?>(
+                  () => ApiService.fetchRawTelemetryHistoryPage(
+                    deviceId: activeId,
+                    page: _rawPage,
+                    pageSize: _historyPageSize,
+                  ),
+                  null,
+                ).then((v) {
+                  if (v != null) {
+                    rawList = v.items;
+                    rawTotal = v.totalCount;
+                  }
+                }),
+              );
+            }
           }
         }
 
@@ -1077,7 +1272,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           final aiTargetDevice = activeId ?? latest?.deviceId;
           if (aiTargetDevice != null && aiTargetDevice.isNotEmpty) {
             aiRec = await safeFetch<AiRecommendation?>(
-              () => ApiService.fetchAiRecommendation(deviceId: aiTargetDevice),
+              () => ApiService.fetchAiRecommendation(
+                deviceId: aiTargetDevice,
+                zoneId: _selectedZoneId,
+              ),
               _aiRecommendation,
             );
           }
@@ -1187,7 +1385,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _selectedZoneId = nextZoneId;
           _latestData = latest;
           _history = history;
+          _medianTotalCount = medianTotal;
           _rawHistory = rawList;
+          _rawTotalCount = rawTotal;
           _controlState = ctrlState;
           _aiRecommendation = aiRec;
           _wifiOverview = wifiOver;
@@ -1477,6 +1677,79 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     }
   }
 
+  Future<void> _loadMedianHistoryPage(int page) async {
+    if (_isLoadingMedianPage) return;
+    final targetPage = page < 1 ? 1 : page;
+    setState(() => _isLoadingMedianPage = true);
+    try {
+      var res = await ApiService.fetchTelemetryHistoryPage(
+        deviceId: _activeDeviceId,
+        page: targetPage,
+        pageSize: _historyPageSize,
+      );
+      if (res.items.isEmpty && res.totalCount > 0 && targetPage > res.totalPages) {
+        res = await ApiService.fetchTelemetryHistoryPage(
+          deviceId: _activeDeviceId,
+          page: res.totalPages,
+          pageSize: _historyPageSize,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _history = res.items;
+        _medianPage = res.page;
+        _medianTotalCount = res.totalCount;
+        _isLoadingMedianPage = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoadingMedianPage = false);
+      AppToast.show(
+        context,
+        ApiService.friendlyErrorMessage(e),
+        tone: AppToastTone.error,
+      );
+    }
+  }
+
+  Future<void> _loadRawHistoryPage(int page) async {
+    if (_isLoadingRawPage) return;
+    final targetPage = page < 1 ? 1 : page;
+    setState(() {
+      _hasLoadedRawOnce = true;
+      _isLoadingRawPage = true;
+    });
+    try {
+      var res = await ApiService.fetchRawTelemetryHistoryPage(
+        deviceId: _activeDeviceId,
+        page: targetPage,
+        pageSize: _historyPageSize,
+      );
+      if (res.items.isEmpty && res.totalCount > 0 && targetPage > res.totalPages) {
+        res = await ApiService.fetchRawTelemetryHistoryPage(
+          deviceId: _activeDeviceId,
+          page: res.totalPages,
+          pageSize: _historyPageSize,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _rawHistory = res.items;
+        _rawPage = res.page;
+        _rawTotalCount = res.totalCount;
+        _isLoadingRawPage = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoadingRawPage = false);
+      AppToast.show(
+        context,
+        ApiService.friendlyErrorMessage(e),
+        tone: AppToastTone.error,
+      );
+    }
+  }
+
   Future<void> _confirmDeleteSingleRaw(int rawId) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -1501,9 +1774,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       await ApiService.deleteRawRecord(rawId);
       if (mounted) {
         AppToast.show(context, 'Đã xóa mẫu thô #$rawId', tone: AppToastTone.success);
-        if (widget.enableAutoFetch) {
-          _loadData(silent: true);
-        }
+        await _loadRawHistoryPage(_rawPage);
       }
     } catch (e) {
       if (mounted) {
@@ -1547,9 +1818,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       );
       if (mounted) {
         AppToast.show(context, 'Đã xóa $count mẫu đo thô', tone: AppToastTone.success);
-        if (widget.enableAutoFetch) {
-          _loadData(silent: true);
-        }
+        await _loadRawHistoryPage(_rawPage);
       }
     } catch (e) {
       if (mounted) {
@@ -1581,13 +1850,34 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   }
 
   void _openProfilePrivacyScreen() {
-    final user = widget.currentUser;
-    if (user == null) return;
+    final user = _currentUser ?? widget.currentUser;
+    if (user == null) {
+      AppToast.show(
+        context,
+        'Chưa có thông tin tài khoản để mở cài đặt.',
+        tone: AppToastTone.info,
+      );
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ProfilePrivacyScreen(
           user: user,
           ownedDeviceCount: _ownedDevices.length,
+          zoneCount: _zones.length,
+          isAutoRefresh: _isAutoRefresh,
+          onToggleAutoRefresh: (enabled) {
+            if (enabled != _isAutoRefresh) {
+              _toggleAutoRefresh();
+            }
+          },
+          onUserUpdated: (updated) {
+            if (mounted) {
+              setState(() => _currentUser = updated);
+            }
+            widget.onUserUpdated?.call(updated);
+          },
+          onLogout: widget.onLogout,
           onAccountDeleted: () {
             unawaited(_handleAccountDeleted());
           },
@@ -1701,150 +1991,108 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           ),
           child: AppBar(
             titleSpacing: 12,
-            title: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 30,
-                  height: 30,
-                  decoration: BoxDecoration(
-                    color: AppColors.botanical,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Icon(Icons.eco_rounded, color: Colors.white, size: 18),
-                ),
-                const SizedBox(width: 8),
-                const Flexible(
-                  child: Text(
-                    'Smart Soil',
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.inkPrimary,
-                      letterSpacing: -0.2,
+            title: Builder(
+              builder: (_) {
+                final activeZ = _activeZone;
+                final hasZone = activeZ != null;
+                final accent =
+                    hasZone ? zoneAccentColor(activeZ.id) : AppColors.warningDot;
+                return Align(
+                  alignment: Alignment.centerLeft,
+                  child: Material(
+                    color: hasZone ? AppColors.optimalBg : AppColors.warningBg,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(999),
+                      side: BorderSide(
+                        color: hasZone
+                            ? AppColors.optimalBorder
+                            : AppColors.warningBorder,
+                      ),
+                    ),
+                    child: InkWell(
+                      key: const Key('top-zone-pill'),
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () => _openZonePicker(requireForMeasure: false),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 7,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 9,
+                              height: 9,
+                              decoration: BoxDecoration(
+                                color: accent,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Flexible(
+                              child: Text(
+                                hasZone
+                                    ? activeZ.pillLabel
+                                    : 'Chọn lô vườn',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: hasZone
+                                      ? AppColors.optimalInk
+                                      : AppColors.warningInk,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 3),
+                            Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 18,
+                              color: hasZone
+                                  ? AppColors.optimalInk
+                                  : AppColors.warningInk,
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ],
+                );
+              },
             ),
             actions: [
               StatusPill(
                 label: !hasDevice
                     ? 'Chưa có máy'
-                    : (isOnline ? 'Trực tuyến' : 'Ngoại tuyến'),
+                    : (_connectedBleDeviceId != null &&
+                            _connectedBleDeviceId!.isNotEmpty
+                        ? 'BLE'
+                        : (isOnline ? 'Trực tuyến' : 'Ngoại tuyến')),
                 tone: !hasDevice
                     ? StatusTone.neutral
-                    : (isOnline ? StatusTone.optimal : StatusTone.danger),
+                    : (_connectedBleDeviceId != null &&
+                            _connectedBleDeviceId!.isNotEmpty
+                        ? StatusTone.info
+                        : (isOnline ? StatusTone.optimal : StatusTone.danger)),
                 showDot: true,
               ),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                padding: EdgeInsets.zero,
-                tooltip: _isAutoRefresh
-                    ? 'Đang tự cập nhật dữ liệu'
-                    : 'Tự cập nhật đang tắt',
-                icon: Icon(
-                  _isAutoRefresh ? Icons.sync_rounded : Icons.sync_disabled_rounded,
-                  color: _isAutoRefresh ? AppColors.botanical : AppColors.inkMuted,
-                  size: 20,
-                ),
-                onPressed: _toggleAutoRefresh,
-              ),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                padding: EdgeInsets.zero,
-                tooltip: 'Làm mới ngay',
-                icon: const Icon(Icons.refresh_rounded, color: AppColors.inkPrimary, size: 20),
-                onPressed: () {
-                  if (!AppToast.allowAction(
-                    'shell_refresh',
-                    cooldown: const Duration(milliseconds: 700),
-                  )) {
-                    return;
-                  }
-                  _loadData();
-                  if (_hasOpenedMapTab) {
-                    setState(() => _mapRefreshToken++);
-                  }
-                },
-              ),
-              PopupMenuButton<String>(
-                tooltip: 'Tài khoản & thiết bị',
-                padding: EdgeInsets.zero,
-                icon: const Icon(Icons.account_circle_outlined, color: AppColors.inkPrimary, size: 21),
-                onSelected: (value) {
-                  if (value == 'claim') {
-                    _openClaimScreen();
-                  } else if (value == 'profile') {
-                    _openProfilePrivacyScreen();
-                  } else if (value == 'logout') {
-                    widget.onLogout?.call();
-                  }
-                },
-                itemBuilder: (ctx) => [
-                  if (widget.currentUser != null)
-                    PopupMenuItem<String>(
-                      enabled: false,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.currentUser!.fullName.isNotEmpty
-                                ? widget.currentUser!.fullName
-                                : widget.currentUser!.email,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.inkPrimary,
-                            ),
-                          ),
-                          Text(
-                            widget.currentUser!.email,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.inkSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  const PopupMenuItem<String>(
-                    value: 'claim',
-                    child: Row(
-                      children: [
-                        Icon(Icons.qr_code_scanner_rounded, size: 18),
-                        SizedBox(width: 8),
-                        Text('Kết nối thiết bị (Quét QR)'),
-                      ],
-                    ),
-                  ),
-                  if (widget.currentUser != null)
-                    const PopupMenuItem<String>(
-                      value: 'profile',
-                      child: Row(
-                        children: [
-                          Icon(Icons.privacy_tip_outlined, size: 18),
-                          SizedBox(width: 8),
-                          Text('Hồ sơ & Quyền riêng tư'),
-                        ],
-                      ),
-                    ),
-                  if (widget.onLogout != null)
-                    const PopupMenuItem<String>(
-                      value: 'logout',
-                      child: Row(
-                        children: [
-                          Icon(Icons.logout_rounded, size: 18, color: AppColors.dangerInk),
-                          SizedBox(width: 8),
-                          Text('Đăng xuất', style: TextStyle(color: AppColors.dangerInk)),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
               const SizedBox(width: 4),
+              IconButton(
+                key: const Key('appbar-settings-btn'),
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                padding: EdgeInsets.zero,
+                tooltip: 'Cài đặt & Hồ sơ',
+                icon: const Icon(
+                  Icons.settings_outlined,
+                  color: AppColors.inkPrimary,
+                  size: 22,
+                ),
+                onPressed: _openProfilePrivacyScreen,
+              ),
+              const SizedBox(width: 6),
             ],
           ),
         ),
@@ -1872,6 +2120,25 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                   latestOfflineBatch: _latestUnsyncedOfflineBatch,
                   isOfflineMode: _isOfflineMode,
                   onOpenOfflineQueue: _openOfflineQueue,
+                  activeZone: _activeZone,
+                  onEditZoneCrop: _activeZone == null || _isOfflineMode
+                      ? null
+                      : () async {
+                          final z = _activeZone;
+                          if (z == null) return;
+                          final updated = await showEditZoneCropSheet(
+                            context,
+                            zone: z,
+                          );
+                          if (updated != null && context.mounted) {
+                            _upsertZoneInState(updated);
+                            AppToast.show(
+                              context,
+                              'Đã cập nhật: ${updated.pillLabel}',
+                              tone: AppToastTone.success,
+                            );
+                          }
+                        },
                 ),
                 ControlTab(
                   hasActiveDevice: hasDevice,
@@ -1885,12 +2152,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                   isControlBusy: _isControlBusy,
                   zones: _zones,
                   selectedZoneId: _selectedZoneId,
-                  onZoneChanged: (val) {
-                    setState(() {
-                      _hasUserSelectedZone = true;
-                      _selectedZoneId = val;
-                    });
-                  },
+                  onZoneChanged: (val) => _selectZone(val),
+                  onManageZones: () => _openZonePicker(requireForMeasure: false),
                   initialEnvironmentLabel: _defaultEnvironmentLabel,
                   onEnvironmentLabelChanged: (val) {
                     _defaultEnvironmentLabel = val;
@@ -1927,18 +2190,27 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                         cachedSurveyPoints: _cachedSurveyPoints,
                         pendingOfflineBatches: _unsyncedOfflineBatches,
                         onSurveyPointsLoaded: _handleSurveyPointsLoaded,
-                        onZoneChanged: (val) {
-                          setState(() {
-                            _hasUserSelectedZone = true;
-                            _selectedZoneId = val;
-                          });
-                        },
+                        onZoneChanged: (val) => _selectZone(val),
                       )
                     : const SizedBox.shrink(),
                 HistoryTab(
                   medianHistory: _history,
                   rawHistory: _rawHistory,
-                  onRefresh: () => _loadData(),
+                  zonesById: {for (final z in _zones) z.id: z},
+                  pageSize: _historyPageSize,
+                  currentMedianPage: _medianPage,
+                  totalMedianCount: _medianTotalCount,
+                  isLoadingMedianPage: _isLoadingMedianPage,
+                  onLoadMedianPage: widget.enableAutoFetch
+                      ? _loadMedianHistoryPage
+                      : null,
+                  currentRawPage: _rawPage,
+                  totalRawCount: _rawTotalCount,
+                  isLoadingRawPage: _isLoadingRawPage,
+                  onLoadRawPage: widget.enableAutoFetch
+                      ? _loadRawHistoryPage
+                      : null,
+                  onRefresh: () => _loadMedianHistoryPage(_medianPage),
                   onDeleteSingleRaw: _confirmDeleteSingleRaw,
                   onDeleteBulkRaw: _confirmDeleteBulkRaw,
                 ),

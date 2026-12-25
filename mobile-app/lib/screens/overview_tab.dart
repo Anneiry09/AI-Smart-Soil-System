@@ -3,7 +3,9 @@ import 'package:intl/intl.dart';
 import '../models/ai_recommendation.dart';
 import '../models/offline_models.dart';
 import '../models/soil_data.dart';
+import '../models/zone_map_summary.dart';
 import '../theme/app_theme.dart';
+import '../utils/crop_catalog.dart';
 import '../utils/farmer_labels.dart';
 import '../utils/offline_soil_preview.dart';
 import '../widgets/ai_diagnosis_card.dart';
@@ -23,6 +25,8 @@ class OverviewTab extends StatelessWidget {
   final OfflineBatchRecord? latestOfflineBatch;
   final bool isOfflineMode;
   final VoidCallback? onOpenOfflineQueue;
+  final FarmZoneItem? activeZone;
+  final VoidCallback? onEditZoneCrop;
 
   const OverviewTab({
     super.key,
@@ -40,6 +44,8 @@ class OverviewTab extends StatelessWidget {
     this.latestOfflineBatch,
     this.isOfflineMode = false,
     this.onOpenOfflineQueue,
+    this.activeZone,
+    this.onEditZoneCrop,
   });
 
   Widget _buildOfflinePreviewCard(OfflineBatchRecord batch) {
@@ -353,53 +359,119 @@ class OverviewTab extends StatelessWidget {
             const SizedBox(height: 12),
           ],
 
-          // Dải trạng thái thiết bị gọn
+          // Dải ngữ cảnh lô vườn & thời gian đo gần nhất (bỏ mã kỹ thuật rườm rà)
           SurfaceCard(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-            radius: 12,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            radius: 14,
+            child: Row(
               children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.sensors_rounded,
-                      size: 18,
-                      color: data.isOnline ? AppColors.botanical : AppColors.dangerDot,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '${data.deviceId}  #${data.id ?? "---"}',
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        activeZone != null
+                            ? '${activeZone!.name} · ${CropCatalog.shortLabel(activeZone!.cropType)}'
+                            : 'Đất vườn thực tế',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 13,
+                          fontSize: 14.5,
                           fontWeight: FontWeight.w700,
                           color: AppColors.inkPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'Đo gần nhất: ${timeFormat.format(data.createdAt)}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: AppColors.inkSecondary,
                           fontFeatures: AppTheme.tabularFigures,
                         ),
                       ),
-                    ),
-                    if (isAutoRefresh) ...[
-                      const SizedBox(width: 8),
-                      const StatusPill(label: 'Live 5s', tone: StatusTone.optimal, showDot: true),
                     ],
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Cập nhật: ${timeFormat.format(data.createdAt)}',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppColors.inkSecondary,
-                    fontFeatures: AppTheme.tabularFigures,
                   ),
                 ),
+                if (activeZone != null && onEditZoneCrop != null) ...[
+                  const SizedBox(width: 8),
+                  TextButton(
+                    key: const Key('overview-change-crop-btn'),
+                    style: TextButton.styleFrom(
+                      backgroundColor: AppColors.optimalBg,
+                      foregroundColor: AppColors.botanical,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 6,
+                      ),
+                      minimumSize: const Size(0, 34),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: onEditZoneCrop,
+                    child: const Text(
+                      'Đổi cây',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
+
+          // Thẻ đánh giá AI riêng cho loại cây đang trồng của lô (nếu lô đã gắn cây)
+          if (ai != null &&
+              !ai.isHardwareError &&
+              ai.targetCropEvaluation != null) ...[
+            _TargetCropAiCard(
+              evaluation: ai.targetCropEvaluation!,
+              onChangeCrop: onEditZoneCrop,
+            ),
+            const SizedBox(height: 14),
+          ] else if (ai != null &&
+              !ai.isHardwareError &&
+              activeZone != null &&
+              activeZone!.cropType == null) ...[
+            SurfaceCard(
+              padding: const EdgeInsets.all(14),
+              accentBorderLeft: AppColors.water,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Đất trống — AI gợi ý cây phù hợp',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.infoInk,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Lô này chưa gắn loại cây trồng. Xem gợi ý cây phù hợp ở phần AI bên dưới hoặc gắn loại cây bạn định trồng.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.35,
+                      color: AppColors.inkSecondary,
+                    ),
+                  ),
+                  if (onEditZoneCrop != null) ...[
+                    const SizedBox(height: 10),
+                    OutlinedButton(
+                      onPressed: onEditZoneCrop,
+                      child: const Text('Gắn loại cây cho lô này'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
 
           // Tầng 1: Điểm sức khỏe AI & Hồ sơ đất (hoặc cảnh báo lỗi RS485)
           if (ai != null) ...[
@@ -710,6 +782,114 @@ class _NpkColumn extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+}
+
+class _TargetCropAiCard extends StatelessWidget {
+  final TargetCropEvaluation evaluation;
+  final VoidCallback? onChangeCrop;
+
+  const _TargetCropAiCard({
+    required this.evaluation,
+    this.onChangeCrop,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final StatusTone tone;
+    if (evaluation.recommendationTier == 'HIGH_SUITABILITY') {
+      tone = StatusTone.optimal;
+    } else if (evaluation.recommendationTier == 'MODERATE_SUITABILITY') {
+      tone = StatusTone.warning;
+    } else {
+      tone = StatusTone.danger;
+    }
+    final palette = StatusPalette.of(tone);
+
+    return SurfaceCard(
+      padding: const EdgeInsets.all(14),
+      accentBorderLeft: palette.dot,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Đánh giá AI cho cây đang trồng',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: palette.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${evaluation.cropVi} · ${evaluation.tierLabelVi}',
+                      style: const TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.inkPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.bg,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: palette.border),
+                ),
+                child: Column(
+                  children: [
+                    Text(
+                      '${evaluation.confidencePercent.round()}%',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: palette.ink,
+                        height: 1.0,
+                        fontFeatures: AppTheme.tabularFigures,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Phù hợp',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: palette.ink,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (evaluation.advisoryVi.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              evaluation.advisoryVi,
+              style: const TextStyle(
+                fontSize: 13.5,
+                height: 1.4,
+                color: AppColors.inkSecondary,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

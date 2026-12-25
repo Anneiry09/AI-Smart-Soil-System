@@ -52,54 +52,16 @@ class Esp32ControlCard extends StatefulWidget {
 }
 
 class _Esp32ControlCardState extends State<Esp32ControlCard> {
-  static const List<String> _quickSuggestions = [
-    'Đất vườn thực tế',
-    'Gốc cây bệnh',
-    'Vùng trũng',
-  ];
-
-  late TextEditingController _envLabelCtrl;
-  bool _userDirty = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final initial = widget.initialEnvironmentLabel?.trim();
-    _envLabelCtrl = TextEditingController(
-      text: (initial != null && initial.isNotEmpty)
-          ? initial
-          : (widget.state?.currentEnvironmentLabel ?? 'Đất trồng thực tế'),
-    );
-  }
-
-  @override
-  void didUpdateWidget(covariant Esp32ControlCard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final nextState = widget.state;
-    if (nextState != null && !_userDirty) {
-      if (nextState.currentEnvironmentLabel != null &&
-          nextState.currentEnvironmentLabel!.isNotEmpty) {
-        _envLabelCtrl.text = nextState.currentEnvironmentLabel!;
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _envLabelCtrl.dispose();
-    super.dispose();
-  }
-
   Future<void> _trigger(String action, int? targetCount) async {
+    final fallbackLabel = widget.initialEnvironmentLabel?.trim();
     await widget.onCommand(
       action,
       targetCount,
       true,
-      _envLabelCtrl.text.trim(),
+      (fallbackLabel != null && fallbackLabel.isNotEmpty)
+          ? fallbackLabel
+          : 'Đất trồng thực tế',
     );
-    if (mounted) {
-      _userDirty = false;
-    }
   }
 
   IconData _gpsSignalIcon(StatusTone tone) {
@@ -123,19 +85,6 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          widget.isOfflineMode
-              ? 'Đang ngoại tuyến — đo tự động qua mạng tạm khóa. Dùng nút Đo BLE ở chính giữa thanh dưới để đo 1 điểm.'
-              : (widget.isEnabled
-                  ? 'Dùng nút Đo tròn ở chính giữa thanh dưới để đo 1 điểm nhanh. Cài đặt lô đo, nhãn mặc định hoặc bật đo liên tục tại chỗ bên dưới.'
-                  : 'Hãy kết nối máy đo bằng mã QR trước khi thao tác đo đất.'),
-          style: const TextStyle(
-            fontSize: 13.5,
-            height: 1.4,
-            color: AppColors.inkSecondary,
-          ),
-        ),
-        const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -163,7 +112,7 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
                   color: AppColors.inkSecondary,
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               OutlinedButton.icon(
                 key: const Key('continuous-measure-cta'),
                 style: OutlinedButton.styleFrom(
@@ -184,127 +133,11 @@ class _Esp32ControlCardState extends State<Esp32ControlCard> {
                 label: Text(
                   widget.isOfflineMode
                       ? 'Đo tự động tại chỗ (Cần có mạng)'
-                      : 'Đo tự động tại chỗ',
+                      : 'Bắt đầu đo tự động tại chỗ',
                 ),
               ),
             ],
           ),
-        ),
-        if (widget.zones.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          Builder(
-            builder: (context) {
-              final effectiveZoneId =
-                  widget.zones.any((z) => z.id == widget.selectedZoneId)
-                      ? widget.selectedZoneId
-                      : null;
-              return DropdownButtonFormField<int?>(
-                key: ValueKey<String>(
-                  '${effectiveZoneId ?? "none"}_${widget.zones.length}',
-                ),
-                initialValue: effectiveZoneId,
-                isExpanded: true,
-                style: const TextStyle(
-                  fontSize: 15,
-                  color: AppColors.inkPrimary,
-                  fontWeight: FontWeight.w500,
-                ),
-                decoration: const InputDecoration(
-                  labelText: 'Khu vực / lô đo',
-                  labelStyle: TextStyle(
-                    fontSize: 15,
-                    color: AppColors.inkSecondary,
-                  ),
-                  contentPadding: EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 14,
-                  ),
-                ),
-                items: [
-                  const DropdownMenuItem<int?>(
-                    value: null,
-                    child: Text(
-                      'Chung (không chọn lô cụ thể)',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 15),
-                    ),
-                  ),
-                  ...widget.zones.map(
-                    (z) => DropdownMenuItem<int?>(
-                      value: z.id,
-                      child: Text(
-                        z.displayLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 15),
-                      ),
-                    ),
-                  ),
-                ],
-                onChanged: widget.isBusy ? null : widget.onZoneChanged,
-              );
-            },
-          ),
-        ],
-        const SizedBox(height: 12),
-        TextField(
-          controller: _envLabelCtrl,
-          maxLength: 120,
-          style: const TextStyle(
-            fontSize: 14.5,
-            color: AppColors.inkPrimary,
-          ),
-          onChanged: (val) {
-            _userDirty = true;
-            widget.onEnvironmentLabelChanged?.call(val.trim());
-          },
-          decoration: const InputDecoration(
-            labelText: 'Nhãn vị trí hoặc loại đất mặc định',
-            hintText: 'Ví dụ: Gốc sầu riêng vàng lá',
-            counterText: '',
-            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: _quickSuggestions
-              .map(
-                (label) => ActionChip(
-                  label: Text(
-                    label,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      color: AppColors.inkPrimary,
-                    ),
-                  ),
-                  onPressed: widget.isBusy
-                      ? null
-                      : () {
-                          setState(() {
-                            _userDirty = true;
-                            _envLabelCtrl.text = label;
-                          });
-                          widget.onEnvironmentLabelChanged?.call(label);
-                        },
-                ),
-              )
-              .toList(),
-        ),
-        const SizedBox(height: 10),
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(double.infinity, 44),
-            textStyle: const TextStyle(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          onPressed: canTrigger ? () => _trigger('set_environment', null) : null,
-          icon: const Icon(Icons.bookmark_added_outlined, size: 19),
-          label: const Text('Lưu nhãn môi trường'),
         ),
       ],
     );

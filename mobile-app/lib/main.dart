@@ -175,6 +175,11 @@ class _AuthGateState extends State<_AuthGate> {
     return AppShellScreen(
       enableAutoFetch: widget.enableAutoFetch,
       currentUser: _currentUser,
+      onUserUpdated: (updated) {
+        if (mounted) {
+          setState(() => _currentUser = updated);
+        }
+      },
       onLogout: _handleLogout,
     );
   }

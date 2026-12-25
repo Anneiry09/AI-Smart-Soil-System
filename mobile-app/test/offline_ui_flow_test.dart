@@ -289,7 +289,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Máy đo Sầu Riêng A'), findsOneWidget);
-      expect(find.textContaining('Lô Sầu Riêng Bắc'), findsOneWidget);
+      expect(find.textContaining('Lô Sầu Riêng Bắc'), findsWidgets);
       expect(find.text('Đo BLE'), findsOneWidget);
     },
   );
@@ -646,6 +646,11 @@ void main() {
 
       expect(find.byType(PolygonLayer), findsOneWidget);
       expect(find.byType(TileLayer), findsNothing);
+
+      final toggleNoteBtn = find.byKey(const Key('pin-toggle-note-btn'));
+      await tester.ensureVisible(toggleNoteBtn);
+      await tester.tap(toggleNoteBtn);
+      await tester.pumpAndSettle();
 
       await tester.enterText(find.byType(TextField), 'Gốc sầu riêng số 7');
       await tester.tap(find.text(FarmerLabels.pinConfirmCta));

@@ -223,4 +223,28 @@ class OfflineLocalStore {
       return resetCount;
     });
   }
+
+  String _prefsFileName(int userId) => 'user_ui_prefs_u$userId.json';
+
+  Future<void> saveSelectedZoneId(int userId, int? zoneId) {
+    final key = _prefsFileName(userId);
+    return _synchronized(key, () async {
+      await _atomicWriteJson(key, {'selected_zone_id': zoneId});
+    });
+  }
+
+  Future<int?> loadSelectedZoneId(int userId) {
+    final key = _prefsFileName(userId);
+    return _synchronized(key, () async {
+      final raw = await _readRawText(key);
+      if (raw == null || raw.trim().isEmpty) return null;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && decoded['selected_zone_id'] is num) {
+          return (decoded['selected_zone_id'] as num).toInt();
+        }
+      } catch (_) {}
+      return null;
+    });
+  }
 }

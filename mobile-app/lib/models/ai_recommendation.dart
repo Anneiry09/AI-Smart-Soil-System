@@ -119,6 +119,45 @@ class SoilProfileSummary {
   }
 }
 
+class TargetCropEvaluation {
+  final String cropId;
+  final String cropVi;
+  final double suitabilityScore;
+  final double confidencePercent;
+  final bool recommended;
+  final String recommendationTier;
+  final String tierLabelVi;
+  final String advisoryVi;
+
+  const TargetCropEvaluation({
+    required this.cropId,
+    required this.cropVi,
+    required this.suitabilityScore,
+    required this.confidencePercent,
+    required this.recommended,
+    required this.recommendationTier,
+    required this.tierLabelVi,
+    required this.advisoryVi,
+  });
+
+  factory TargetCropEvaluation.fromJson(Map<String, dynamic> json) {
+    final score = (json['suitability_score'] as num?)?.toDouble() ?? 0.0;
+    final pct = (json['confidence_percent'] as num?)?.toDouble() ??
+        (score * 100.0).clamp(0.0, 100.0);
+    return TargetCropEvaluation(
+      cropId: (json['crop_id'] ?? '').toString(),
+      cropVi: (json['crop_vi'] ?? json['crop_id'] ?? '').toString(),
+      suitabilityScore: score,
+      confidencePercent: pct.clamp(0.0, 100.0),
+      recommended: json['recommended'] == true,
+      recommendationTier:
+          (json['recommendation_tier'] ?? 'MODERATE_SUITABILITY').toString(),
+      tierLabelVi: (json['tier_label_vi'] ?? 'Đang đánh giá').toString(),
+      advisoryVi: (json['advisory_vi'] ?? '').toString(),
+    );
+  }
+}
+
 class AiRecommendation {
   final int? evaluationId;
   final String deviceId;
@@ -131,6 +170,7 @@ class AiRecommendation {
   final String healthCode;
   final String? prerequisiteNote;
   final SoilProfileSummary? soilProfile;
+  final TargetCropEvaluation? targetCropEvaluation;
   final List<String> faultReasons;
   final List<SoilPillar> pillars;
   final List<CropSuggestion> topCrops;
@@ -148,6 +188,7 @@ class AiRecommendation {
     required this.healthCode,
     this.prerequisiteNote,
     this.soilProfile,
+    this.targetCropEvaluation,
     required this.faultReasons,
     required this.pillars,
     required this.topCrops,
@@ -165,6 +206,13 @@ class AiRecommendation {
     final parsedProfile = (rawProfile != null && (rawProfile['profile_name']?.toString().isNotEmpty ?? false))
         ? SoilProfileSummary.fromJson(rawProfile)
         : null;
+    final rawTargetCrop = ai['target_crop_evaluation'] is Map
+        ? Map<String, dynamic>.from(ai['target_crop_evaluation'] as Map)
+        : null;
+    final parsedTargetCrop = (rawTargetCrop != null &&
+            (rawTargetCrop['crop_id']?.toString().isNotEmpty ?? false))
+        ? TargetCropEvaluation.fromJson(rawTargetCrop)
+        : null;
 
     return AiRecommendation(
       evaluationId: (json['evaluation_id'] as num?)?.toInt(),
@@ -178,6 +226,7 @@ class AiRecommendation {
       healthCode: health['code']?.toString() ?? (isErr ? 'HARDWARE_ERROR' : 'UNKNOWN'),
       prerequisiteNote: ai['crop_prerequisite_note']?.toString(),
       soilProfile: parsedProfile,
+      targetCropEvaluation: parsedTargetCrop,
       faultReasons: ((ai['fault_reasons'] as List?) ?? const []).map((e) => e.toString()).toList(),
       pillars: ((ai['pillars'] as List?) ?? const [])
           .map((e) => SoilPillar.fromJson(Map<String, dynamic>.from(e as Map)))

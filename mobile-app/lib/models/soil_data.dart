@@ -3,6 +3,7 @@ import '../theme/app_theme.dart';
 
 class SoilData {
   final int? id;
+  final int? zoneId;
   final String deviceId;
   final double moisture;
   final double temperature;
@@ -21,6 +22,7 @@ class SoilData {
 
   SoilData({
     this.id,
+    this.zoneId,
     required this.deviceId,
     required this.moisture,
     required this.temperature,
@@ -51,6 +53,7 @@ class SoilData {
 
     return SoilData(
       id: (json['id'] as num?)?.toInt(),
+      zoneId: (json['zone_id'] as num?)?.toInt(),
       deviceId: (json['device_id'] ?? '').toString(),
       moisture: (json['moisture'] as num?)?.toDouble() ?? 0.0,
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.0,

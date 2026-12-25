@@ -10,12 +10,14 @@ import '../models/zone_map_summary.dart';
 import '../services/api_service.dart';
 import '../services/offline_tile_cache.dart';
 import '../theme/app_theme.dart';
+import '../utils/crop_catalog.dart';
 import '../utils/farmer_labels.dart';
 import '../utils/offline_geo_utils.dart';
 import '../utils/offline_soil_preview.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/offline_grid_layer.dart';
 import '../widgets/pin_confirmation_sheet.dart';
+import '../widgets/zone_picker_sheet.dart';
 
 /// Vẽ chấm tròn mờ kèm viền nét đứt cam cho các điểm đo lúc sóng yếu.
 class _DashedCirclePainter extends CustomPainter {
@@ -113,6 +115,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
   bool _isSatellite = true;
   bool _showUnlocatedView = false;
+  bool _viewAllZones = true;
   String _deployMode = 'PORTABLE'; // PORTABLE | FIXED
   String _selectedMetric = 'health_score';
   String _boundaryMode = 'convex_hull';
@@ -476,9 +479,10 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     setState(() => _isLoadingMap = true);
     try {
       final activeDeviceId = widget.deviceId;
+      final int? queryZoneId = _viewAllZones ? null : _selectedZoneId;
       final results = await Future.wait<dynamic>([
         ApiService.fetchSurveyArea(
-          zoneId: _selectedZoneId,
+          zoneId: queryZoneId,
           deviceId: activeDeviceId,
           bufferM: _bufferM,
           useConcave: _useConcave,
@@ -487,11 +491,11 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         ),
         ApiService.fetchUnlocatedBatches(
           deviceId: activeDeviceId,
-          zoneId: _selectedZoneId,
+          zoneId: queryZoneId,
           limit: 50,
         ).catchError((_) => <SoilBatchItem>[]),
-        if (_selectedZoneId != null)
-          ApiService.fetchZoneMapSummary(_selectedZoneId!)
+        if (queryZoneId != null)
+          ApiService.fetchZoneMapSummary(queryZoneId)
               .then<ZoneMapSummary?>((v) => v)
               .catchError((_) => _zoneSummary),
       ]);
@@ -3146,6 +3150,192 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     );
   }
 
+  String _currentMapScopeLabel() {
+    if (_viewAllZones) {
+      final count = _zones.length;
+      return count > 0 ? 'Tất cả các lô ($count)' : 'Tất cả các lô';
+    }
+    for (final z in _zones) {
+      if (z.id == _selectedZoneId) {
+        return z.name;
+      }
+    }
+    return 'Tất cả các lô';
+  }
+
+  void _showZoneScopeSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Hiển thị lô trên bản đồ',
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.inkPrimary,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Đóng',
+                    onPressed: () => Navigator.of(sheetCtx).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Material(
+                color: _viewAllZones ? AppColors.optimalBg : AppColors.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(
+                    color: _viewAllZones
+                        ? AppColors.botanical
+                        : AppColors.border,
+                    width: _viewAllZones ? 1.6 : 1.0,
+                  ),
+                ),
+                child: InkWell(
+                  key: const Key('map-scope-all-zones'),
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    setState(() => _viewAllZones = true);
+                    _refreshSurveyAndBatches(recenterIfAvailable: true);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _zones.isNotEmpty
+                              ? 'Tất cả các lô (${_zones.length} lô)'
+                              : 'Tất cả các lô',
+                          style: const TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.inkPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        const Text(
+                          'Vẽ tách biệt từng ranh giới và điểm đo của mỗi lô, không nối chéo nhau',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AppColors.inkSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              if (_zones.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: _zones.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (_, idx) {
+                      final z = _zones[idx];
+                      final selected = !_viewAllZones && _selectedZoneId == z.id;
+                      return Material(
+                        color: selected ? AppColors.optimalBg : AppColors.surface,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: BorderSide(
+                            color: selected
+                                ? AppColors.botanical
+                                : AppColors.border,
+                            width: selected ? 1.6 : 1.0,
+                          ),
+                        ),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () {
+                            Navigator.of(sheetCtx).pop();
+                            setState(() {
+                              _viewAllZones = false;
+                              _selectedZoneId = z.id;
+                            });
+                            widget.onZoneChanged?.call(z.id);
+                            _refreshSurveyAndBatches(recenterIfAvailable: true);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 11,
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 10,
+                                  height: 10,
+                                  decoration: BoxDecoration(
+                                    color: zoneAccentColor(z.id),
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        z.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.inkPrimary,
+                                        ),
+                                      ),
+                                      Text(
+                                        CropCatalog.fullLabel(z.cropType),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          color: AppColors.inkSecondary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildMapCanvas() {
     final area = _surveyArea;
     final bool isOfflineCanvas = _effectiveOfflineMode;
@@ -3292,17 +3482,101 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
               ),
     );
 
+    final zoneSlices = area?.zoneAreas ?? const <ZoneSurveySlice>[];
     final boundaryOverlayPolygons = <Polygon>[
-      for (final ring in boundaryPolys)
-        if (ring.length >= 3)
-          Polygon(
-            points: ring,
-            color: voronoiPolygons.isEmpty
-                ? onlineBorderColor.withValues(alpha: 0.28)
-                : Colors.transparent,
-            borderColor: onlineBorderColor,
-            borderStrokeWidth: 2.5,
-          ),
+      if (zoneSlices.isNotEmpty)
+        for (final slice in zoneSlices)
+          for (final ring in slice.boundaryPolygons)
+            if (ring.length >= 3)
+              Polygon(
+                points: ring,
+                color: voronoiPolygons.isEmpty
+                    ? zoneAccentColor(slice.zoneId).withValues(alpha: 0.24)
+                    : Colors.transparent,
+                borderColor: zoneAccentColor(slice.zoneId),
+                borderStrokeWidth: 2.5,
+              )
+      else
+        for (final ring in boundaryPolys)
+          if (ring.length >= 3)
+            Polygon(
+              points: ring,
+              color: voronoiPolygons.isEmpty
+                  ? onlineBorderColor.withValues(alpha: 0.28)
+                  : Colors.transparent,
+              borderColor: onlineBorderColor,
+              borderStrokeWidth: 2.5,
+            ),
+    ];
+
+    final zoneLabelMarkers = <Marker>[
+      if (_viewAllZones && zoneSlices.isNotEmpty)
+        for (final slice in zoneSlices)
+          if (slice.labelAnchor != null)
+            Marker(
+              point: slice.labelAnchor!,
+              width: 150,
+              height: 30,
+              child: GestureDetector(
+                onTap: () {
+                  setState(() {
+                    _viewAllZones = false;
+                    _selectedZoneId = slice.zoneId;
+                  });
+                  widget.onZoneChanged?.call(slice.zoneId);
+                  _refreshSurveyAndBatches(recenterIfAvailable: true);
+                },
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xF5FFFFFF),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: zoneAccentColor(slice.zoneId),
+                        width: 1.2,
+                      ),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x28000000),
+                          blurRadius: 4,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: zoneAccentColor(slice.zoneId),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            '${slice.zoneName} · ${CropCatalog.shortLabel(slice.cropType)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.inkPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
     ];
 
     final rawHullDashes = _buildDashedRawHullLines(rawHullPolys);
@@ -3361,6 +3635,8 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
             if (boundaryOverlayPolygons.isNotEmpty)
               PolygonLayer(polygons: boundaryOverlayPolygons),
             if (rawHullDashes.isNotEmpty) PolylineLayer(polylines: rawHullDashes),
+            if (zoneLabelMarkers.isNotEmpty)
+              MarkerLayer(markers: zoneLabelMarkers),
             if (_userLocation != null &&
                 _userLocationAccuracyM != null &&
                 _userLocationAccuracyM!.isFinite &&
@@ -3544,7 +3820,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
             ),
           ),
 
-        // 1 thanh nổi gọn duy nhất ở mép trên: Chọn chỉ số + Chưa có vị trí + Tùy chỉnh
+        // 1 thanh nổi gọn duy nhất ở mép trên: Tất cả các lô + Chọn chỉ số + Chưa có vị trí + Tùy chỉnh
         Positioned(
           top: 10,
           left: 10,
@@ -3552,46 +3828,37 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           child: Row(
             children: [
               Flexible(
+                flex: 5,
                 child: _buildFloatingSurface(
                   radius: 999,
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
-                      key: const Key('map-metric-pill'),
-                      onTap: _showMetricPickerSheet,
+                      key: const Key('map-scope-pill'),
+                      onTap: _showZoneScopeSheet,
                       child: SizedBox(
                         height: 44,
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 13),
+                          padding: const EdgeInsets.symmetric(horizontal: 11),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Container(
-                                width: 9,
-                                height: 9,
-                                decoration: const BoxDecoration(
-                                  color: AppColors.botanical,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
                               Flexible(
                                 child: Text(
-                                  metricInfo.label,
+                                  _currentMapScopeLabel(),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    fontSize: 14.5,
+                                    fontSize: 13.5,
                                     fontWeight: FontWeight.w700,
                                     color: AppColors.inkPrimary,
-                                    letterSpacing: -0.1,
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 4),
+                              const SizedBox(width: 2),
                               const Icon(
                                 Icons.keyboard_arrow_down_rounded,
-                                size: 20,
+                                size: 18,
                                 color: AppColors.inkSecondary,
                               ),
                             ],
@@ -3602,7 +3869,53 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
+              Flexible(
+                flex: 4,
+                child: _buildFloatingSurface(
+                  radius: 999,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      key: const Key('map-metric-pill'),
+                      onTap: _showMetricPickerSheet,
+                      child: SizedBox(
+                        height: 44,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 11),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: const BoxDecoration(
+                                  color: AppColors.botanical,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  metricInfo.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.inkPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
               _buildFloatingIconButton(
                 key: const Key('map-unlocated-btn'),
                 icon: Icons.pin_drop_outlined,
@@ -3613,7 +3926,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                     : AppColors.inkPrimary,
                 onPressed: () => setState(() => _showUnlocatedView = true),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               _buildFloatingIconButton(
                 key: const Key('map-options-btn'),
                 icon: Icons.tune_rounded,

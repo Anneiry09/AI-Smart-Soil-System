@@ -291,18 +291,98 @@ class SurveyPointData {
   }
 }
 
+/// Vùng khảo sát tách biệt của từng Lô vườn trong chế độ "Tất cả các lô".
+class ZoneSurveySlice {
+  final int zoneId;
+  final String zoneName;
+  final String? cropType;
+  final int sampleCount;
+  final double areaM2;
+  final String hullType;
+  final List<List<LatLng>> boundaryPolygons;
+  final List<List<LatLng>> rawHullPolygons;
+  final List<VoronoiCellData> voronoiCells;
+  final List<SurveyPointData> points;
+  final List<int> outlierBatchIds;
+
+  const ZoneSurveySlice({
+    required this.zoneId,
+    required this.zoneName,
+    this.cropType,
+    required this.sampleCount,
+    required this.areaM2,
+    this.hullType = 'none',
+    this.boundaryPolygons = const [],
+    this.rawHullPolygons = const [],
+    this.voronoiCells = const [],
+    this.points = const [],
+    this.outlierBatchIds = const [],
+  });
+
+  /// Tâm trung bình của các điểm trong lô để đặt nhãn tên lô trên bản đồ.
+  LatLng? get labelAnchor {
+    if (points.isEmpty) return null;
+    double sumLat = 0;
+    double sumLon = 0;
+    for (final p in points) {
+      sumLat += p.lat;
+      sumLon += p.lon;
+    }
+    return LatLng(sumLat / points.length, sumLon / points.length);
+  }
+
+  factory ZoneSurveySlice.fromJson(Map<String, dynamic> json) {
+    final rawCells = json['voronoi_cells'];
+    final cells = rawCells is List
+        ? rawCells
+            .whereType<Map>()
+            .map((e) => VoronoiCellData.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <VoronoiCellData>[];
+
+    final rawPoints = json['points'];
+    final pts = rawPoints is List
+        ? rawPoints
+            .whereType<Map>()
+            .map((e) => SurveyPointData.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <SurveyPointData>[];
+
+    final rawOutliers = json['outlier_batch_ids'];
+    final outliers = rawOutliers is List
+        ? rawOutliers.whereType<num>().map((e) => e.toInt()).toList()
+        : const <int>[];
+
+    final rawCrop = json['crop_type']?.toString().trim();
+    return ZoneSurveySlice(
+      zoneId: (json['zone_id'] as num).toInt(),
+      zoneName: (json['zone_name'] ?? 'Lô #${json['zone_id']}').toString(),
+      cropType: (rawCrop != null && rawCrop.isNotEmpty) ? rawCrop : null,
+      sampleCount: (json['sample_count'] as num?)?.toInt() ?? pts.length,
+      areaM2: (json['area_m2'] as num?)?.toDouble() ?? 0.0,
+      hullType: (json['hull_type'] ?? 'none').toString(),
+      boundaryPolygons: parseGeoJsonPolygons(json['boundary']),
+      rawHullPolygons: parseGeoJsonPolygons(json['raw_hull']),
+      voronoiCells: cells,
+      points: pts,
+      outlierBatchIds: outliers,
+    );
+  }
+}
+
 /// Dữ liệu tổng hợp cho bản đồ "Vùng đã khảo sát" từ `GET /api/v1/map/survey-area`.
 class SurveyAreaData {
   final double areaM2;
   final int sampleCount;
   final double bufferM;
-  final String hullType; // none | point | line | convex | concave
+  final String hullType; // none | point | line | convex | concave | multi_zone
   final String metric;
   final List<List<LatLng>> rawHullPolygons;
   final List<List<LatLng>> boundaryPolygons;
   final List<VoronoiCellData> voronoiCells;
   final List<SurveyPointData> points;
   final List<int> outlierBatchIds;
+  final List<ZoneSurveySlice> zoneAreas;
 
   const SurveyAreaData({
     required this.areaM2,
@@ -315,6 +395,7 @@ class SurveyAreaData {
     this.voronoiCells = const [],
     this.points = const [],
     this.outlierBatchIds = const [],
+    this.zoneAreas = const [],
   });
 
   SurveyPointData? findPointByBatchId(int batchId) {
@@ -346,6 +427,14 @@ class SurveyAreaData {
         ? rawOutliers.whereType<num>().map((e) => e.toInt()).toList()
         : const <int>[];
 
+    final rawZones = json['zone_areas'];
+    final zones = rawZones is List
+        ? rawZones
+            .whereType<Map>()
+            .map((e) => ZoneSurveySlice.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <ZoneSurveySlice>[];
+
     return SurveyAreaData(
       areaM2: (json['area_m2'] as num?)?.toDouble() ?? 0.0,
       sampleCount: (json['sample_count'] as num?)?.toInt() ?? 0,
@@ -357,6 +446,7 @@ class SurveyAreaData {
       voronoiCells: cells,
       points: pts,
       outlierBatchIds: outliers,
+      zoneAreas: zones,
     );
   }
 }
