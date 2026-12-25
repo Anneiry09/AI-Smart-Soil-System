@@ -1,0 +1,5 @@
+class_name,clean_precision,clean_recall,clean_f1,clean_support,noisy_precision,noisy_recall,noisy_f1,noisy_support
+VALID_SOIL,0.81913,0.99894,0.900143,943,0.819686,0.997879,0.900048,943
+IN_AIR,1.0,1.0,1.0,11,1.0,1.0,1.0,11
+WATER_OR_FAULT,1.0,1.0,1.0,43,1.0,1.0,1.0,43
+DRIFT_OR_STUCK_SENSOR,0.999099,0.842065,0.913885,1317,0.998201,0.842825,0.913956,1317

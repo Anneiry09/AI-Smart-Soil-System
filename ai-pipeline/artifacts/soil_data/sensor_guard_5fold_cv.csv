@@ -1,0 +1,8 @@
+fold,eval_protocol,n_train,n_val,n_groups_val,zero_group_overlap,clean_macro_f1,clean_weighted_f1,clean_accuracy,noisy_macro_f1,noisy_weighted_f1,noisy_accuracy,noise_f1_drop
+1,5-Fold StratifiedGroupKFold CV (fold-isolated),9188,2670,59,True,0.951921,0.98803,0.988015,0.948383,0.987641,0.98764,0.003538
+2,5-Fold StratifiedGroupKFold CV (fold-isolated),9473,2385,45,True,0.987799,0.976517,0.97652,0.987361,0.975676,0.975681,0.000439
+3,5-Fold StratifiedGroupKFold CV (fold-isolated),9369,2489,44,True,0.812847,0.723273,0.737646,0.80949,0.725453,0.739253,0.003357
+4,5-Fold StratifiedGroupKFold CV (fold-isolated),9555,2303,15,True,0.943055,0.926731,0.927052,0.935084,0.927643,0.92792,0.00797
+5,5-Fold StratifiedGroupKFold CV (fold-isolated),9847,2011,20,True,0.976011,0.983063,0.983093,0.963217,0.981574,0.981601,0.012794
+mean,5-Fold StratifiedGroupKFold CV (fold-isolated),9486,2372,37,True,0.934327,0.919523,0.922465,0.928707,0.919597,0.922419,0.00562
+std,5-Fold StratifiedGroupKFold CV (fold-isolated),0,0,0,True,0.062833,0.100543,0.094946,0.062083,0.099371,0.093993,0.004319

@@ -1,0 +1,11 @@
+audit_type,name,eval_scope,n_samples,clean_accuracy,clean_macro_f1,clean_weighted_f1,noisy_accuracy,noisy_macro_f1,noisy_weighted_f1,noise_f1_drop
+ablation,all_20_features,test,2314,0.90968,0.953507,0.910295,0.90968,0.953501,0.910296,6e-06
+ablation,without_temp_med,test,2314,0.908816,0.953024,0.909443,0.908816,0.953024,0.909443,0.0
+subgroup,esp32_all,test,54,1.0,1.0,1.0,1.0,1.0,1.0,0.0
+subgroup,mendeley_lsacroft_7in1,test,0,,,,,,,
+subgroup,mendeley_irrigation_iot,test,2260,0.907522,0.907014,0.908151,0.907522,0.907002,0.908153,1.2e-05
+subgroup,mendeley_soil_sqi,test,0,,,,,,,
+subgroup,esp32_all,cv5_oof,289,0.972318,0.974091,0.982462,0.968858,0.963793,0.979018,0.010298
+subgroup,mendeley_lsacroft_7in1,cv5_oof,273,0.981685,0.495379,0.97987,0.978022,0.494444,0.978022,0.000934
+subgroup,mendeley_irrigation_iot,cv5_oof,10236,0.911587,0.904846,0.910645,0.911782,0.905426,0.911117,-0.00058
+subgroup,mendeley_soil_sqi,cv5_oof,1060,0.976415,0.494033,0.968492,0.976415,0.494033,0.968492,0.0
