@@ -9,8 +9,16 @@ import pandas as pd
 import pytest
 
 from src.crop_sdm.fetch_soilgrids import ENV_FEATURE_COLS
-from src.crop_sdm.inference_crop_sdm import CropSDMModel
-from src.crop_sdm.train_crop_sdm import train_and_evaluate_crop_sdm
+from src.crop_sdm.inference_crop_sdm import (
+    DEFAULT_GROUP_SUITABILITY_THRESHOLDS,
+    RISK_TIER_BETA,
+    CropSDMModel,
+    get_crop_risk_tier,
+)
+from src.crop_sdm.train_crop_sdm import (
+    _tune_group_suitability_thresholds_oof,
+    train_and_evaluate_crop_sdm,
+)
 
 
 def _make_synthetic_crop_sdm_fixture(tmp_path: Path) -> tuple[Path, Path]:
@@ -181,8 +189,19 @@ def test_tristate_mask_train_only_medians_and_exports(tmp_path: Path) -> None:
     vn_val_csv = out_dir / "vietnam_regional_validation.csv"
     tvt_csv = out_dir / "train_val_test_summary.csv"
     cv5_csv = out_dir / "spatial_5fold_cv.csv"
+    cmp_csv = out_dir / "threshold_strategy_comparison.csv"
 
-    for p in (xgb_zip, mlp_joblib, meta_json, bench_csv, per_crop_csv, vn_val_csv, tvt_csv, cv5_csv):
+    for p in (
+        xgb_zip,
+        mlp_joblib,
+        meta_json,
+        bench_csv,
+        per_crop_csv,
+        vn_val_csv,
+        tvt_csv,
+        cv5_csv,
+        cmp_csv,
+    ):
         assert p.is_file() and p.stat().st_size > 0, f"Missing or empty artifact: {p}"
 
     chart_names = [
@@ -205,10 +224,17 @@ def test_tristate_mask_train_only_medians_and_exports(tmp_path: Path) -> None:
         assert all(n.endswith(".ubj") for n in names)
         assert not any(n.endswith((".pkl", ".pickle", ".joblib")) for n in names)
 
-    # 3. Train-only median imputation, train_prior, early stopping, & 5-fold CV metadata checks
+    # 3. Train-only median imputation, train_prior, v1.2 group thresholds & 5-fold CV metadata checks
     meta = json.loads(meta_json.read_text(encoding="utf-8"))
-    assert meta["model_version"] == "crop-sdm-v1.1"
+    assert meta["model_version"] == "crop-sdm-v1.2"
     assert meta["synthetic_fao_rows"] == 0
+    assert meta["fold_isolated_prior_verified"] is True
+    assert set(meta["group_suitability_thresholds"].keys()) == set(RISK_TIER_BETA.keys())
+    assert meta["risk_tier_beta"] == RISK_TIER_BETA
+    assert "oof_threshold_audit" in meta
+    assert "threshold_strategy_comparison" in meta
+    cmp_df = pd.read_csv(cmp_csv)
+    assert set(cmp_df["strategy"]) == {"per_crop_raw_p_val10", "group_suitability_oof_3tier"}
     assert meta["feature_cols"] == ENV_FEATURE_COLS
     assert 95.0 <= meta["train_medians"]["bio4"] <= 105.0, (
         f"Leakage detected in train_medians['bio4']: {meta['train_medians']['bio4']}"
@@ -251,7 +277,15 @@ def test_tristate_mask_train_only_medians_and_exports(tmp_path: Path) -> None:
     assert set(tvt["group"]).issuperset({"all", "cropgrids", "gbif"})
     cv5_df = pd.read_csv(cv5_csv)
     assert len(cv5_df) == 5
-    assert {"fold", "macro_roc_auc", "macro_pr_auc", "macro_f1", "mean_brier"}.issubset(cv5_df.columns)
+    assert {
+        "fold",
+        "macro_roc_auc",
+        "macro_pr_auc",
+        "macro_f1",
+        "macro_precision",
+        "macro_recall",
+        "mean_brier",
+    }.issubset(cv5_df.columns)
 
     # 6. Benchmark table has all 3 models with finite metrics
     bench = pd.read_csv(bench_csv)
@@ -333,6 +367,9 @@ def test_inference_bundle_roundtrip_imputation_and_recommend(tmp_path: Path) -> 
         "prior",
         "threshold",
         "recommended",
+        "risk_tier",
+        "suitability_threshold",
+        "recommendation_tier",
     }
     for idx, item in enumerate(recs_suit, start=1):
         assert set(item.keys()) == expected_keys
@@ -345,6 +382,20 @@ def test_inference_bundle_roundtrip_imputation_and_recommend(tmp_path: Path) -> 
         assert item["suitability_score"] == pytest.approx(expected_suit, abs=1e-4)
         assert item["ecological_lift"] == pytest.approx(p / max(pr, 1e-4), abs=1e-3)
         assert isinstance(item["recommended"], bool)
+        assert item["risk_tier"] == get_crop_risk_tier(item["crop_id"])
+        assert item["recommended"] == (
+            item["suitability_score"] >= item["suitability_threshold"]
+        )
+        s_val = item["suitability_score"]
+        s_thr = item["suitability_threshold"]
+        if s_val >= min(0.95, s_thr + 0.10):
+            assert item["recommendation_tier"] == "HIGH_SUITABILITY"
+        elif s_val >= s_thr:
+            assert item["recommendation_tier"] == "MODERATE_SUITABILITY"
+        else:
+            assert item["recommendation_tier"] == "LOW_SUITABILITY"
+
+    for item in recs_prob:
         assert item["recommended"] == (item["probability"] >= item["threshold"])
 
     # Default rank_by="suitability" sorted descending by suitability_score
@@ -365,3 +416,173 @@ def test_inference_bundle_roundtrip_imputation_and_recommend(tmp_path: Path) -> 
 
     with pytest.raises(ValueError):
         CropSDMModel.from_dir(out_dir, backend="unsupported_backend")
+
+
+def test_all_29_crops_map_cleanly_to_three_risk_tiers() -> None:
+    crops_cfg_path = (
+        Path(__file__).resolve().parents[1] / "config" / "crops_vn_core.json"
+    )
+    crops_cfg = json.loads(crops_cfg_path.read_text(encoding="utf-8"))
+    assert len(crops_cfg) == 29
+
+    assert RISK_TIER_BETA == {
+        "perennial_high_capex": 0.8,
+        "staple_mid_cycle": 1.0,
+        "short_cycle_veg": 1.2,
+    }
+    assert DEFAULT_GROUP_SUITABILITY_THRESHOLDS == {
+        "perennial_high_capex": 0.68,
+        "staple_mid_cycle": 0.65,
+        "short_cycle_veg": 0.60,
+    }
+
+    tier_counts: dict[str, int] = {k: 0 for k in RISK_TIER_BETA}
+    for entry in crops_cfg:
+        cid = str(entry["crop_id"])
+        tier = get_crop_risk_tier(cid)
+        assert tier in RISK_TIER_BETA
+        tier_counts[tier] += 1
+
+    assert tier_counts == {
+        "perennial_high_capex": 13,
+        "staple_mid_cycle": 8,
+        "short_cycle_veg": 8,
+    }
+    # Unknown crop ID defaults cleanly to staple_mid_cycle
+    assert get_crop_risk_tier("unknown_experimental_crop") == "staple_mid_cycle"
+
+
+def test_oof_group_suitability_tuning_uses_fold_isolated_prior_and_excludes_test() -> None:
+    rng = np.random.default_rng(77)
+    # Build 5 spatial blocks with deliberately different positive rates per block
+    # so each fold's train_prior MUST differ from the full dev prior!
+    block_pos_rates = {
+        "blk_0": 0.10,
+        "blk_1": 0.25,
+        "blk_2": 0.45,
+        "blk_3": 0.65,
+        "blk_4": 0.85,
+    }
+    rows: list[dict[str, object]] = []
+    for blk, rate in block_pos_rates.items():
+        n_blk = 60
+        for i in range(n_blk):
+            is_pos = int(i < int(round(n_blk * rate)))
+            row: dict[str, object] = {
+                "spatial_block": blk,
+                "split": "train" if i < 50 else "val",
+            }
+            for col in ENV_FEATURE_COLS:
+                row[col] = float(rng.normal(20.0 + (4.0 if is_pos else 0.0), 1.5))
+            row["durian"] = is_pos  # perennial_high_capex
+            row["rice"] = is_pos  # staple_mid_cycle
+            row["cabbage"] = is_pos  # short_cycle_veg
+            rows.append(row)
+
+    dev_df = pd.DataFrame(rows)
+    crop_ids = ["durian", "rice", "cabbage"]
+    full_dev_prior_rice = float(np.mean(dev_df["rice"] == 1))
+
+    thresholds, oof_audit = _tune_group_suitability_thresholds_oof(
+        dev_df=dev_df,
+        crop_ids=crop_ids,
+        feature_cols=ENV_FEATURE_COLS,
+        seed=42,
+    )
+
+    assert set(thresholds.keys()) == set(RISK_TIER_BETA.keys())
+    for tier, thr in thresholds.items():
+        assert 0.45 <= thr <= 0.85, f"Out-of-grid threshold for {tier}: {thr}"
+
+    assert oof_audit["fold_isolated_prior_verified"] is True
+    assert oof_audit["test_split_excluded"] is True
+    rice_priors = oof_audit["per_crop_fold_priors"]["rice"]
+    assert rice_priors["min_fold_prior"] < full_dev_prior_rice < rice_priors["max_fold_prior"]
+    assert len(set(round(p, 6) for p in rice_priors["fold_priors"])) >= 4
+
+    # Must explicitly refuse any DataFrame containing held-out 'test' rows
+    contaminated_df = dev_df.copy()
+    contaminated_df.loc[0, "split"] = "test"
+    with pytest.raises(ValueError, match="test"):
+        _tune_group_suitability_thresholds_oof(
+            dev_df=contaminated_df,
+            crop_ids=crop_ids,
+            feature_cols=ENV_FEATURE_COLS,
+            seed=42,
+        )
+
+
+def test_recommend_returns_exact_recommendation_tiers_and_fallback() -> None:
+    # Construct deterministic CropSDMModel using fallback_prob models (booster=None)
+    # so predicted prob == fallback_prob, or override via dummy sklearn-like predictor!
+    class _FixedProbModel:
+        def __init__(self, p: float) -> None:
+            self._p = float(p)
+            self.classes_ = np.array([0, 1])
+
+        def predict_proba(self, X: np.ndarray) -> np.ndarray:
+            n = len(X)
+            return np.column_stack(
+                [np.full(n, 1.0 - self._p), np.full(n, self._p)]
+            )
+
+    # Prior = 0.20 for all 3 crops:
+    # - durian (perennial_high_capex, s_thr=0.70 -> high>=0.80): p=0.85 -> S=0.85/1.05=0.8095 -> HIGH_SUITABILITY
+    # - rice (staple_mid_cycle, s_thr=0.65 -> high>=0.75):       p=0.45 -> S=0.45/0.65=0.6923 -> MODERATE_SUITABILITY
+    # - cabbage (short_cycle_veg, s_thr=0.60 -> high>=0.70):     p=0.20 -> S=0.20/0.40=0.5000 -> LOW_SUITABILITY
+    crops = [
+        {"crop_id": "durian", "name_vi": "Sầu riêng", "group": "fruit", "label_source": "gbif", "train_prior": 0.20, "fallback_prob": 0.20},
+        {"crop_id": "rice", "name_vi": "Lúa nước", "group": "cereal", "label_source": "cropgrids", "train_prior": 0.20, "fallback_prob": 0.20},
+        {"crop_id": "cabbage", "name_vi": "Bắp cải", "group": "vegetable", "label_source": "cropgrids", "train_prior": 0.20, "fallback_prob": 0.20},
+    ]
+    models = {
+        "durian": _FixedProbModel(0.85),
+        "rice": _FixedProbModel(0.45),
+        "cabbage": _FixedProbModel(0.20),
+    }
+    model = CropSDMModel(
+        backend="mlp",
+        feature_cols=ENV_FEATURE_COLS,
+        train_medians={c: 0.0 for c in ENV_FEATURE_COLS},
+        crops=crops,
+        thresholds={"durian": 0.5, "rice": 0.5, "cabbage": 0.5},
+        group_suitability_thresholds={
+            "perennial_high_capex": 0.70,
+            "staple_mid_cycle": 0.65,
+            "short_cycle_veg": 0.60,
+        },
+        model_version="crop-sdm-v1.2",
+        models=models,
+        scaler=None,
+    )
+
+    recs = model.recommend({"bio1": 25.0}, top_k=3, rank_by="suitability")
+    by_id = {r["crop_id"]: r for r in recs}
+
+    assert by_id["durian"]["risk_tier"] == "perennial_high_capex"
+    assert by_id["durian"]["suitability_threshold"] == pytest.approx(0.70)
+    assert by_id["durian"]["recommendation_tier"] == "HIGH_SUITABILITY"
+    assert by_id["durian"]["recommended"] is True
+
+    assert by_id["rice"]["risk_tier"] == "staple_mid_cycle"
+    assert by_id["rice"]["suitability_threshold"] == pytest.approx(0.65)
+    assert by_id["rice"]["recommendation_tier"] == "MODERATE_SUITABILITY"
+    assert by_id["rice"]["recommended"] is True
+
+    assert by_id["cabbage"]["risk_tier"] == "short_cycle_veg"
+    assert by_id["cabbage"]["suitability_threshold"] == pytest.approx(0.60)
+    assert by_id["cabbage"]["recommendation_tier"] == "LOW_SUITABILITY"
+    assert by_id["cabbage"]["recommended"] is False
+
+    # Backward-compatible fallback when group_suitability_thresholds is omitted
+    fallback_model = CropSDMModel(
+        backend="mlp",
+        feature_cols=ENV_FEATURE_COLS,
+        train_medians={c: 0.0 for c in ENV_FEATURE_COLS},
+        crops=crops,
+        thresholds={"durian": 0.5, "rice": 0.5, "cabbage": 0.5},
+        model_version="crop-sdm-v1.1",
+        models=models,
+        scaler=None,
+    )
+    assert fallback_model.group_suitability_thresholds == DEFAULT_GROUP_SUITABILITY_THRESHOLDS

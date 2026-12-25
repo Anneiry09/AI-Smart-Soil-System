@@ -14,6 +14,58 @@ XGB_BUNDLE_FILENAME = "model_crop_sdm_xgb_bundle.zip"
 MLP_BACKUP_FILENAME = "model_crop_sdm_mlp.joblib"
 METADATA_FILENAME = "metadata_crop_sdm.json"
 
+RISK_TIER_BETA: dict[str, float] = {
+    "perennial_high_capex": 0.8,
+    "staple_mid_cycle": 1.0,
+    "short_cycle_veg": 1.2,
+}
+
+DEFAULT_GROUP_SUITABILITY_THRESHOLDS: dict[str, float] = {
+    "perennial_high_capex": 0.68,
+    "staple_mid_cycle": 0.65,
+    "short_cycle_veg": 0.60,
+}
+
+CROP_RISK_TIER_MAP: dict[str, str] = {
+    # perennial_high_capex (13 crops, beta=0.8, precision-weighted)
+    "coffee_arabica": "perennial_high_capex",
+    "coffee_robusta": "perennial_high_capex",
+    "durian": "perennial_high_capex",
+    "avocado": "perennial_high_capex",
+    "rubber": "perennial_high_capex",
+    "cashew": "perennial_high_capex",
+    "coconut": "perennial_high_capex",
+    "tea": "perennial_high_capex",
+    "pepper": "perennial_high_capex",
+    "mango": "perennial_high_capex",
+    "cinnamon": "perennial_high_capex",
+    "orange": "perennial_high_capex",
+    "grapefruitetc": "perennial_high_capex",
+    # staple_mid_cycle (8 crops, beta=1.0, balanced F1)
+    "rice": "staple_mid_cycle",
+    "maize": "staple_mid_cycle",
+    "cassava": "staple_mid_cycle",
+    "sugarcane": "staple_mid_cycle",
+    "groundnut": "staple_mid_cycle",
+    "banana": "staple_mid_cycle",
+    "pineapple": "staple_mid_cycle",
+    "dragon_fruit": "staple_mid_cycle",
+    # short_cycle_veg (8 crops, beta=1.2, recall-weighted)
+    "sweetpotato": "short_cycle_veg",
+    "onion": "short_cycle_veg",
+    "watermelon": "short_cycle_veg",
+    "pimento": "short_cycle_veg",
+    "cabbage": "short_cycle_veg",
+    "potato": "short_cycle_veg",
+    "cauliflower": "short_cycle_veg",
+    "cucumberetc": "short_cycle_veg",
+}
+
+
+def get_crop_risk_tier(crop_id: str) -> str:
+    """Return deterministic 3-tier agricultural risk class (defaults to staple_mid_cycle)."""
+    return CROP_RISK_TIER_MAP.get(str(crop_id), "staple_mid_cycle")
+
 
 class CropSDMModel:
     """Lightweight inference wrapper for multi-label ecological Crop SDM models."""
@@ -29,6 +81,7 @@ class CropSDMModel:
         model_version: str,
         models: dict[str, Any],
         scaler: Any | None = None,
+        group_suitability_thresholds: dict[str, float] | None = None,
     ) -> None:
         self.backend = backend
         self.feature_cols = list(feature_cols)
@@ -37,6 +90,11 @@ class CropSDMModel:
         self.crop_ids = [str(c["crop_id"]) for c in self.crops]
         self.crop_meta = {str(c["crop_id"]): c for c in self.crops}
         self.thresholds = {str(k): float(v) for k, v in thresholds.items()}
+        merged_group_thr = dict(DEFAULT_GROUP_SUITABILITY_THRESHOLDS)
+        if group_suitability_thresholds:
+            for k, v in group_suitability_thresholds.items():
+                merged_group_thr[str(k)] = float(v)
+        self.group_suitability_thresholds = merged_group_thr
         self.model_version = str(model_version)
         self.models = models
         self.scaler = scaler
@@ -56,7 +114,13 @@ class CropSDMModel:
         feature_cols = list(meta["feature_cols"])
         train_medians = {str(k): float(v) for k, v in meta["train_medians"].items()}
         crops = list(meta["crops"])
-        model_version = str(meta.get("model_version", "crop-sdm-v1.1"))
+        model_version = str(meta.get("model_version", "crop-sdm-v1.2"))
+        raw_group_thr = meta.get("group_suitability_thresholds")
+        group_suitability_thresholds = (
+            {str(k): float(v) for k, v in raw_group_thr.items()}
+            if isinstance(raw_group_thr, dict) and raw_group_thr
+            else None
+        )
 
         if backend == "xgboost":
             zip_path = artifact_dir / XGB_BUNDLE_FILENAME
@@ -90,6 +154,7 @@ class CropSDMModel:
                 model_version=model_version,
                 models=boosters,
                 scaler=None,
+                group_suitability_thresholds=group_suitability_thresholds,
             )
 
         if backend == "mlp":
@@ -109,6 +174,7 @@ class CropSDMModel:
                 model_version=model_version,
                 models=dict(payload["models"]),
                 scaler=payload["scaler"],
+                group_suitability_thresholds=group_suitability_thresholds,
             )
 
         raise ValueError(
@@ -224,6 +290,24 @@ class CropSDMModel:
         ):
             meta = self.crop_meta[cid]
             threshold = float(self.thresholds.get(cid, 0.5))
+            risk_tier = get_crop_risk_tier(cid)
+            suitability_threshold = float(
+                self.group_suitability_thresholds.get(
+                    risk_tier,
+                    DEFAULT_GROUP_SUITABILITY_THRESHOLDS["staple_mid_cycle"],
+                )
+            )
+            if suitability >= min(0.95, suitability_threshold + 0.10):
+                recommendation_tier = "HIGH_SUITABILITY"
+            elif suitability >= suitability_threshold:
+                recommendation_tier = "MODERATE_SUITABILITY"
+            else:
+                recommendation_tier = "LOW_SUITABILITY"
+            recommended = (
+                bool(suitability >= suitability_threshold)
+                if rank_by == "suitability"
+                else bool(prob >= threshold)
+            )
             label_source = str(
                 meta.get("label_source") or meta.get("label_strategy", "unknown")
             )
@@ -239,7 +323,10 @@ class CropSDMModel:
                     "ecological_lift": round(lift, 4),
                     "prior": round(prior, 6),
                     "threshold": round(threshold, 4),
-                    "recommended": bool(prob >= threshold),
+                    "recommended": recommended,
+                    "risk_tier": risk_tier,
+                    "suitability_threshold": round(suitability_threshold, 4),
+                    "recommendation_tier": recommendation_tier,
                 }
             )
         return results

@@ -1,0 +1,3 @@
+strategy,macro_roc_auc,macro_pr_auc,macro_f1,macro_precision,macro_recall,f_beta_weighted,crops_f1_lt_015,mean_brier,n_evaluated_crops,vn_test_macro_f1,vn_test_macro_precision,vn_test_macro_recall,vn_test_f_beta_weighted,vn_test_crops_f1_lt_015
+per_crop_raw_p_val10,0.8446,0.5276,0.4573,0.521,0.494,0.4669,4,0.107,29,0.4518,0.5014,0.4995,0.4613,4
+group_suitability_oof_3tier,0.8446,0.5276,0.4877,0.4976,0.5923,0.4943,2,0.107,29,0.4886,0.5156,0.5774,0.4992,3

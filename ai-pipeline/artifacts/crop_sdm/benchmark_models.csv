@@ -1,4 +1,4 @@
-model,test_macro_roc_auc,test_macro_pr_auc,test_macro_f1,test_mean_brier,test_ece_10bin,vn_test_macro_roc_auc,vn_test_macro_pr_auc,vn_test_macro_f1,vn_test_mean_brier,vn_test_ece_10bin,artifact_size_mb,load_time_ms,inference_ms_per_req
-logistic_baseline,0.8026,0.449,0.4388,0.2096,0.2334,0.7738,0.4844,0.4457,0.2265,0.245,0.0058,6.98,5.097
-mlp_compact,0.827,0.5025,0.4633,0.1079,0.0657,0.8017,0.5181,0.4423,0.1191,0.073,0.7568,102.04,5.767
-xgboost_compact,0.8446,0.5276,0.4573,0.107,0.0564,0.8104,0.5314,0.4518,0.1207,0.0652,0.9525,138.14,12.054
+model,test_macro_roc_auc,test_macro_pr_auc,test_macro_f1,test_macro_precision,test_macro_recall,test_mean_brier,test_ece_10bin,vn_test_macro_roc_auc,vn_test_macro_pr_auc,vn_test_macro_f1,vn_test_mean_brier,vn_test_ece_10bin,artifact_size_mb,load_time_ms,inference_ms_per_req
+logistic_baseline,0.8026,0.449,0.4388,0.3424,0.727,0.2096,0.2334,0.7738,0.4844,0.4457,0.2265,0.245,0.0058,10.42,3.326
+mlp_compact,0.827,0.5025,0.4633,0.4937,0.4887,0.1079,0.0657,0.8017,0.5181,0.4423,0.1191,0.073,0.7568,46.36,3.46
+xgboost_compact,0.8446,0.5276,0.4877,0.4976,0.5923,0.107,0.0564,0.8104,0.5314,0.4886,0.1207,0.0652,0.9525,71.31,8.787

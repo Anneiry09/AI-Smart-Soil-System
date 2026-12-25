@@ -1,9 +1,10 @@
 {
-  "model_version": "crop-sdm-v1.1",
+  "model_version": "crop-sdm-v1.2",
   "pipeline_version": "real-data-crop-sdm-v1.1",
   "synthetic_fao_rows": 0,
   "zero_synthetic_fao_confirmed": true,
   "zero_pickle_xgb_bundle": true,
+  "fold_isolated_prior_verified": true,
   "feature_cols": [
     "bio1",
     "bio4",
@@ -50,6 +51,8 @@
       "scientific_name": "Oryza sativa",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "staple_mid_cycle",
+      "suitability_threshold": 0.56,
       "train_prior": 0.481762,
       "fallback_prob": 0.481762,
       "best_iteration": 224
@@ -61,6 +64,8 @@
       "scientific_name": "Zea mays",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "staple_mid_cycle",
+      "suitability_threshold": 0.56,
       "train_prior": 0.224183,
       "fallback_prob": 0.224183,
       "best_iteration": 143
@@ -72,6 +77,8 @@
       "scientific_name": "Hevea brasiliensis",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.343291,
       "fallback_prob": 0.343291,
       "best_iteration": 80
@@ -83,6 +90,8 @@
       "scientific_name": "Manihot esculenta",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "staple_mid_cycle",
+      "suitability_threshold": 0.56,
       "train_prior": 0.231961,
       "fallback_prob": 0.231961,
       "best_iteration": 115
@@ -94,6 +103,8 @@
       "scientific_name": "Anacardium occidentale",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.082759,
       "fallback_prob": 0.082759,
       "best_iteration": 66
@@ -105,6 +116,8 @@
       "scientific_name": "Saccharum officinarum",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "staple_mid_cycle",
+      "suitability_threshold": 0.56,
       "train_prior": 0.218152,
       "fallback_prob": 0.218152,
       "best_iteration": 213
@@ -116,6 +129,8 @@
       "scientific_name": "Arachis hypogaea",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "staple_mid_cycle",
+      "suitability_threshold": 0.56,
       "train_prior": 0.038316,
       "fallback_prob": 0.038316,
       "best_iteration": 249
@@ -127,6 +142,8 @@
       "scientific_name": "Cocos nucifera",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.053332,
       "fallback_prob": 0.053332,
       "best_iteration": 192
@@ -138,6 +155,8 @@
       "scientific_name": "Musa acuminata",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "staple_mid_cycle",
+      "suitability_threshold": 0.56,
       "train_prior": 0.106219,
       "fallback_prob": 0.106219,
       "best_iteration": 90
@@ -149,6 +168,8 @@
       "scientific_name": "Ipomoea batatas",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "short_cycle_veg",
+      "suitability_threshold": 0.79,
       "train_prior": 0.069268,
       "fallback_prob": 0.069268,
       "best_iteration": 133
@@ -160,6 +181,8 @@
       "scientific_name": "Camellia sinensis",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.033047,
       "fallback_prob": 0.033047,
       "best_iteration": 73
@@ -171,6 +194,8 @@
       "scientific_name": "Piper nigrum",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.077394,
       "fallback_prob": 0.077394,
       "best_iteration": 62
@@ -182,6 +207,8 @@
       "scientific_name": "Mangifera indica",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.114504,
       "fallback_prob": 0.114504,
       "best_iteration": 127
@@ -193,6 +220,8 @@
       "scientific_name": "Allium cepa",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "short_cycle_veg",
+      "suitability_threshold": 0.79,
       "train_prior": 0.080029,
       "fallback_prob": 0.080029,
       "best_iteration": 128
@@ -204,6 +233,8 @@
       "scientific_name": "Cinnamomum cassia",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.06568,
       "fallback_prob": 0.06568,
       "best_iteration": 78
@@ -215,6 +246,8 @@
       "scientific_name": "Citrus sinensis",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.084315,
       "fallback_prob": 0.084315,
       "best_iteration": 110
@@ -226,6 +259,8 @@
       "scientific_name": "Citrullus lanatus",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "short_cycle_veg",
+      "suitability_threshold": 0.79,
       "train_prior": 0.04876,
       "fallback_prob": 0.04876,
       "best_iteration": 151
@@ -237,6 +272,8 @@
       "scientific_name": "Citrus maxima",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.049141,
       "fallback_prob": 0.049141,
       "best_iteration": 102
@@ -248,6 +285,8 @@
       "scientific_name": "Capsicum annuum",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "short_cycle_veg",
+      "suitability_threshold": 0.79,
       "train_prior": 0.053998,
       "fallback_prob": 0.053998,
       "best_iteration": 179
@@ -259,6 +298,8 @@
       "scientific_name": "Ananas comosus",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "staple_mid_cycle",
+      "suitability_threshold": 0.56,
       "train_prior": 0.099267,
       "fallback_prob": 0.099267,
       "best_iteration": 81
@@ -270,6 +311,8 @@
       "scientific_name": "Brassica oleracea",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "short_cycle_veg",
+      "suitability_threshold": 0.79,
       "train_prior": 0.069077,
       "fallback_prob": 0.069077,
       "best_iteration": 153
@@ -281,6 +324,8 @@
       "scientific_name": "Solanum tuberosum",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "short_cycle_veg",
+      "suitability_threshold": 0.79,
       "train_prior": 0.017936,
       "fallback_prob": 0.017936,
       "best_iteration": 90
@@ -292,6 +337,8 @@
       "scientific_name": "Brassica oleracea var. botrytis",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "short_cycle_veg",
+      "suitability_threshold": 0.79,
       "train_prior": 0.023142,
       "fallback_prob": 0.023142,
       "best_iteration": 179
@@ -303,6 +350,8 @@
       "scientific_name": "Cucumis sativus",
       "label_strategy": "cropgrids",
       "label_source": "cropgrids",
+      "risk_tier": "short_cycle_veg",
+      "suitability_threshold": 0.79,
       "train_prior": 0.049586,
       "fallback_prob": 0.049586,
       "best_iteration": 210
@@ -314,6 +363,8 @@
       "scientific_name": "Coffea arabica",
       "label_strategy": "gbif",
       "label_source": "gbif",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.140795,
       "fallback_prob": 0.140795,
       "best_iteration": 164
@@ -325,6 +376,8 @@
       "scientific_name": "Coffea canephora",
       "label_strategy": "gbif",
       "label_source": "gbif",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.027683,
       "fallback_prob": 0.027683,
       "best_iteration": 119
@@ -336,6 +389,8 @@
       "scientific_name": "Persea americana",
       "label_strategy": "gbif",
       "label_source": "gbif",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.258662,
       "fallback_prob": 0.258662,
       "best_iteration": 136
@@ -347,6 +402,8 @@
       "scientific_name": "Selenicereus undatus",
       "label_strategy": "gbif",
       "label_source": "gbif",
+      "risk_tier": "staple_mid_cycle",
+      "suitability_threshold": 0.56,
       "train_prior": 0.189198,
       "fallback_prob": 0.189198,
       "best_iteration": 116
@@ -358,6 +415,8 @@
       "scientific_name": "Durio zibethinus",
       "label_strategy": "gbif",
       "label_source": "gbif",
+      "risk_tier": "perennial_high_capex",
+      "suitability_threshold": 0.65,
       "train_prior": 0.03108,
       "fallback_prob": 0.03108,
       "best_iteration": 142
@@ -425,6 +484,442 @@
     "dragon_fruit": 0.45,
     "durian": 0.21
   },
+  "group_suitability_thresholds": {
+    "perennial_high_capex": 0.65,
+    "staple_mid_cycle": 0.56,
+    "short_cycle_veg": 0.79
+  },
+  "risk_tier_beta": {
+    "perennial_high_capex": 0.8,
+    "staple_mid_cycle": 1.0,
+    "short_cycle_veg": 1.2
+  },
+  "oof_threshold_audit": {
+    "n_folds": 5,
+    "n_dev_rows": 41841,
+    "fold_isolated_prior_verified": true,
+    "test_split_excluded": true,
+    "n_crops_with_varying_fold_priors": 29,
+    "group_suitability_thresholds": {
+      "perennial_high_capex": 0.65,
+      "staple_mid_cycle": 0.56,
+      "short_cycle_veg": 0.79
+    },
+    "tiers": {
+      "perennial_high_capex": {
+        "beta": 0.8,
+        "n_crops": 13,
+        "crops": [
+          "rubber",
+          "cashew",
+          "coconut",
+          "tea",
+          "pepper",
+          "mango",
+          "cinnamon",
+          "orange",
+          "grapefruitetc",
+          "coffee_arabica",
+          "coffee_robusta",
+          "avocado",
+          "durian"
+        ],
+        "suitability_threshold": 0.65,
+        "oof_fbeta": 0.4016,
+        "oof_f1": 0.4162,
+        "oof_precision": 0.3731,
+        "oof_recall": 0.5631
+      },
+      "staple_mid_cycle": {
+        "beta": 1.0,
+        "n_crops": 8,
+        "crops": [
+          "rice",
+          "maize",
+          "cassava",
+          "sugarcane",
+          "groundnut",
+          "banana",
+          "pineapple",
+          "dragon_fruit"
+        ],
+        "suitability_threshold": 0.56,
+        "oof_fbeta": 0.5391,
+        "oof_f1": 0.5391,
+        "oof_precision": 0.4757,
+        "oof_recall": 0.6911
+      },
+      "short_cycle_veg": {
+        "beta": 1.2,
+        "n_crops": 8,
+        "crops": [
+          "sweetpotato",
+          "onion",
+          "watermelon",
+          "pimento",
+          "cabbage",
+          "potato",
+          "cauliflower",
+          "cucumberetc"
+        ],
+        "suitability_threshold": 0.79,
+        "oof_fbeta": 0.5235,
+        "oof_f1": 0.5151,
+        "oof_precision": 0.4857,
+        "oof_recall": 0.6019
+      }
+    },
+    "per_crop_fold_priors": {
+      "rice": {
+        "min_fold_prior": 0.440961,
+        "max_fold_prior": 0.490952,
+        "std_fold_prior": 0.017271,
+        "fold_priors": [
+          0.4757,
+          0.482538,
+          0.440961,
+          0.465011,
+          0.490952
+        ]
+      },
+      "maize": {
+        "min_fold_prior": 0.19896,
+        "max_fold_prior": 0.229645,
+        "std_fold_prior": 0.011414,
+        "fold_priors": [
+          0.20552,
+          0.229645,
+          0.19896,
+          0.224371,
+          0.216393
+        ]
+      },
+      "rubber": {
+        "min_fold_prior": 0.310033,
+        "max_fold_prior": 0.350273,
+        "std_fold_prior": 0.013689,
+        "fold_priors": [
+          0.335843,
+          0.341083,
+          0.310033,
+          0.326851,
+          0.350273
+        ]
+      },
+      "cassava": {
+        "min_fold_prior": 0.199402,
+        "max_fold_prior": 0.232703,
+        "std_fold_prior": 0.013352,
+        "fold_priors": [
+          0.216918,
+          0.226364,
+          0.199402,
+          0.200781,
+          0.232703
+        ]
+      },
+      "cashew": {
+        "min_fold_prior": 0.079628,
+        "max_fold_prior": 0.104176,
+        "std_fold_prior": 0.008537,
+        "fold_priors": [
+          0.104176,
+          0.085461,
+          0.096624,
+          0.091358,
+          0.079628
+        ]
+      },
+      "sugarcane": {
+        "min_fold_prior": 0.169041,
+        "max_fold_prior": 0.215537,
+        "std_fold_prior": 0.017719,
+        "fold_priors": [
+          0.215537,
+          0.211441,
+          0.169041,
+          0.191455,
+          0.21289
+        ]
+      },
+      "groundnut": {
+        "min_fold_prior": 0.033795,
+        "max_fold_prior": 0.043698,
+        "std_fold_prior": 0.003448,
+        "fold_priors": [
+          0.042175,
+          0.043698,
+          0.033795,
+          0.038857,
+          0.038149
+        ]
+      },
+      "coconut": {
+        "min_fold_prior": 0.054746,
+        "max_fold_prior": 0.05827,
+        "std_fold_prior": 0.001139,
+        "fold_priors": [
+          0.055957,
+          0.05641,
+          0.056064,
+          0.054746,
+          0.05827
+        ]
+      },
+      "banana": {
+        "min_fold_prior": 0.10102,
+        "max_fold_prior": 0.115989,
+        "std_fold_prior": 0.005554,
+        "fold_priors": [
+          0.115989,
+          0.107672,
+          0.103288,
+          0.101582,
+          0.10102
+        ]
+      },
+      "sweetpotato": {
+        "min_fold_prior": 0.060445,
+        "max_fold_prior": 0.075027,
+        "std_fold_prior": 0.004709,
+        "fold_priors": [
+          0.067424,
+          0.069985,
+          0.067555,
+          0.060445,
+          0.075027
+        ]
+      },
+      "tea": {
+        "min_fold_prior": 0.023661,
+        "max_fold_prior": 0.035196,
+        "std_fold_prior": 0.004313,
+        "fold_priors": [
+          0.023661,
+          0.032713,
+          0.033081,
+          0.035196,
+          0.02692
+        ]
+      },
+      "pepper": {
+        "min_fold_prior": 0.076263,
+        "max_fold_prior": 0.098511,
+        "std_fold_prior": 0.008005,
+        "fold_priors": [
+          0.098511,
+          0.079416,
+          0.091082,
+          0.085694,
+          0.076263
+        ]
+      },
+      "mango": {
+        "min_fold_prior": 0.083466,
+        "max_fold_prior": 0.126973,
+        "std_fold_prior": 0.016909,
+        "fold_priors": [
+          0.126973,
+          0.120315,
+          0.083466,
+          0.096194,
+          0.121862
+        ]
+      },
+      "onion": {
+        "min_fold_prior": 0.074117,
+        "max_fold_prior": 0.096853,
+        "std_fold_prior": 0.007433,
+        "fold_priors": [
+          0.096853,
+          0.082835,
+          0.074117,
+          0.081514,
+          0.081104
+        ]
+      },
+      "cinnamon": {
+        "min_fold_prior": 0.062906,
+        "max_fold_prior": 0.085627,
+        "std_fold_prior": 0.008195,
+        "fold_priors": [
+          0.085627,
+          0.067533,
+          0.079897,
+          0.072948,
+          0.062906
+        ]
+      },
+      "orange": {
+        "min_fold_prior": 0.083942,
+        "max_fold_prior": 0.10086,
+        "std_fold_prior": 0.0065,
+        "fold_priors": [
+          0.10086,
+          0.086255,
+          0.083942,
+          0.093396,
+          0.084401
+        ]
+      },
+      "watermelon": {
+        "min_fold_prior": 0.043926,
+        "max_fold_prior": 0.053608,
+        "std_fold_prior": 0.003409,
+        "fold_priors": [
+          0.053608,
+          0.04995,
+          0.043926,
+          0.045765,
+          0.049754
+        ]
+      },
+      "grapefruitetc": {
+        "min_fold_prior": 0.04742,
+        "max_fold_prior": 0.063417,
+        "std_fold_prior": 0.006602,
+        "fold_priors": [
+          0.063417,
+          0.048603,
+          0.062013,
+          0.055402,
+          0.04742
+        ]
+      },
+      "pimento": {
+        "min_fold_prior": 0.051066,
+        "max_fold_prior": 0.071258,
+        "std_fold_prior": 0.007031,
+        "fold_priors": [
+          0.071258,
+          0.061591,
+          0.051066,
+          0.060548,
+          0.053806
+        ]
+      },
+      "pineapple": {
+        "min_fold_prior": 0.074423,
+        "max_fold_prior": 0.113226,
+        "std_fold_prior": 0.014693,
+        "fold_priors": [
+          0.113226,
+          0.106083,
+          0.074423,
+          0.085417,
+          0.106479
+        ]
+      },
+      "cabbage": {
+        "min_fold_prior": 0.062251,
+        "max_fold_prior": 0.073365,
+        "std_fold_prior": 0.004047,
+        "fold_priors": [
+          0.073365,
+          0.068534,
+          0.062251,
+          0.064452,
+          0.0707
+        ]
+      },
+      "potato": {
+        "min_fold_prior": 0.01322,
+        "max_fold_prior": 0.019273,
+        "std_fold_prior": 0.002179,
+        "fold_priors": [
+          0.014611,
+          0.017894,
+          0.016455,
+          0.019273,
+          0.01322
+        ]
+      },
+      "cauliflower": {
+        "min_fold_prior": 0.016149,
+        "max_fold_prior": 0.024041,
+        "std_fold_prior": 0.002775,
+        "fold_priors": [
+          0.024041,
+          0.022453,
+          0.016149,
+          0.022244,
+          0.022903
+        ]
+      },
+      "cucumberetc": {
+        "min_fold_prior": 0.040322,
+        "max_fold_prior": 0.05154,
+        "std_fold_prior": 0.004011,
+        "fold_priors": [
+          0.04594,
+          0.047981,
+          0.040322,
+          0.042208,
+          0.05154
+        ]
+      },
+      "coffee_arabica": {
+        "min_fold_prior": 0.124026,
+        "max_fold_prior": 0.144257,
+        "std_fold_prior": 0.007218,
+        "fold_priors": [
+          0.141637,
+          0.139432,
+          0.124026,
+          0.141298,
+          0.144257
+        ]
+      },
+      "coffee_robusta": {
+        "min_fold_prior": 0.01189,
+        "max_fold_prior": 0.031694,
+        "std_fold_prior": 0.007447,
+        "fold_priors": [
+          0.031517,
+          0.026851,
+          0.01189,
+          0.029915,
+          0.031694
+        ]
+      },
+      "avocado": {
+        "min_fold_prior": 0.242312,
+        "max_fold_prior": 0.259541,
+        "std_fold_prior": 0.006213,
+        "fold_priors": [
+          0.259541,
+          0.256041,
+          0.242312,
+          0.25381,
+          0.247215
+        ]
+      },
+      "dragon_fruit": {
+        "min_fold_prior": 0.177327,
+        "max_fold_prior": 0.199247,
+        "std_fold_prior": 0.007791,
+        "fold_priors": [
+          0.179989,
+          0.183736,
+          0.177327,
+          0.199247,
+          0.189397
+        ]
+      },
+      "durian": {
+        "min_fold_prior": 0.035183,
+        "max_fold_prior": 0.0451,
+        "std_fold_prior": 0.003158,
+        "fold_priors": [
+          0.039871,
+          0.039125,
+          0.0451,
+          0.035183,
+          0.039762
+        ]
+      }
+    }
+  },
   "dataset_stats": {
     "total_rows": 52285,
     "in_sea_rows": 45857,
@@ -444,6 +939,8 @@
       "test_macro_roc_auc": 0.8026,
       "test_macro_pr_auc": 0.449,
       "test_macro_f1": 0.4388,
+      "test_macro_precision": 0.3424,
+      "test_macro_recall": 0.727,
       "test_mean_brier": 0.2096,
       "test_ece_10bin": 0.2334,
       "vn_test_macro_roc_auc": 0.7738,
@@ -452,14 +949,16 @@
       "vn_test_mean_brier": 0.2265,
       "vn_test_ece_10bin": 0.245,
       "artifact_size_mb": 0.0058,
-      "load_time_ms": 6.98,
-      "inference_ms_per_req": 5.097
+      "load_time_ms": 10.42,
+      "inference_ms_per_req": 3.326
     },
     {
       "model": "mlp_compact",
       "test_macro_roc_auc": 0.827,
       "test_macro_pr_auc": 0.5025,
       "test_macro_f1": 0.4633,
+      "test_macro_precision": 0.4937,
+      "test_macro_recall": 0.4887,
       "test_mean_brier": 0.1079,
       "test_ece_10bin": 0.0657,
       "vn_test_macro_roc_auc": 0.8017,
@@ -468,24 +967,26 @@
       "vn_test_mean_brier": 0.1191,
       "vn_test_ece_10bin": 0.073,
       "artifact_size_mb": 0.7568,
-      "load_time_ms": 102.04,
-      "inference_ms_per_req": 5.767
+      "load_time_ms": 46.36,
+      "inference_ms_per_req": 3.46
     },
     {
       "model": "xgboost_compact",
       "test_macro_roc_auc": 0.8446,
       "test_macro_pr_auc": 0.5276,
-      "test_macro_f1": 0.4573,
+      "test_macro_f1": 0.4877,
+      "test_macro_precision": 0.4976,
+      "test_macro_recall": 0.5923,
       "test_mean_brier": 0.107,
       "test_ece_10bin": 0.0564,
       "vn_test_macro_roc_auc": 0.8104,
       "vn_test_macro_pr_auc": 0.5314,
-      "vn_test_macro_f1": 0.4518,
+      "vn_test_macro_f1": 0.4886,
       "vn_test_mean_brier": 0.1207,
       "vn_test_ece_10bin": 0.0652,
       "artifact_size_mb": 0.9525,
-      "load_time_ms": 138.14,
-      "inference_ms_per_req": 12.054
+      "load_time_ms": 71.31,
+      "inference_ms_per_req": 8.787
     }
   ],
   "citations": {
@@ -511,6 +1012,42 @@
       "url": "https://geodata.ucdavis.edu/climate/worldclim/2_1/base"
     }
   },
+  "threshold_strategy_comparison": [
+    {
+      "strategy": "per_crop_raw_p_val10",
+      "macro_roc_auc": 0.8446,
+      "macro_pr_auc": 0.5276,
+      "macro_f1": 0.4573,
+      "macro_precision": 0.521,
+      "macro_recall": 0.494,
+      "f_beta_weighted": 0.4669,
+      "crops_f1_lt_015": 4,
+      "mean_brier": 0.107,
+      "n_evaluated_crops": 29,
+      "vn_test_macro_f1": 0.4518,
+      "vn_test_macro_precision": 0.5014,
+      "vn_test_macro_recall": 0.4995,
+      "vn_test_f_beta_weighted": 0.4613,
+      "vn_test_crops_f1_lt_015": 4
+    },
+    {
+      "strategy": "group_suitability_oof_3tier",
+      "macro_roc_auc": 0.8446,
+      "macro_pr_auc": 0.5276,
+      "macro_f1": 0.4877,
+      "macro_precision": 0.4976,
+      "macro_recall": 0.5923,
+      "f_beta_weighted": 0.4943,
+      "crops_f1_lt_015": 2,
+      "mean_brier": 0.107,
+      "n_evaluated_crops": 29,
+      "vn_test_macro_f1": 0.4886,
+      "vn_test_macro_precision": 0.5156,
+      "vn_test_macro_recall": 0.5774,
+      "vn_test_f_beta_weighted": 0.4992,
+      "vn_test_crops_f1_lt_015": 3
+    }
+  ],
   "train_val_test_summary": [
     {
       "group": "all",
@@ -519,7 +1056,9 @@
       "split": "train",
       "macro_roc_auc": 0.9564,
       "macro_pr_auc": 0.7594,
-      "macro_f1": 0.6694,
+      "macro_f1": 0.6345,
+      "macro_precision": 0.5519,
+      "macro_recall": 0.8313,
       "mean_brier": 0.0451,
       "ece_10bin": 0.0217
     },
@@ -530,7 +1069,9 @@
       "split": "val",
       "macro_roc_auc": 0.8866,
       "macro_pr_auc": 0.5309,
-      "macro_f1": 0.5471,
+      "macro_f1": 0.4906,
+      "macro_precision": 0.4375,
+      "macro_recall": 0.6244,
       "mean_brier": 0.0612,
       "ece_10bin": 0.0079
     },
@@ -541,7 +1082,9 @@
       "split": "test",
       "macro_roc_auc": 0.8446,
       "macro_pr_auc": 0.5276,
-      "macro_f1": 0.4573,
+      "macro_f1": 0.4877,
+      "macro_precision": 0.4976,
+      "macro_recall": 0.5923,
       "mean_brier": 0.107,
       "ece_10bin": 0.0564
     },
@@ -552,7 +1095,9 @@
       "split": "vn_test",
       "macro_roc_auc": 0.8104,
       "macro_pr_auc": 0.5314,
-      "macro_f1": 0.4518,
+      "macro_f1": 0.4886,
+      "macro_precision": 0.5156,
+      "macro_recall": 0.5774,
       "mean_brier": 0.1207,
       "ece_10bin": 0.0652
     },
@@ -563,7 +1108,9 @@
       "split": "train",
       "macro_roc_auc": 0.9648,
       "macro_pr_auc": 0.7793,
-      "macro_f1": 0.6839,
+      "macro_f1": 0.6568,
+      "macro_precision": 0.57,
+      "macro_recall": 0.8525,
       "mean_brier": 0.0403,
       "ece_10bin": 0.0217
     },
@@ -574,7 +1121,9 @@
       "split": "val",
       "macro_roc_auc": 0.9099,
       "macro_pr_auc": 0.5627,
-      "macro_f1": 0.5725,
+      "macro_f1": 0.5235,
+      "macro_precision": 0.4674,
+      "macro_recall": 0.6634,
       "mean_brier": 0.0568,
       "ece_10bin": 0.0083
     },
@@ -585,7 +1134,9 @@
       "split": "test",
       "macro_roc_auc": 0.8456,
       "macro_pr_auc": 0.5627,
-      "macro_f1": 0.4788,
+      "macro_f1": 0.5074,
+      "macro_precision": 0.5275,
+      "macro_recall": 0.6063,
       "mean_brier": 0.113,
       "ece_10bin": 0.0576
     },
@@ -596,7 +1147,9 @@
       "split": "vn_test",
       "macro_roc_auc": 0.8359,
       "macro_pr_auc": 0.5439,
-      "macro_f1": 0.4503,
+      "macro_f1": 0.4848,
+      "macro_precision": 0.5192,
+      "macro_recall": 0.5708,
       "mean_brier": 0.1218,
       "ece_10bin": 0.0652
     },
@@ -607,7 +1160,9 @@
       "split": "train",
       "macro_roc_auc": 0.9158,
       "macro_pr_auc": 0.6637,
-      "macro_f1": 0.6002,
+      "macro_f1": 0.5272,
+      "macro_precision": 0.4649,
+      "macro_recall": 0.7294,
       "mean_brier": 0.0681,
       "ece_10bin": 0.0233
     },
@@ -618,7 +1173,9 @@
       "split": "val",
       "macro_roc_auc": 0.7747,
       "macro_pr_auc": 0.3785,
-      "macro_f1": 0.425,
+      "macro_f1": 0.3328,
+      "macro_precision": 0.294,
+      "macro_recall": 0.4376,
       "mean_brier": 0.0827,
       "ece_10bin": 0.0144
     },
@@ -629,7 +1186,9 @@
       "split": "test",
       "macro_roc_auc": 0.8398,
       "macro_pr_auc": 0.3593,
-      "macro_f1": 0.3538,
+      "macro_f1": 0.3932,
+      "macro_precision": 0.3541,
+      "macro_recall": 0.5254,
       "mean_brier": 0.0785,
       "ece_10bin": 0.0137
     },
@@ -640,19 +1199,28 @@
       "split": "vn_test",
       "macro_roc_auc": 0.6062,
       "macro_pr_auc": 0.4318,
-      "macro_f1": 0.4639,
+      "macro_f1": 0.5188,
+      "macro_precision": 0.4865,
+      "macro_recall": 0.631,
       "mean_brier": 0.1156,
       "ece_10bin": 0.0845
     }
   ],
   "spatial_5fold_cv": {
     "n_folds": 5,
+    "fold_isolated_prior_verified": true,
     "cv5_macro_roc_auc_mean": 0.862,
     "cv5_macro_roc_auc_std": 0.0219,
     "cv5_macro_pr_auc_mean": 0.4849,
     "cv5_macro_pr_auc_std": 0.0641,
-    "cv5_macro_f1_mean": 0.4442,
-    "cv5_macro_f1_std": 0.0539,
+    "cv5_macro_f1_mean": 0.4369,
+    "cv5_macro_f1_std": 0.0696,
+    "cv5_macro_precision_mean": 0.3958,
+    "cv5_macro_precision_std": 0.0939,
+    "cv5_macro_recall_mean": 0.6365,
+    "cv5_macro_recall_std": 0.1267,
+    "cv5_macro_fbeta_weighted_mean": 0.4351,
+    "cv5_macro_fbeta_weighted_std": 0.0693,
     "cv5_mean_brier_mean": 0.077,
     "cv5_mean_brier_std": 0.0086,
     "cv5_cg_macro_roc_auc_mean": 0.8683,
@@ -667,10 +1235,16 @@
         "n_test": 10457,
         "macro_roc_auc": 0.8393,
         "macro_pr_auc": 0.4024,
-        "macro_f1": 0.3876,
+        "macro_f1": 0.3579,
+        "macro_precision": 0.3343,
+        "macro_recall": 0.501,
+        "macro_fbeta_weighted": 0.3593,
         "mean_brier": 0.0756,
         "cg_macro_roc_auc": 0.8399,
-        "gbif_macro_roc_auc": 0.8366
+        "gbif_macro_roc_auc": 0.8366,
+        "thr_perennial_high_capex": 0.62,
+        "thr_staple_mid_cycle": 0.51,
+        "thr_short_cycle_veg": 0.53
       },
       {
         "fold": 2,
@@ -679,10 +1253,16 @@
         "n_test": 10457,
         "macro_roc_auc": 0.84,
         "macro_pr_auc": 0.415,
-        "macro_f1": 0.3928,
+        "macro_f1": 0.3512,
+        "macro_precision": 0.2509,
+        "macro_recall": 0.8054,
+        "macro_fbeta_weighted": 0.3457,
         "mean_brier": 0.0702,
         "cg_macro_roc_auc": 0.8393,
-        "gbif_macro_roc_auc": 0.8433
+        "gbif_macro_roc_auc": 0.8433,
+        "thr_perennial_high_capex": 0.48,
+        "thr_staple_mid_cycle": 0.47,
+        "thr_short_cycle_veg": 0.46
       },
       {
         "fold": 3,
@@ -691,10 +1271,16 @@
         "n_test": 10457,
         "macro_roc_auc": 0.8811,
         "macro_pr_auc": 0.5627,
-        "macro_f1": 0.5234,
+        "macro_f1": 0.5211,
+        "macro_precision": 0.4473,
+        "macro_recall": 0.713,
+        "macro_fbeta_weighted": 0.5146,
         "mean_brier": 0.0778,
         "cg_macro_roc_auc": 0.895,
-        "gbif_macro_roc_auc": 0.8143
+        "gbif_macro_roc_auc": 0.8143,
+        "thr_perennial_high_capex": 0.59,
+        "thr_staple_mid_cycle": 0.54,
+        "thr_short_cycle_veg": 0.73
       },
       {
         "fold": 4,
@@ -703,10 +1289,16 @@
         "n_test": 10457,
         "macro_roc_auc": 0.8937,
         "macro_pr_auc": 0.5219,
-        "macro_f1": 0.4901,
+        "macro_f1": 0.4894,
+        "macro_precision": 0.4248,
+        "macro_recall": 0.6852,
+        "macro_fbeta_weighted": 0.49,
         "mean_brier": 0.0686,
         "cg_macro_roc_auc": 0.9077,
-        "gbif_macro_roc_auc": 0.8264
+        "gbif_macro_roc_auc": 0.8264,
+        "thr_perennial_high_capex": 0.65,
+        "thr_staple_mid_cycle": 0.6,
+        "thr_short_cycle_veg": 0.65
       },
       {
         "fold": 5,
@@ -715,10 +1307,16 @@
         "n_test": 10457,
         "macro_roc_auc": 0.8559,
         "macro_pr_auc": 0.5225,
-        "macro_f1": 0.427,
+        "macro_f1": 0.4649,
+        "macro_precision": 0.5216,
+        "macro_recall": 0.478,
+        "macro_fbeta_weighted": 0.4659,
         "mean_brier": 0.0929,
         "cg_macro_roc_auc": 0.8597,
-        "gbif_macro_roc_auc": 0.8375
+        "gbif_macro_roc_auc": 0.8375,
+        "thr_perennial_high_capex": 0.67,
+        "thr_staple_mid_cycle": 0.58,
+        "thr_short_cycle_veg": 0.72
       }
     ]
   },
@@ -728,5 +1326,5 @@
     "avg_best_iteration_cropgrids": 134.5,
     "avg_best_iteration_gbif": 135.4
   },
-  "elapsed_seconds": 271.72
+  "elapsed_seconds": 250.96
 }
