@@ -4,8 +4,8 @@ pydantic>=2.6.0
 sqlalchemy>=2.0.0
 psycopg[binary]>=3.2.0
 alembic>=1.13.0
-# Keep ML library major/minor bounds compatible with v1.0 .joblib artifacts (trained on xgboost 2.x & scikit-learn 1.6.1)
-xgboost>=2.0.0,<3.0.0
+# Zero-pickle v2 models use native XGBoost .ubj (compatible across xgboost 2.x/3.x); scikit-learn/joblib kept only for legacy v1 fallback
+xgboost>=2.0.0
 scikit-learn>=1.4.0,<1.7.0
 joblib>=1.3.0
 shap>=0.44.0

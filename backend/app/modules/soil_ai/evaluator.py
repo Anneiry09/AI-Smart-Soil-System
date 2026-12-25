@@ -16,19 +16,35 @@ from __future__ import annotations
 import os
 import json
 import logging
+import math
 import threading
 import warnings
 import importlib
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 import numpy as np
-import joblib
 
-# Suppress sklearn version mismatch warnings for pickled models
+from app.modules.soil_ai.v2_engine import SoilV2Engine
+
+# Suppress sklearn version mismatch warnings if legacy joblib fallback is ever invoked
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", message=".*InconsistentVersionWarning.*")
 
 logger = logging.getLogger("soil_ai.evaluator")
+
+V2_HEALTH_LABELS_VI: Dict[str, str] = {
+    "KEM": "Đất kém dinh dưỡng – Cần cải tạo",
+    "TRUNG_BINH": "Đất trung bình – Cần bổ sung cân đối",
+    "TOT": "Đất phì nhiêu tốt",
+}
+
+SENSOR_GUARD_NOTES_VI: Dict[str, str] = {
+    "VALID_SOIL": "Chỉ số cảm biến & chuỗi mẫu đất ổn định",
+    "IN_AIR": "Cảnh báo Sensor Guard: Đầu dò nghi đang ở ngoài không khí / chưa cắm ngập đất",
+    "WATER_OR_FAULT": "Cảnh báo Sensor Guard: Nghi ngập nước bão hòa hoặc lỗi tiếp xúc đầu dò",
+    "DRIFT_OR_STUCK_SENSOR": "Cảnh báo Sensor Guard: Tín hiệu cảm biến bị đứng (stuck) hoặc trôi bất thường",
+}
 
 # Feature human-readable Vietnamese names
 FEATURE_NAMES_VI: Dict[str, str] = {
@@ -71,6 +87,7 @@ class SoilAIEvaluator:
         self.meta_b: Dict[str, Any] = {}
 
         self.tree_explainer: Any = None
+        self.v2_engine: Optional[SoilV2Engine] = None
         self._load_artifacts()
 
     @classmethod
@@ -104,7 +121,41 @@ class SoilAIEvaluator:
                 pass
 
     def _load_artifacts(self) -> None:
-        """Tải mô hình và metadata an toàn."""
+        """Ưu tiên nạp zero-pickle SoilV2Engine (artifacts/v2/); fallback legacy nếu thư mục v2 không tồn tại."""
+        v2_dir = Path(self.artifacts_dir) / "v2"
+        if (
+            (v2_dir / "soil_data" / "metadata_soil_model.json").is_file()
+            and (v2_dir / "crop_sdm" / "metadata_crop_sdm.json").is_file()
+        ):
+            try:
+                self.v2_engine = SoilV2Engine.get_instance(v2_dir)
+                if self.v2_engine.is_ready:
+                    # Populate backwards-compatible attributes without unpickling legacy .joblib files
+                    self.model_a = self.v2_engine.sqi_field_booster
+                    self.model_b = self.v2_engine.crop_boosters
+                    self.iforest = self.v2_engine.sensor_guard_booster
+                    self.tree_explainer = "xgboost_pred_contribs"
+                    self.meta_a = {
+                        "model_version": self.v2_engine.soil_model_version,
+                        "classes": ["KEM", "TRUNG_BINH", "TOT"],
+                        "sensor_guard_classes": list(self.v2_engine.sensor_guard_classes),
+                        "label_vi": dict(V2_HEALTH_LABELS_VI),
+                    }
+                    self.meta_b = {
+                        "model_version": self.v2_engine.crop_model_version,
+                        "classes": list(self.v2_engine.crop_ids),
+                    }
+                    return
+            except Exception as exc:
+                logger.warning("Không thể nạp SoilV2Engine (%s), chuyển sang fallback legacy.", exc)
+                self.v2_engine = None
+
+        self._load_legacy_artifacts()
+
+    def _load_legacy_artifacts(self) -> None:
+        """Tải mô hình legacy .joblib an toàn (chỉ dùng khi không có artifacts/v2/)."""
+        joblib = importlib.import_module("joblib")
+
         # 1. Model A Metadata
         meta_a_path = os.path.join(self.artifacts_dir, "soil_health_metadata.json")
         if os.path.exists(meta_a_path):
@@ -186,6 +237,30 @@ class SoilAIEvaluator:
         - ec == 0 and n == 0 and p == 0 and k == 0 (mất nguồn / đứt dây RS485)
         """
         faults: List[str] = []
+        for fname, fval in (
+            ("Độ ẩm (moisture)", moisture),
+            ("Nhiệt độ (temperature)", temperature),
+            ("Độ dẫn điện (ec)", ec),
+            ("Độ pH (ph)", ph),
+            ("Đạm (N)", n),
+            ("Lân (P)", p),
+            ("Kali (K)", k),
+        ):
+            try:
+                num_val = float(fval)
+            except (TypeError, ValueError):
+                faults.append(f"{fname} không phải số hợp lệ")
+                continue
+            if not math.isfinite(num_val):
+                faults.append(f"{fname} có giá trị không hữu hạn (NaN/Infinity)")
+        if faults:
+            return {
+                "is_hardware_error": True,
+                "status": "HARDWARE_ERROR",
+                "fault_reasons": faults,
+                "message": "Phát hiện giá trị cảm biến không hợp lệ (NaN/Infinity). Dữ liệu không đủ điều kiện phân tích AI.",
+            }
+
         if temperature <= -30:
             faults.append(f"Nhiệt độ đo được bất thường ({temperature}°C <= -30°C)")
         if ec >= 19000:
@@ -1128,13 +1203,16 @@ class SoilAIEvaluator:
         humidity: Optional[float] = None,
         rainfall: Optional[float] = None,
         analysis_meta: Optional[Dict[str, Any]] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        raw_samples: Optional[List[Dict[str, float]]] = None,
     ) -> Dict[str, Any]:
         """
         Quy trình đánh giá toàn diện:
         1. Lớp 0: Lọc lỗi phần cứng RS485
-        2. Quy đổi đơn vị cảm biến sang chuẩn Model A & chạy Isolation Forest
-        3. Model A: Phân loại sức khỏe đất, tính Soil Health Score (0-100) & TreeSHAP
-        4. Model B: Gợi ý Top 3 cây trồng thích hợp nhất kèm điều kiện tiên quyết
+        2. Model 2A (Sensor Guard v1.1) hoặc Isolation Forest legacy
+        3. Model 2B (Soil Quality + Pedotransfer + TreeSHAP) hoặc Model A legacy
+        4. Model 1 (Crop SDM v1.2 — 29 cây trồng) hoặc Model B legacy
         5. Đánh giá 4 trụ cột thổ nhưỡng & Phân loại nhóm đặc tính đất (Soil Profile)
         6. Chẩn đoán tổng hợp & Khử mâu thuẫn triệt để -> Sinh phác đồ hành động tuần tự
         """
@@ -1152,7 +1230,7 @@ class SoilAIEvaluator:
             return hw_err
 
         clean_meta = analysis_meta or {
-            "sample_count": 1,
+            "sample_count": len(raw_samples) if raw_samples else 1,
             "analyzed_at": datetime.now().isoformat(),
             "aggregation": "direct"
         }
@@ -1171,6 +1249,24 @@ class SoilAIEvaluator:
                 "k": k,
             }
         }
+
+        # =====================================================================
+        # V2 ZERO-PICKLE PATH (Model 1 crop-sdm-v1.2 + Model 2 soil-guard-sqi-v1.1)
+        # =====================================================================
+        if self.v2_engine is not None and self.v2_engine.is_ready:
+            return self._evaluate_v2(
+                result=result,
+                moisture=moisture,
+                temperature=temperature,
+                ec=ec,
+                ph=ph,
+                n=n,
+                p=p,
+                k=k,
+                latitude=latitude,
+                longitude=longitude,
+                raw_samples=raw_samples,
+            )
 
         # Quy đổi đơn vị sang thang đo huấn luyện của Model A / Isolation Forest (NPK: kg/ha, EC: µS/cm)
         n_model_a, p_model_a, k_model_a, ec_model_a = self._convert_units_for_model_a(
@@ -1363,6 +1459,189 @@ class SoilAIEvaluator:
             health_score=health_score
         )
 
+        result["primary_risk"] = diagnosis["primary_risk"]
+        result["risk_level"] = diagnosis["risk_level"]
+        result["overall_title"] = diagnosis["overall_title"]
+        result["overall_summary"] = diagnosis["overall_summary"]
+        result["crop_prerequisite_note"] = diagnosis["crop_prerequisite_note"]
+        result["action_plan"] = diagnosis["action_plan"]
+        result["recommendations"] = diagnosis["legacy_recommendations"]
+
+        return result
+
+    def _evaluate_v2(
+        self,
+        *,
+        result: Dict[str, Any],
+        moisture: float,
+        temperature: float,
+        ec: float,
+        ph: float,
+        n: float,
+        p: float,
+        k: float,
+        latitude: Optional[float],
+        longitude: Optional[float],
+        raw_samples: Optional[List[Dict[str, float]]],
+    ) -> Dict[str, Any]:
+        """Đánh giá toàn diện bằng zero-pickle SoilV2Engine (Model 1 v1.2 + Model 2 v1.1)."""
+        assert self.v2_engine is not None
+
+        # 2. Model 2A: Sensor Guard
+        guard_window = (
+            raw_samples
+            if raw_samples
+            else [{"moisture": moisture, "temperature": temperature, "ec_us": ec, "ph_raw": ph}]
+        )
+        sg = self.v2_engine.run_sensor_guard(guard_window)
+        result["sensor_guard"] = sg
+
+        guard_status = str(sg["status"])
+        guard_conf = float(sg["confidence"])
+        window_size = int(sg["window_size"])
+        valid_prob = float(sg["probabilities"].get("VALID_SOIL", 0.0))
+
+        # Single-sample inputs always have zero_var_channels == 4, so avoid false DRIFT_OR_STUCK_SENSOR
+        # anomalies on physically normal direct inputs; flag anomalies strictly on real batches (>= 3)
+        # or high-confidence IN_AIR / WATER_OR_FAULT predictions.
+        if guard_status == "VALID_SOIL":
+            is_anomaly = False
+        elif window_size >= 3:
+            is_anomaly = True
+        else:
+            is_anomaly = bool(
+                guard_status in ("IN_AIR", "WATER_OR_FAULT") and guard_conf >= 0.80
+            )
+
+        result["anomaly_detection"] = {
+            "is_anomaly": is_anomaly,
+            "anomaly_score": round(float(1.0 - valid_prob), 4),
+            "guard_status": guard_status,
+            "note": (
+                SENSOR_GUARD_NOTES_VI.get(guard_status, "Cảnh báo bất thường tín hiệu cảm biến")
+                if is_anomaly
+                else SENSOR_GUARD_NOTES_VI["VALID_SOIL"]
+            ),
+        }
+
+        # 3. Model 2B: Soil Quality & Pedotransfer (SoilGrids fusion + live ESP32)
+        sq = self.v2_engine.predict_soil_quality(
+            moisture=moisture,
+            temperature=temperature,
+            ec_us=ec,
+            ph=ph,
+            lat=latitude,
+            lon=longitude,
+        )
+
+        score = float(sq["sqi_score"])
+        if ec >= 2000.0:
+            score -= 25.0
+        if ph < 5.0 or ph > 8.0:
+            score -= 15.0
+        if moisture < float(sq["wp_vol_pct"]) or moisture > 85.0:
+            score -= 15.0
+        health_score = round(float(np.clip(score, 0.0, 100.0)), 1)
+
+        if health_score >= 67.0:
+            soil_health_code = "TOT"
+        elif health_score >= 40.0:
+            soil_health_code = "TRUNG_BINH"
+        else:
+            soil_health_code = "KEM"
+        soil_health_vi = V2_HEALTH_LABELS_VI[soil_health_code]
+
+        # Combine native XGBoost TreeSHAP attributions + sensor agronomic factors
+        xgb_shap = [f for f in sq.get("shap_attributions", []) if abs(float(f.get("shap_value", 0.0))) > 1e-4][:3]
+        agro_factors = self._compute_influencing_factors(
+            n=n, p=p, k=k, ph=ph, ec=ec, moisture=moisture, temperature=temperature
+        )
+        seen_features = {f["feature"] for f in xgb_shap}
+        top_shap_factors: List[Dict[str, Any]] = list(xgb_shap)
+        for af in agro_factors:
+            if af["feature"] not in seen_features and len(top_shap_factors) < 5:
+                top_shap_factors.append(af)
+                seen_features.add(af["feature"])
+        if not top_shap_factors:
+            top_shap_factors = agro_factors
+
+        result["soil_health"] = {
+            "code": soil_health_code,
+            "label_vi": soil_health_vi,
+            "health_score": health_score,
+            "model_version": self.v2_engine.soil_model_version,
+            "top_influencing_factors": top_shap_factors,
+            "shap_top_factors": top_shap_factors,
+        }
+        result["shap_top_factors"] = top_shap_factors
+
+        result["soil_hydraulics"] = {
+            "usda_texture": sq["usda_texture"],
+            "usda_texture_vi": sq["usda_texture_vi"],
+            "fc_vol_pct": sq["fc_vol_pct"],
+            "wp_vol_pct": sq["wp_vol_pct"],
+            "awc_vol_pct": sq["awc_vol_pct"],
+            "madp_vol_pct": sq["madp_vol_pct"],
+            "moisture_status": sq["moisture_status"],
+            "moisture_status_vi": sq["moisture_status_vi"],
+            "sqi_score": sq["sqi_score"],
+            "sqi_tier": sq["sqi_tier"],
+            "sqi_field_pred": sq["sqi_field_pred"],
+            "bdod_gcm3": sq["bdod_gcm3"],
+            "soc_gkg": sq["soc_gkg"],
+            "cec_cmolkg": sq["cec_cmolkg"],
+            "env_context": sq["env_context"],
+        }
+
+        # 4. Model 1: Crop SDM v1.2 (29 crops)
+        result["crop_recommendations"] = self.v2_engine.recommend_crops(
+            lat=latitude,
+            lon=longitude,
+            ph_override=ph,
+            top_k=5,
+        )
+        result["model_b_version"] = self.v2_engine.crop_model_version
+
+        # 5. Đánh giá 4 trụ cột thổ nhưỡng & Soil Profile
+        result["pillars"] = self.evaluate_pillars(
+            moisture=moisture,
+            temperature=temperature,
+            ec=ec,
+            ph=ph,
+            n=n,
+            p=p,
+            k=k,
+            soil_health_code=soil_health_code,
+        )
+
+        soil_profile = self.classify_soil_profile(
+            moisture=moisture,
+            ec=ec,
+            ph=ph,
+            n=n,
+            p=p,
+            k=k,
+            soil_health_code=soil_health_code,
+        )
+        if is_anomaly and window_size >= 3:
+            soil_profile["measurement_warnings"].append(
+                f"{SENSOR_GUARD_NOTES_VI.get(guard_status, 'Bất thường chuỗi đo cảm biến')} "
+                f"(mẫu={window_size}, độ tin cậy={guard_conf * 100:.1f}%)."
+            )
+        result["soil_profile"] = soil_profile
+
+        # 6. Tầng Chẩn Đoán Tổng Hợp & Phác đồ hành động
+        diagnosis = self.synthesize_diagnosis_and_action_plan(
+            moisture=moisture,
+            temperature=temperature,
+            ec=ec,
+            ph=ph,
+            n=n,
+            p=p,
+            k=k,
+            soil_health_code=soil_health_code,
+            health_score=health_score,
+        )
         result["primary_risk"] = diagnosis["primary_risk"]
         result["risk_level"] = diagnosis["risk_level"]
         result["overall_title"] = diagnosis["overall_title"]

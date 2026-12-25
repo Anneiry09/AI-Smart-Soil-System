@@ -9,7 +9,7 @@ from app.modules.farms.models import Device, Farm, Zone
 from app.modules.soil_ai.evaluator import SoilAIEvaluator
 from app.modules.soil_ai.models import AIEvaluation
 from app.modules.soil_ai.weather_service import DEFAULT_LATITUDE, DEFAULT_LONGITUDE, get_weather_by_coords
-from app.modules.telemetry.models import TelemetryRecord
+from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
 
 logger = logging.getLogger("recommendations.service")
 
@@ -87,6 +87,26 @@ def resolve_farm_coords(
     return DEFAULT_LATITUDE, DEFAULT_LONGITUDE
 
 
+def _load_raw_batch_samples(db: Session, median_record_id: int) -> List[Dict[str, float]]:
+    """Tải tối đa 15 mẫu thô thuộc 1 bản ghi trung vị (theo thứ tự thời gian/id tăng dần) cho Sensor Guard."""
+    rows = (
+        db.query(RawTelemetryRecord)
+        .filter(RawTelemetryRecord.median_record_id == median_record_id)
+        .order_by(RawTelemetryRecord.id.asc())
+        .limit(15)
+        .all()
+    )
+    return [
+        {
+            "moisture": float(r.moisture),
+            "temperature": float(r.temperature),
+            "ec_us": float(r.ec),
+            "ph_raw": float(r.ph),
+        }
+        for r in rows
+    ]
+
+
 def _extract_metric_values(record: TelemetryRecord) -> Dict[str, float]:
     """Ưu tiên đọc giá trị đã hiệu chuẩn (nếu có), fallback về raw."""
     cal = record.calibrated_data or {}
@@ -123,9 +143,6 @@ def compute_ai_evaluation_for_device(
     if not recent_records:
         return None
 
-    lat, lon = resolve_farm_coords(db, device_id, owner_user_id=owner_user_id)
-    weather = get_weather_by_coords(lat, lon)
-
     valid_records: List[TelemetryRecord] = []
     for r in recent_records:
         vals = _extract_metric_values(r)
@@ -145,6 +162,14 @@ def compute_ai_evaluation_for_device(
 
     if not valid_records:
         return None
+
+    latest_valid = valid_records[0]
+    if latest_valid.latitude is not None and latest_valid.longitude is not None:
+        lat, lon = float(latest_valid.latitude), float(latest_valid.longitude)
+    else:
+        lat, lon = resolve_farm_coords(db, device_id, owner_user_id=owner_user_id)
+    weather = get_weather_by_coords(lat, lon)
+    raw_samples = _load_raw_batch_samples(db, latest_valid.id)
 
     extracted = [_extract_metric_values(r) for r in valid_records]
     m_med = float(np.median([v["moisture"] for v in extracted]))
@@ -176,6 +201,9 @@ def compute_ai_evaluation_for_device(
         humidity=weather.get("humidity"),
         rainfall=weather.get("rainfall"),
         analysis_meta=analysis_meta,
+        latitude=lat,
+        longitude=lon,
+        raw_samples=raw_samples or None,
     )
 
     return {
@@ -305,6 +333,8 @@ def compute_ai_evaluation_for_single_record(
         "weather_source": weather.get("source", "open-meteo-live"),
     }
 
+    raw_samples = _load_raw_batch_samples(db, record.id)
+
     evaluator = SoilAIEvaluator.get_instance()
     ai_result = evaluator.evaluate(
         moisture=vals["moisture"],
@@ -317,6 +347,9 @@ def compute_ai_evaluation_for_single_record(
         humidity=weather.get("humidity"),
         rainfall=weather.get("rainfall"),
         analysis_meta=analysis_meta,
+        latitude=lat,
+        longitude=lon,
+        raw_samples=raw_samples or None,
     )
 
     return {

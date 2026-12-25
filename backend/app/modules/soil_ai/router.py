@@ -1,8 +1,8 @@
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
@@ -10,16 +10,31 @@ from app.modules.soil_ai.evaluator import SoilAIEvaluator
 
 router = APIRouter(prefix="/soil-ai", tags=["Soil AI Evaluation"])
 
+
+class RawSampleItem(BaseModel):
+    moisture: FiniteFloat = Field(..., description="Độ ẩm đất (%)")
+    temperature: FiniteFloat = Field(..., description="Nhiệt độ đất (°C)")
+    ec: FiniteFloat = Field(..., description="Độ dẫn điện EC (uS/cm)")
+    ph: FiniteFloat = Field(..., description="Độ chua pH (0-14)")
+
+
 class SoilEvaluationRequest(BaseModel):
-    moisture: float = Field(..., description="Độ ẩm đất (%)", examples=[45.0])
-    temperature: float = Field(..., description="Nhiệt độ đất (°C)", examples=[28.5])
-    ec: float = Field(..., description="Độ dẫn điện EC (uS/cm)", examples=[720.0])
-    ph: float = Field(..., description="Độ chua pH (0-14)", examples=[6.5])
-    nitrogen: float = Field(..., description="Đạm N (ppm)", examples=[60.0])
-    phosphorus: float = Field(..., description="Lân P (ppm)", examples=[28.0])
-    potassium: float = Field(..., description="Kali K (ppm)", examples=[95.0])
-    humidity: Optional[float] = Field(None, description="Độ ẩm không khí (%)", examples=[75.0])
-    rainfall: Optional[float] = Field(None, description="Lượng mưa (mm)", examples=[150.0])
+    moisture: FiniteFloat = Field(..., description="Độ ẩm đất (%)", examples=[45.0])
+    temperature: FiniteFloat = Field(..., description="Nhiệt độ đất (°C)", examples=[28.5])
+    ec: FiniteFloat = Field(..., description="Độ dẫn điện EC (uS/cm)", examples=[720.0])
+    ph: FiniteFloat = Field(..., description="Độ chua pH (0-14)", examples=[6.5])
+    nitrogen: FiniteFloat = Field(..., description="Đạm N (ppm)", examples=[60.0])
+    phosphorus: FiniteFloat = Field(..., description="Lân P (ppm)", examples=[28.0])
+    potassium: FiniteFloat = Field(..., description="Kali K (ppm)", examples=[95.0])
+    humidity: Optional[FiniteFloat] = Field(None, description="Độ ẩm không khí (%)", examples=[75.0])
+    rainfall: Optional[FiniteFloat] = Field(None, description="Lượng mưa (mm)", examples=[150.0])
+    latitude: Optional[FiniteFloat] = Field(None, ge=-90.0, le=90.0, description="Vĩ độ GPS tại điểm đo", examples=[11.94])
+    longitude: Optional[FiniteFloat] = Field(None, ge=-180.0, le=180.0, description="Kinh độ GPS tại điểm đo", examples=[108.45])
+    raw_samples: Optional[List[RawSampleItem]] = Field(
+        None,
+        max_length=50,
+        description="Chuỗi mẫu thô (1..15 mẫu, tối đa 50) dùng cho Model 2A Sensor Guard",
+    )
 
 @router.post(
     "/evaluate",
@@ -31,19 +46,31 @@ def evaluate_soil(
     current_user: User = Depends(get_current_user),
 ):
     """
-    Endpoint tiếp nhận dữ liệu 7 chỉ số đất để:
+    Endpoint tiếp nhận dữ liệu 7 chỉ số đất (kèm GPS & chuỗi mẫu thô tùy chọn) để:
     1. Lọc lỗi phần cứng RS485 (Lớp 0)
-    2. Đánh giá 4 trụ cột thổ nhưỡng (Lý tính, Hóa tính, Độ mặn, Dinh dưỡng)
-    3. Chẩn đoán tổng hợp & Khử mâu thuẫn triệt để
-    4. Chấm điểm sức khỏe đất (Model A - XGBoost) kèm giải thích TreeSHAP
-    5. Gợi ý Top 3 cây trồng phù hợp nhất (Model B - Random Forest) kèm điều kiện tiên quyết
-    6. Phác đồ hành động canh tác theo thứ tự ưu tiên (action_plan)
+    2. Kiểm định chuỗi cảm biến bằng Model 2A Sensor Guard (`soil-guard-sqi-v1.1`)
+    3. Hợp nhất SoilGrids + Pedotransfer (FC/WP/AWC/MADP) + SQI & TreeSHAP (Model 2B)
+    4. Gợi ý Top 5 cây trồng theo vùng sinh thái (Model 1 `crop-sdm-v1.2`, 29 cây)
+    5. Đánh giá 4 trụ cột thổ nhưỡng, Soil Profile & Phác đồ hành động
     """
     evaluator = SoilAIEvaluator.get_instance()
+    raw_samples_dicts = (
+        [
+            {
+                "moisture": s.moisture,
+                "temperature": s.temperature,
+                "ec_us": s.ec,
+                "ph_raw": s.ph,
+            }
+            for s in payload.raw_samples
+        ]
+        if payload.raw_samples
+        else None
+    )
     analysis_meta = {
-        "sample_count": 1,
+        "sample_count": len(raw_samples_dicts) if raw_samples_dicts else 1,
         "analyzed_at": datetime.now().isoformat(),
-        "aggregation": "direct_input"
+        "aggregation": "raw_batch_input" if raw_samples_dicts else "direct_input",
     }
     result = evaluator.evaluate(
         moisture=payload.moisture,
@@ -55,7 +82,10 @@ def evaluate_soil(
         k=payload.potassium,
         humidity=payload.humidity,
         rainfall=payload.rainfall,
-        analysis_meta=analysis_meta
+        analysis_meta=analysis_meta,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        raw_samples=raw_samples_dicts,
     )
     return result
 
@@ -65,6 +95,7 @@ def evaluate_soil(
 )
 def get_ai_status():
     evaluator = SoilAIEvaluator.get_instance()
+    v2_ready = bool(evaluator.v2_engine is not None and evaluator.v2_engine.is_ready)
     return {
         "status": "online",
         "model_a_loaded": evaluator.model_a is not None,
@@ -72,5 +103,10 @@ def get_ai_status():
         "anomaly_iforest_loaded": evaluator.iforest is not None,
         "tree_shap_ready": evaluator.tree_explainer is not None,
         "model_a_classes": evaluator.meta_a.get("classes", []),
-        "model_b_supported_crops_count": len(evaluator.meta_b.get("classes", []))
+        "model_b_supported_crops_count": len(evaluator.meta_b.get("classes", [])),
+        "engine_version": "v2" if v2_ready else "v1-legacy",
+        "model_a_version": evaluator.meta_a.get("model_version"),
+        "model_b_version": evaluator.meta_b.get("model_version"),
+        "zero_pickle": v2_ready,
+        "env_grid_cells": evaluator.v2_engine.env_grid.n_cells if v2_ready else 0,
     }

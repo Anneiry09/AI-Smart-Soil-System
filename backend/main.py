@@ -1,6 +1,8 @@
+import math
 import os
-from fastapi import FastAPI
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
@@ -50,6 +52,24 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+
+
+def _sanitize_validation_obj(obj):
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return str(obj)
+    if isinstance(obj, dict):
+        return {k: _sanitize_validation_obj(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_validation_obj(v) for v in obj]
+    return obj
+
+
+@app.exception_handler(RequestValidationError)
+async def _safe_validation_exception_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={"detail": _sanitize_validation_obj(exc.errors())},
+    )
 
 # Cấu hình CORS theo whitelist để Web Dashboard và Mobile App truy cập an toàn
 app.add_middleware(
