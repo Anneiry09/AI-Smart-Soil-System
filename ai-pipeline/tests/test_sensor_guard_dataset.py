@@ -504,3 +504,84 @@ def test_sort_by_time_handles_tz_aware_timestamps_with_nat() -> None:
     )
     sorted_df = _sort_by_time_if_present(df)
     assert list(sorted_df["val"]) == [1, 2, 3, 99]
+
+
+def test_lsacroft_7in1_parser_handles_preamble_header_and_dry_soil(tmp_path: Path) -> None:
+    lsacroft_dir = tmp_path / "lsacroft_7in1"
+    lsacroft_dir.mkdir(parents=True)
+
+    # Build a workbook matching 3wzp9nz3fh's 3-row preamble + header on row index 3
+    rows = [
+        ["2. SOIL DATA"] + [None] * 7,
+        ["Weekly soil sensor readings"] + [None] * 7,
+        ["IDENTIFICATION", None, None, "MOISTVRE", "EC", "pH", "OTHER", None],
+        ["Week_No", "Data_TimeStamp", "Plot_ID", "Moisture_%", "EC_raw_mS_cm", "pH_raw", "Temperature_C", "Reading_ID"],
+    ]
+    # Plot A: 10 real dry-soil readings (moisture ~6-12%, EC > 100 uS/cm) -> VALID_SOIL
+    for i in range(10):
+        rows.append([1, f"2026-03-14 08:{i:02d}:00", "P1", 6.0 + 0.5 * i, 120.0 + 5.0 * i, 7.1 + 0.05 * i, 31.0 + 0.2 * i, i])
+    # Plot B: 10 readings with a zero moisture dropout -> DRIFT_OR_STUCK_SENSOR
+    for i in range(10):
+        m_val = 0.0 if i == 3 else 9.0 + 0.3 * i
+        rows.append([1, f"2026-03-14 09:{i:02d}:00", "P2", m_val, 140.0 + 3.0 * i, 7.0 + 0.05 * i, 30.0 + 0.1 * i, 10 + i])
+
+    pd.DataFrame(rows).to_excel(lsacroft_dir / "2_Soil_Data.xlsx", sheet_name="2_Soil_Data", index=False, header=False)
+
+    out_df = parse_mendeley_iot_windows(
+        irrigation_dir=None,
+        sqi_dir=None,
+        window_size=10,
+        lsacroft_dir=lsacroft_dir,
+    )
+    assert len(out_df) == 2
+    by_plot = dict(zip(out_df["group_id"], out_df["label"]))
+    assert by_plot["3wzp9nz3fh_plot_p1"] == "VALID_SOIL"
+    assert by_plot["3wzp9nz3fh_plot_p2"] == "DRIFT_OR_STUCK_SENSOR"
+    assert set(out_df["source"]) == {"mendeley_lsacroft_7in1"}
+
+
+def test_esp32_extra_csvs_extract_non_overlapping_air_and_hw_fault_clusters(tmp_path: Path) -> None:
+    csv1 = tmp_path / "01_train.csv"
+    csv2 = tmp_path / "03_real.csv"
+
+    # Air session 1 (temp ~32C, pH ~9.0) + telemetry_ row (must be ignored!)
+    df1 = pd.DataFrame(
+        {
+            "moisture": [0.0] * 10 + [100.0] * 10 + [0.0] * 5,
+            "temperature": [32.0] * 10 + [-40.0] * 10 + [29.5] * 5,
+            "ec_us": [0.0] * 10 + [20000.0] * 10 + [0.0] * 5,
+            "ph_raw": [9.0] * 10 + [14.0] * 10 + [7.7] * 5,
+            "label": ["NGOAI_KHONG_KHI"] * 10 + ["NGAM_NUOC_HOAC_LOI"] * 10 + ["NGOAI_KHONG_KHI"] * 5,
+            "origin": ["esp32_ngoai_khong_khi"] * 10 + ["esp32_ngam_nuoc_hoac_loi"] * 10 + ["telemetry_Ngoài không khí"] * 5,
+        }
+    )
+    df1.to_csv(csv1, index=False)
+
+    # Air session 2 (temp ~27C, pH ~6.5) + water cup (temp ~30C, EC ~105)
+    df2 = pd.DataFrame(
+        {
+            "moisture": [2.0] * 10 + [100.0] * 10,
+            "temperature": [27.0] * 10 + [30.0] * 10,
+            "ec_us": [0.0] * 10 + [105.0] * 10,
+            "ph_raw": [6.5] * 10 + [6.0] * 10,
+            "label": ["NGOAI_KHONG_KHI"] * 10 + ["NGAM_NUOC_HOAC_LOI"] * 10,
+            "origin": ["esp32_ngoai_khong_khi"] * 10 + ["esp32_ngam_nuoc_hoac_loi"] * 10,
+        }
+    )
+    df2.to_csv(csv2, index=False)
+
+    out_dir = tmp_path / "out"
+    df_out, audit = build_sensor_guard_dataset(
+        mendeley_dir=tmp_path / "empty_mendeley",
+        esp32_excel=None,
+        esp32_real_csv=None,
+        out_dir=out_dir,
+        window_size=10,
+        esp32_extra_csvs=(csv1, csv2),
+    )
+    assert audit["zero_group_overlap"] is True
+    assert len(df_out) == 4
+    assert audit["label_counts"] == {"IN_AIR": 2, "WATER_OR_FAULT": 2}
+    # Distinct session clusters -> 4 distinct group_ids (hw_fault separated from water cup, 2 air sessions separated)
+    assert df_out["group_id"].nunique() == 4
+    assert any("hw_fault" in g for g in df_out["group_id"])

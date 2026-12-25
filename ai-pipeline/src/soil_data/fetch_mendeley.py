@@ -13,6 +13,7 @@ MENDELEY_DATASETS: dict[str, str] = {
     "irrigation_iot": "c837v6p8ph",
     "soil_sensor_sqi": "7njd2t444k",
     "grevena_lab": "r7tjn68rmw",
+    "lsacroft_7in1": "3wzp9nz3fh",
 }
 
 _DATASET_ALLOWLISTS: dict[str, tuple[str, ...]] = {
@@ -30,6 +31,11 @@ _DATASET_ALLOWLISTS: dict[str, tuple[str, ...]] = {
     ),
     "grevena_lab": (
         "SOIL DATA GR.xlsx",
+    ),
+    "lsacroft_7in1": (
+        "1_Sensor_Details.xlsx",
+        "2_Soil_Data.xlsx",
+        "3_Farm_Soil_Profile.xlsx",
     ),
 }
 

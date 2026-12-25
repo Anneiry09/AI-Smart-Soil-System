@@ -227,7 +227,7 @@ def test_build_soil_quality_dataset_end_to_end(tmp_path: Path) -> None:
     with pd.ExcelWriter(sqi_dir / "Soil_Dataset.xlsx", engine="openpyxl") as writer:
         sqi_excel_df.to_excel(writer, sheet_name="Soil_Dataset", index=False)
 
-    # 4. Run end-to-end builder
+    # 4. Run end-to-end builder (default: 100% real lab data = WoSIS + Grevena, excluding sensor-only mendeley_sqi)
     out_dir = tmp_path / "processed"
     df, audit = build_soil_quality_dataset(
         wosis_df=wosis_df,
@@ -246,12 +246,11 @@ def test_build_soil_quality_dataset_end_to_end(tmp_path: Path) -> None:
     assert params_path.is_file()
     assert audit_path.is_file()
 
-    # Verify row counts & provenance
-    assert len(df) == 45 + 6 + 12
+    # Verify row counts & provenance (lab-only by default)
+    assert len(df) == 45 + 6
     assert audit["source_counts"] == {
         "wosis": 45,
         "grevena_lab": 6,
-        "mendeley_sqi": 12,
     }
     assert audit["zero_block_overlap"] is True
     assert set(df["split"].unique()) == {"train", "val", "test"}
@@ -266,24 +265,39 @@ def test_build_soil_quality_dataset_end_to_end(tmp_path: Path) -> None:
     assert len(split_groups["train"] & split_groups["test"]) == 0
     assert len(split_groups["val"] & split_groups["test"]) == 0
 
-    # Verify unit conversions
+    # Verify unit conversions (Grevena lab)
     grevena_out = df[df["source"] == "grevena_lab"].reset_index(drop=True)
     # O.M.% = 1.724 -> SOC = (1.724 / 1.724) * 10 = 10.0 g/kg
     assert np.isclose(grevena_out.loc[0, "soc_gkg"], 10.0, atol=1e-6)
     assert np.isclose(grevena_out.loc[0, "ec_ece_dsm"], 0.55, atol=1e-6)
     assert grevena_out.loc[0, "usda_texture"] == "loam"
 
-    sqi_out = df[df["source"] == "mendeley_sqi"].reset_index(drop=True)
+    # Verify texture guard stats (100% lab sources)
+    assert audit["texture_invalid_sum_count"] == 1
+    assert audit["texture_valid_count"] == 44 + 6  # 44 valid WoSIS + 6 Grevena
+    assert audit["texture_missing_count"] == 0
+
+    # Verify optional include_mendeley_sqi=True keeps probe EC out of lab ec_1to25_dsm
+    df_with_sqi, audit_with_sqi = build_soil_quality_dataset(
+        wosis_df=wosis_df,
+        mendeley_dir=mendeley_dir,
+        out_dir=tmp_path / "processed_with_sqi",
+        block_deg=2.0,
+        ratios=(0.70, 0.10, 0.20),
+        seed=42,
+        include_mendeley_sqi=True,
+    )
+    assert audit_with_sqi["source_counts"] == {
+        "wosis": 45,
+        "grevena_lab": 6,
+        "mendeley_sqi": 12,
+    }
+    sqi_out = df_with_sqi[df_with_sqi["source"] == "mendeley_sqi"].reset_index(drop=True)
     # conductivity = 500 uS/cm -> 0.5 dS/m (kept in ec_sensor_dsm & coalesced ec_dsm, NOT lab ec_1to25_dsm)
     assert np.isclose(sqi_out.loc[0, "ec_sensor_dsm"], 0.5, atol=1e-6)
     assert np.isnan(sqi_out.loc[0, "ec_1to25_dsm"])
     assert np.isclose(sqi_out.loc[0, "ec_dsm"], 0.5, atol=1e-6)
     assert sqi_out.loc[0, "group_id"] == "mendeley_sqi_Plot_0"
-
-    # Verify texture guard stats
-    assert audit["texture_invalid_sum_count"] == 1
-    assert audit["texture_valid_count"] == 44 + 6  # 44 valid WoSIS + 6 Grevena
-    assert audit["texture_missing_count"] == 12     # 12 Mendeley SQI without texture
 
     # Verify pedotransfer benchmarks from real WoSIS train observations
     params = json.loads(params_path.read_text(encoding="utf-8"))
@@ -346,7 +360,12 @@ def test_run_soil_pipeline_cli_orchestration_smoke(
         )
 
     def _fake_build_sensor_guard(
-        mendeley_dir, esp32_excel, esp32_real_csv, out_dir, include_irrigation_iot=True
+        mendeley_dir,
+        esp32_excel,
+        esp32_real_csv,
+        out_dir,
+        include_irrigation_iot=True,
+        esp32_extra_csvs=None,
     ):
         called["sensor_guard_out_dir"] = Path(out_dir)
         called["include_irrigation_iot"] = include_irrigation_iot
@@ -362,7 +381,7 @@ def test_run_soil_pipeline_cli_orchestration_smoke(
     out_dir = tmp_path / "smoke_out"
     rc = run_soil_pipeline.main(["--mode", "smoke", "--out-dir", str(out_dir)])
     assert rc == 0
-    assert called["mendeley_datasets"] == ("soil_sensor_sqi", "grevena_lab")
+    assert called["mendeley_datasets"] == ("soil_sensor_sqi", "grevena_lab", "lsacroft_7in1")
     assert called["include_irrigation_iot"] is False
     assert called["wosis_bbox"] == (92.0, -10.0, 126.0, 26.0)
     assert called["wosis_max_records"] == 500

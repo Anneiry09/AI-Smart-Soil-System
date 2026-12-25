@@ -44,6 +44,7 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "moisture": (
         "moisture",
         "soil_moisture",
+        "Moisture_%",
         "Độ ẩm (%)",
         "humidity(%)",
         "humidity",
@@ -55,6 +56,7 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     ),
     "temperature": (
         "temperature",
+        "Temperature_C",
         "soil_temperature_0-7cm",
         "soil_temperature_7-18cm",
         "Nhiệt độ (°C)",
@@ -70,6 +72,7 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "ec_us": (
         "ec_us",
         "ec",
+        "EC_raw_mS_cm",  # LSACROFT 3wzp9nz3fh stores raw probe EC in uS/cm per 1_Sensor_Details.xlsx
         "EC (µS/cm)",
         "EC (uS/cm)",
         "conductivity(us/cm)",
@@ -100,11 +103,17 @@ _UNSEEN_REAL_CSV_ORIGIN_LABELS: dict[str, str] = {
     "unseen_telemetry_DatNgapNuoc": "WATER_OR_FAULT",
 }
 
+_EXTRA_ESP32_CSV_ORIGIN_LABELS: dict[str, str] = {
+    "esp32_ngoai_khong_khi": "IN_AIR",
+    "esp32_ngam_nuoc_hoac_loi": "WATER_OR_FAULT",
+}
+
 _TIME_COL_CANDIDATES: tuple[str, ...] = (
     "ts",
     "Time",
     "time",
     "timestamp",
+    "Data_TimeStamp",
     "Thời gian đo (UTC)",
 )
 
@@ -774,12 +783,211 @@ def _parse_sqi_dir(sqi_dir: Path, window_size: int) -> list[dict[str, Any]]:
     return records
 
 
+def _parse_esp32_extra_csvs(
+    csv_paths: tuple[Path, ...],
+    window_size: int = 10,
+) -> list[dict[str, Any]]:
+    """Extract non-overlapping real ESP32 IN_AIR and WATER_OR_FAULT batches grouped by session cluster."""
+    frames: list[pd.DataFrame] = []
+    for path in csv_paths:
+        p = Path(path)
+        if not p.is_file():
+            continue
+        df = pd.read_csv(p)
+        col_map = resolve_channel_columns(df, source_name=str(p))
+        if "origin" not in df.columns:
+            continue
+        sub = df[df["origin"].astype(str).str.strip().isin(_EXTRA_ESP32_CSV_ORIGIN_LABELS)].copy()
+        if sub.empty:
+            continue
+        sub = pd.DataFrame(
+            {
+                "moisture": pd.to_numeric(sub[col_map["moisture"]], errors="coerce"),
+                "temperature": pd.to_numeric(sub[col_map["temperature"]], errors="coerce"),
+                "ec_us": pd.to_numeric(sub[col_map["ec_us"]], errors="coerce"),
+                "ph_raw": pd.to_numeric(sub[col_map["ph_raw"]], errors="coerce"),
+                "origin": sub["origin"].astype(str).str.strip(),
+            }
+        )
+        frames.append(sub)
+
+    if not frames:
+        return []
+
+    pooled = pd.concat(frames, ignore_index=True)
+    records: list[dict[str, Any]] = []
+
+    for origin, orig_df in pooled.groupby("origin", sort=True):
+        label = _EXTRA_ESP32_CSV_ORIGIN_LABELS[str(origin)]
+        origin_slug = _slugify(str(origin))
+        work = orig_df.copy()
+
+        # Assign deterministic physical session cluster IDs so repeated readings from
+        # the same measurement cup / air-test session stay strictly in one group_id.
+        cluster_keys: list[str] = []
+        for m, t, e, ph in zip(
+            work["moisture"].to_numpy(dtype=np.float64),
+            work["temperature"].to_numpy(dtype=np.float64),
+            work["ec_us"].to_numpy(dtype=np.float64),
+            work["ph_raw"].to_numpy(dtype=np.float64),
+        ):
+            if label == "IN_AIR":
+                t_bin = int(round(t)) if np.isfinite(t) else -999
+                ph_bin = int(round(ph * 2.0)) if np.isfinite(ph) else -999
+                cluster_keys.append(f"t{t_bin}_ph{ph_bin}")
+            else:
+                is_hw_fault = int(
+                    (np.isfinite(t) and t <= -20.0)
+                    or (np.isfinite(e) and e >= 15000.0)
+                    or (np.isfinite(ph) and ph >= 13.5)
+                )
+                if is_hw_fault:
+                    cluster_keys.append("hw_fault")
+                else:
+                    t_bin = int(round(t)) if np.isfinite(t) else -999
+                    ec_bin = int(round(e / 50.0)) if np.isfinite(e) else -999
+                    ph_bin = int(round(ph)) if np.isfinite(ph) else -999
+                    cluster_keys.append(f"cup_t{t_bin}_ec{ec_bin}_ph{ph_bin}")
+
+        work["_cluster"] = cluster_keys
+        for cluster_key, grp in work.groupby("_cluster", sort=True):
+            moist_all = grp["moisture"].to_numpy(dtype=np.float64)
+            temp_all = grp["temperature"].to_numpy(dtype=np.float64)
+            ec_all = grp["ec_us"].to_numpy(dtype=np.float64)
+            ph_all = grp["ph_raw"].to_numpy(dtype=np.float64)
+            group_id = f"esp32_extra_{origin_slug}_{cluster_key}"
+
+            n = len(grp)
+            for start in range(0, n, window_size):
+                end = min(start + window_size, n)
+                # Drop tiny 1-2 row trailing shards when full windows already exist in this cluster
+                if start > 0 and (end - start) < 3:
+                    continue
+                feats = _extract_features_from_arrays(
+                    moist_all[start:end],
+                    temp_all[start:end],
+                    ec_all[start:end],
+                    ph_all[start:end],
+                    end - start,
+                )
+                feats.update(
+                    {
+                        "label": label,
+                        "source": f"esp32_extra_{origin_slug}",
+                        "group_id": group_id,
+                        "environment": str(origin),
+                        "is_single_sample_fallback": bool((end - start) == 1),
+                    }
+                )
+                records.append(feats)
+    return records
+
+
+def _parse_lsacroft_7in1_dir(lsacroft_dir: Path, window_size: int = 10) -> list[dict[str, Any]]:
+    """Parse Mendeley 3wzp9nz3fh (LSACROFT Ghana 7-in-1 RS485 soil probe) grouped by Plot_ID."""
+    if not lsacroft_dir.exists() or not lsacroft_dir.is_dir():
+        return []
+
+    soil_file = next(
+        (p for p in sorted(lsacroft_dir.iterdir()) if p.is_file() and p.name.lower() == "2_soil_data.xlsx"),
+        None,
+    )
+    if soil_file is None:
+        return []
+
+    with pd.ExcelFile(soil_file) as xl:
+        sheet = "2_Soil_Data" if "2_Soil_Data" in xl.sheet_names else xl.sheet_names[0]
+        raw_preview = xl.parse(sheet, header=None, nrows=10)
+        header_row = 0
+        for idx in range(len(raw_preview)):
+            row_vals = {str(v).strip() for v in raw_preview.iloc[idx].tolist() if pd.notna(v)}
+            if "Moisture_%" in row_vals or "Plot_ID" in row_vals:
+                header_row = idx
+                break
+        df = xl.parse(sheet, header=header_row)
+
+    df = df.dropna(how="all").reset_index(drop=True)
+    col_map = resolve_channel_columns(df, source_name=str(soil_file))
+
+    plot_col = "Plot_ID" if "Plot_ID" in df.columns else None
+    groups = (
+        df.groupby(plot_col, sort=True)
+        if plot_col is not None
+        else [("plot_default", df)]
+    )
+
+    records: list[dict[str, Any]] = []
+    for plot_val, grp in groups:
+        plot_str = str(plot_val).strip()
+        plot_slug = _slugify(plot_str)
+        group_id = f"3wzp9nz3fh_plot_{plot_slug}"
+
+        sub = grp.copy()
+        sort_cols = [c for c in ("Week_No", "Data_TimeStamp", "Reading_ID") if c in sub.columns]
+        if sort_cols:
+            sub = sub.sort_values(sort_cols, kind="mergesort", na_position="last").reset_index(drop=True)
+
+        moist_all = pd.to_numeric(sub[col_map["moisture"]], errors="coerce").to_numpy(dtype=np.float64)
+        temp_all = pd.to_numeric(sub[col_map["temperature"]], errors="coerce").to_numpy(dtype=np.float64)
+        ec_all = pd.to_numeric(sub[col_map["ec_us"]], errors="coerce").to_numpy(dtype=np.float64)
+        ph_all = pd.to_numeric(sub[col_map["ph_raw"]], errors="coerce").to_numpy(dtype=np.float64)
+
+        n = len(sub)
+        for start in range(0, n, window_size):
+            end = min(start + window_size, n)
+            if (end - start) < min(window_size, 3):
+                continue
+            m = moist_all[start:end]
+            t = temp_all[start:end]
+            e = ec_all[start:end]
+            p = ph_all[start:end]
+            if not (
+                np.any(np.isfinite(m))
+                and np.any(np.isfinite(t))
+                and np.any(np.isfinite(e))
+                and np.any(np.isfinite(p))
+            ):
+                continue
+
+            feats = _extract_features_from_arrays(m, t, e, p, end - start)
+            has_missing = bool(
+                np.any(~np.isfinite(m))
+                or np.any(~np.isfinite(t))
+                or np.any(~np.isfinite(e))
+                or np.any(~np.isfinite(p))
+            )
+            has_spike = _has_out_of_range_spike(m, e, p)
+            has_zero_drop = _has_zero_dropout(m, e)
+            is_flat = _is_flatline(feats)
+
+            if has_missing or has_spike or has_zero_drop or is_flat:
+                label = "DRIFT_OR_STUCK_SENSOR"
+            elif _is_physically_valid_soil(feats):
+                label = "VALID_SOIL"
+            else:
+                continue
+
+            feats.update(
+                {
+                    "label": label,
+                    "source": "mendeley_lsacroft_7in1",
+                    "group_id": group_id,
+                    "environment": plot_str,
+                    "is_single_sample_fallback": bool((end - start) == 1),
+                }
+            )
+            records.append(feats)
+
+    return records
+
+
 def parse_mendeley_iot_windows(
     irrigation_dir: Path | None,
     sqi_dir: Path | None,
     window_size: int = 10,
+    lsacroft_dir: Path | None = None,
 ) -> pd.DataFrame:
-    """Parse Mendeley irrigation_iot (c837v6p8ph) and soil_sensor_sqi (7njd2t444k) into batch windows."""
+    """Parse Mendeley irrigation_iot (c837v6p8ph), soil_sensor_sqi (7njd2t444k), and lsacroft_7in1 (3wzp9nz3fh)."""
     if window_size <= 0:
         raise ValueError(f"window_size must be positive, got {window_size}")
 
@@ -788,6 +996,8 @@ def parse_mendeley_iot_windows(
         records.extend(_parse_irrigation_iot_dir(Path(irrigation_dir), window_size=window_size))
     if sqi_dir is not None:
         records.extend(_parse_sqi_dir(Path(sqi_dir), window_size=window_size))
+    if lsacroft_dir is not None:
+        records.extend(_parse_lsacroft_7in1_dir(Path(lsacroft_dir), window_size=window_size))
 
     out_cols = BATCH_FEATURE_COLS + META_COLS
     if not records:
@@ -959,6 +1169,7 @@ def build_sensor_guard_dataset(
     seed: int = 42,
     ratios: tuple[float, float, float] = (0.70, 0.10, 0.20),
     include_irrigation_iot: bool = True,
+    esp32_extra_csvs: tuple[Path, ...] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Build the unified Sensor Guard batch dataset, split strictly by group_id, and emit audit."""
     mendeley_root = Path(mendeley_dir)
@@ -968,6 +1179,7 @@ def build_sensor_guard_dataset(
         irrigation_dir=(mendeley_root / "irrigation_iot") if include_irrigation_iot else None,
         sqi_dir=mendeley_root / "soil_sensor_sqi",
         window_size=window_size,
+        lsacroft_dir=mendeley_root / "lsacroft_7in1",
     )
     if len(mendeley_df) > 0:
         frames.append(mendeley_df)
@@ -984,6 +1196,14 @@ def build_sensor_guard_dataset(
         real_records = _parse_real_soil_csv(Path(esp32_real_csv), window_size=window_size)
         if real_records:
             frames.append(pd.DataFrame(real_records)[BATCH_FEATURE_COLS + META_COLS])
+
+    if esp32_extra_csvs:
+        extra_records = _parse_esp32_extra_csvs(
+            tuple(Path(p) for p in esp32_extra_csvs),
+            window_size=window_size,
+        )
+        if extra_records:
+            frames.append(pd.DataFrame(extra_records)[BATCH_FEATURE_COLS + META_COLS])
 
     if not frames:
         raise ValueError("No Sensor Guard windows were extracted from any provided input source.")

@@ -611,13 +611,15 @@ def build_soil_quality_dataset(
     block_deg: float = 2.0,
     ratios: tuple[float, float, float] = DEFAULT_SPLIT_RATIOS,
     seed: int = 42,
+    include_mendeley_sqi: bool = False,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Harmonize real soil datasets, split spatially, fit train-only PCA SQI, and emit artifacts."""
+    """Harmonize real lab soil datasets (WoSIS + Grevena Lab), split spatially, fit train-only PCA SQI, and emit artifacts."""
     frames = [
         _harmonize_wosis(wosis_df),
         _harmonize_grevena_lab(mendeley_dir),
-        _harmonize_mendeley_sqi(mendeley_dir),
     ]
+    if include_mendeley_sqi:
+        frames.append(_harmonize_mendeley_sqi(mendeley_dir))
     non_empty = [f for f in frames if len(f) > 0]
     if not non_empty:
         raise ValueError("No soil quality records available from WoSIS or Mendeley sources.")

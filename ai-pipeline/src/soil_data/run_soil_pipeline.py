@@ -25,11 +25,12 @@ from src.soil_data.fetch_wosis import (
     fetch_wosis_layer,
 )
 
-SMOKE_MENDELEY_DATASETS: tuple[str, ...] = ("soil_sensor_sqi", "grevena_lab")
+SMOKE_MENDELEY_DATASETS: tuple[str, ...] = ("soil_sensor_sqi", "grevena_lab", "lsacroft_7in1")
 FULL_MENDELEY_DATASETS: tuple[str, ...] = (
     "irrigation_iot",
     "soil_sensor_sqi",
     "grevena_lab",
+    "lsacroft_7in1",
 )
 
 
@@ -38,13 +39,20 @@ def _load_regions(root: Path) -> dict[str, Any]:
     return json.loads(regions_path.read_text(encoding="utf-8"))
 
 
-def _detect_local_esp32_paths(repo_root: Path) -> tuple[Path | None, Path | None]:
+def _detect_local_esp32_paths(repo_root: Path) -> tuple[Path | None, Path | None, tuple[Path, ...]]:
     dataset_dir = repo_root / "AI_SOIL" / "Model Đất" / "01_Dataset"
     esp32_excel = dataset_dir / "04_Kiem_Chuan_Cam_Bien_ESP32.xlsx"
     esp32_real_csv = dataset_dir / "03_Tap_Thi_That_Real_706.csv"
+    extra_candidates = (
+        dataset_dir / "01_Tap_Hoc_Train_4377.csv",
+        dataset_dir / "02_Tap_Thi_Thu_Val_1115.csv",
+        esp32_real_csv,
+    )
+    extra_csvs = tuple(p for p in extra_candidates if p.is_file())
     return (
         esp32_excel if esp32_excel.is_file() else None,
         esp32_real_csv if esp32_real_csv.is_file() else None,
+        extra_csvs,
     )
 
 
@@ -115,6 +123,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Reuse cached raw inputs only without performing network downloads.",
     )
     parser.add_argument(
+        "--wosis-region",
+        choices=("SEA_TRAIN", "VN_CORE", "TROPICAL_BELT"),
+        default="SEA_TRAIN",
+        help="WoSIS geographic bounding box from config/regions.json (default: SEA_TRAIN).",
+    )
+    parser.add_argument(
         "--out-dir",
         type=Path,
         default=None,
@@ -131,7 +145,8 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
 
     t0 = time.perf_counter()
     regions = _load_regions(_AI_PIPELINE_ROOT)
-    sea_bbox = tuple(float(v) for v in regions["SEA_TRAIN"])
+    wosis_region = getattr(args, "wosis_region", "SEA_TRAIN")
+    wosis_bbox = tuple(float(v) for v in regions[wosis_region])
 
     raw_root = _AI_PIPELINE_ROOT / "data" / "raw"
     mendeley_dir = raw_root / "mendeley"
@@ -146,13 +161,20 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         default_out = _AI_PIPELINE_ROOT / "data" / "processed" / "smoke" / "soil_data"
     else:
         mendeley_datasets = FULL_MENDELEY_DATASETS
-        wosis_dir = raw_root / "wosis" / "full"
+        wosis_dir = raw_root / "wosis" / (
+            "full" if wosis_region == "SEA_TRAIN" else f"full_{wosis_region.lower()}"
+        )
         wosis_page_size = 2000
         wosis_max_records = 20000
         default_out = _AI_PIPELINE_ROOT / "data" / "processed" / "soil_data"
 
     out_dir = Path(args.out_dir) if args.out_dir is not None else default_out
-    esp32_excel, esp32_real_csv = _detect_local_esp32_paths(_REPO_ROOT)
+    esp32_paths = _detect_local_esp32_paths(_REPO_ROOT)
+    if len(esp32_paths) == 3:
+        esp32_excel, esp32_real_csv, esp32_extra_csvs = esp32_paths
+    else:
+        esp32_excel, esp32_real_csv = esp32_paths  # backwards compatibility for mocked 2-tuples
+        esp32_extra_csvs = ()
 
     if not args.skip_download:
         print(
@@ -175,14 +197,14 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         )
 
     print(
-        f"[2/4] Loading/fetching ISRIC WoSIS topsoil layers (bbox={sea_bbox}, "
+        f"[2/4] Loading/fetching ISRIC WoSIS topsoil layers (region={wosis_region}, bbox={wosis_bbox}, "
         f"max_records={wosis_max_records}) -> {wosis_dir}...",
         file=sys.stderr,
         flush=True,
     )
     wosis_df = _load_or_fetch_wosis(
         wosis_dir=wosis_dir,
-        bbox=sea_bbox,
+        bbox=wosis_bbox,
         page_size=wosis_page_size,
         max_records=wosis_max_records,
         skip_download=bool(args.skip_download),
@@ -199,10 +221,11 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         esp32_real_csv=esp32_real_csv,
         out_dir=out_dir,
         include_irrigation_iot=("irrigation_iot" in mendeley_datasets),
+        esp32_extra_csvs=esp32_extra_csvs or None,
     )
 
     print(
-        f"[4/4] Building Soil Quality real dataset (split={DEFAULT_SPLIT_RATIOS}) -> {out_dir}...",
+        f"[4/4] Building Soil Quality real lab dataset (WoSIS + Grevena Lab, split={DEFAULT_SPLIT_RATIOS}) -> {out_dir}...",
         file=sys.stderr,
         flush=True,
     )
@@ -213,6 +236,7 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         block_deg=2.0,
         ratios=DEFAULT_SPLIT_RATIOS,
         seed=42,
+        include_mendeley_sqi=False,
     )
 
     elapsed_s = time.perf_counter() - t0

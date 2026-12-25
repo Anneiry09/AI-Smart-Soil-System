@@ -184,3 +184,32 @@ def test_fetch_mendeley_sanitizes_filename_matches_case_insensitively_and_valida
     with patch("src.soil_data.fetch_mendeley.list_mendeley_files", return_value=missing_url_entries):
         with pytest.raises(ValueError, match="download URL"):
             fetch_mendeley_datasets(out_dir=tmp_path, datasets=("grevena_lab",))
+
+
+def test_fetch_mendeley_supports_lsacroft_7in1_dataset(tmp_path: Path) -> None:
+    assert MENDELEY_DATASETS["lsacroft_7in1"] == "3wzp9nz3fh"
+    entries = [
+        _make_entry("1_Sensor_Details.xlsx"),
+        _make_entry("2_Soil_Data.xlsx"),
+        _make_entry("3_Farm_Soil_Profile.xlsx"),
+        _make_entry("6_Farm_Management.xlsx"),
+    ]
+
+    def fake_download(url: str, dest: Path, timeout: float = 60.0, overwrite: bool = False, **kwargs) -> Path:
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"xlsx")
+        return dest
+
+    with (
+        patch("src.soil_data.fetch_mendeley.list_mendeley_files", return_value=entries) as mock_list,
+        patch("src.soil_data.fetch_mendeley.download_file", side_effect=fake_download),
+    ):
+        result = fetch_mendeley_datasets(out_dir=tmp_path, datasets=("lsacroft_7in1",))
+
+    mock_list.assert_called_once_with("3wzp9nz3fh")
+    assert [p.name for p in result["lsacroft_7in1"]] == [
+        "1_Sensor_Details.xlsx",
+        "2_Soil_Data.xlsx",
+        "3_Farm_Soil_Profile.xlsx",
+    ]
