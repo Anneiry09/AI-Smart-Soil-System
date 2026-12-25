@@ -1,35 +1,24 @@
 """
 Module Đánh giá Sức khỏe Thổ nhưỡng và Khuyến nghị Cây trồng (Soil AI Evaluator).
-Tích hợp:
-- Lớp 0: Lọc lỗi phần cứng cảm biến RS485
-- Quy đổi đơn vị cảm biến (mg/kg, µS/cm) sang chuẩn Model A (kg/ha, dS/m)
-- Phát hiện dị thường đất (Isolation Forest)
-- Model A (XGBoost): Đánh giá phân loại sức khỏe đất (0-100) & giải thích TreeSHAP
-- Model B (Random Forest): Gợi ý Top 3 cây trồng phù hợp (Việt hóa) kèm điều kiện tiên quyết
-- Đánh giá 4 Trụ cột Thổ nhưỡng (Lý tính, Hóa tính, Độ mặn, Dinh dưỡng)
-- Phân loại nhóm đặc tính đất (Soil Profile) trực tiếp từ cảm biến 7-in-1
-- Tầng chẩn đoán tổng hợp & khử mâu thuẫn giữa các chỉ số rời rạc
-- Phác đồ hành động theo thứ tự ưu tiên (Action Plan)
+Tích hợp 100% zero-pickle (artifacts/v2/):
+- Lớp 0: Lọc lỗi phần cứng cảm biến RS485 & giá trị NaN/Infinity
+- Model 2A (Sensor Guard v1.1 - XGBoost .ubj): Kiểm định chuỗi 10 mẫu thô phát hiện ngoài không khí / ngập nước / treo cảm biến
+- Model 2B (Soil Quality & Pedotransfer v1.1 - XGBoost .ubj): Phân loại cơ giới USDA 12 lớp, thủy lý FC/WP/AWC/MADP, SQI (0-100) & TreeSHAP gốc
+- Model 1 (Crop SDM v1.2 - 29 XGBoost .ubj): Gợi ý Top 5 cây trồng theo vùng sinh thái Việt Nam/Đông Nam Á (ghi đè pH thực địa)
+- Đánh giá 4 Trụ cột Thổ nhưỡng (Lý tính, Hóa tính, Độ mặn, Dinh dưỡng), Soil Profile & Phác đồ hành động khử mâu thuẫn
 """
 
 from __future__ import annotations
 import os
-import json
 import logging
 import math
 import threading
-import warnings
-import importlib
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 import numpy as np
 
 from app.modules.soil_ai.v2_engine import SoilV2Engine
-
-# Suppress sklearn version mismatch warnings if legacy joblib fallback is ever invoked
-warnings.filterwarnings("ignore", category=UserWarning)
-warnings.filterwarnings("ignore", message=".*InconsistentVersionWarning.*")
 
 logger = logging.getLogger("soil_ai.evaluator")
 
@@ -72,18 +61,16 @@ class SoilAIEvaluator:
     _lock: threading.Lock = threading.Lock()
 
     def __init__(self, artifacts_dir: Optional[str] = None):
-        """Khởi tạo và nạp các model, metadata từ thư mục artifacts."""
+        """Khởi tạo và nạp zero-pickle SoilV2Engine từ thư mục artifacts/v2/."""
         if artifacts_dir is None:
             artifacts_dir = os.path.join(os.path.dirname(__file__), "artifacts")
         self.artifacts_dir: str = artifacts_dir
 
         self.model_a: Any = None
-        self.le_a: Any = None
         self.iforest: Any = None
         self.meta_a: Dict[str, Any] = {}
 
         self.model_b: Any = None
-        self.le_b: Any = None
         self.meta_b: Dict[str, Any] = {}
 
         self.tree_explainer: Any = None
@@ -99,123 +86,35 @@ class SoilAIEvaluator:
                     cls._instance = SoilAIEvaluator(artifacts_dir)
         return cls._instance
 
-    @staticmethod
-    def _configure_single_thread(model: Any) -> None:
-        """Giới hạn mô hình suy luận về 1 luồng để tránh tranh chấp CPU trên VPS nhỏ."""
-        if model is None:
-            return
-        if hasattr(model, "n_jobs"):
-            try:
-                model.n_jobs = 1
-            except Exception:
-                pass
-        if hasattr(model, "nthread"):
-            try:
-                model.nthread = 1
-            except Exception:
-                pass
-        if hasattr(model, "set_params"):
-            try:
-                model.set_params(n_jobs=1)
-            except Exception:
-                pass
-
     def _load_artifacts(self) -> None:
-        """Ưu tiên nạp zero-pickle SoilV2Engine (artifacts/v2/); fallback legacy nếu thư mục v2 không tồn tại."""
-        v2_dir = Path(self.artifacts_dir) / "v2"
-        if (
+        """Nạp zero-pickle SoilV2Engine từ artifacts/v2/ (Model 1 v1.2 + Model 2 v1.1)."""
+        base = Path(self.artifacts_dir)
+        v2_dir = base if (base / "soil_data" / "metadata_soil_model.json").is_file() else (base / "v2")
+        if not (
             (v2_dir / "soil_data" / "metadata_soil_model.json").is_file()
             and (v2_dir / "crop_sdm" / "metadata_crop_sdm.json").is_file()
         ):
-            try:
-                self.v2_engine = SoilV2Engine.get_instance(v2_dir)
-                if self.v2_engine.is_ready:
-                    # Populate backwards-compatible attributes without unpickling legacy .joblib files
-                    self.model_a = self.v2_engine.sqi_field_booster
-                    self.model_b = self.v2_engine.crop_boosters
-                    self.iforest = self.v2_engine.sensor_guard_booster
-                    self.tree_explainer = "xgboost_pred_contribs"
-                    self.meta_a = {
-                        "model_version": self.v2_engine.soil_model_version,
-                        "classes": ["KEM", "TRUNG_BINH", "TOT"],
-                        "sensor_guard_classes": list(self.v2_engine.sensor_guard_classes),
-                        "label_vi": dict(V2_HEALTH_LABELS_VI),
-                    }
-                    self.meta_b = {
-                        "model_version": self.v2_engine.crop_model_version,
-                        "classes": list(self.v2_engine.crop_ids),
-                    }
-                    return
-            except Exception as exc:
-                logger.warning("Không thể nạp SoilV2Engine (%s), chuyển sang fallback legacy.", exc)
-                self.v2_engine = None
+            raise FileNotFoundError(
+                f"Không tìm thấy bộ artifact zero-pickle v2 tại {v2_dir}. "
+                "Vui lòng đảm bảo artifacts/v2/crop_sdm và artifacts/v2/soil_data đã được đóng gói."
+            )
 
-        self._load_legacy_artifacts()
-
-    def _load_legacy_artifacts(self) -> None:
-        """Tải mô hình legacy .joblib an toàn (chỉ dùng khi không có artifacts/v2/)."""
-        joblib = importlib.import_module("joblib")
-
-        # 1. Model A Metadata
-        meta_a_path = os.path.join(self.artifacts_dir, "soil_health_metadata.json")
-        if os.path.exists(meta_a_path):
-            with open(meta_a_path, "r", encoding="utf-8") as f:
-                self.meta_a = json.load(f)
-
-        # 2. Model B Metadata
-        meta_b_path = os.path.join(self.artifacts_dir, "crop_metadata.json")
-        if os.path.exists(meta_b_path):
-            with open(meta_b_path, "r", encoding="utf-8") as f:
-                self.meta_b = json.load(f)
-
-        # 3. Label Encoders
-        le_a_path = os.path.join(self.artifacts_dir, "soil_health_label_encoder.joblib")
-        if os.path.exists(le_a_path):
-            try:
-                self.le_a = joblib.load(le_a_path)
-            except Exception as e:
-                logger.warning("Không thể nạp soil_health_label_encoder: %s", e)
-
-        le_b_path = os.path.join(self.artifacts_dir, "crop_label_encoder.joblib")
-        if os.path.exists(le_b_path):
-            try:
-                self.le_b = joblib.load(le_b_path)
-            except Exception as e:
-                logger.warning("Không thể nạp crop_label_encoder: %s", e)
-
-        # 4. Anomaly Isolation Forest
-        iforest_path = os.path.join(self.artifacts_dir, "anomaly_iforest.joblib")
-        if os.path.exists(iforest_path):
-            try:
-                self.iforest = joblib.load(iforest_path)
-                self._configure_single_thread(self.iforest)
-            except Exception as e:
-                logger.warning("Không thể nạp anomaly_iforest: %s", e)
-
-        # 5. Model A: XGBoost Soil Health
-        model_a_path = os.path.join(self.artifacts_dir, "soil_health_xgb.joblib")
-        if os.path.exists(model_a_path):
-            try:
-                self.model_a = joblib.load(model_a_path)
-                self._configure_single_thread(self.model_a)
-                try:
-                    shap = importlib.import_module("shap")
-                    self.tree_explainer = shap.TreeExplainer(self.model_a)
-                except Exception as ex_shap:
-                    logger.info("TreeSHAP chưa sẵn sàng (%s), sẽ dùng phương thức giải thích thay thế.", ex_shap)
-            except Exception as e:
-                logger.warning("Không thể nạp Model A (soil_health_xgb): %s", e)
-
-        # 6. Model B: Random Forest (hoặc XGBoost) Crop Recommendation
-        model_b_path = os.path.join(self.artifacts_dir, "crop_rec_rf.joblib")
-        if not os.path.exists(model_b_path):
-            model_b_path = os.path.join(self.artifacts_dir, "crop_rec_xgb.joblib")
-        if os.path.exists(model_b_path):
-            try:
-                self.model_b = joblib.load(model_b_path)
-                self._configure_single_thread(self.model_b)
-            except Exception as e:
-                logger.warning("Không thể nạp Model B (crop_rec): %s", e)
+        self.v2_engine = SoilV2Engine.get_instance(v2_dir)
+        # Backwards-compatible health/status attributes backed directly by zero-pickle v2 boosters
+        self.model_a = self.v2_engine.sqi_field_booster
+        self.model_b = self.v2_engine.crop_boosters
+        self.iforest = self.v2_engine.sensor_guard_booster
+        self.tree_explainer = "xgboost_pred_contribs"
+        self.meta_a = {
+            "model_version": self.v2_engine.soil_model_version,
+            "classes": ["KEM", "TRUNG_BINH", "TOT"],
+            "sensor_guard_classes": list(self.v2_engine.sensor_guard_classes),
+            "label_vi": dict(V2_HEALTH_LABELS_VI),
+        }
+        self.meta_b = {
+            "model_version": self.v2_engine.crop_model_version,
+            "classes": list(self.v2_engine.crop_ids),
+        }
 
     @staticmethod
     def check_hardware_error(
@@ -280,161 +179,6 @@ class SoilAIEvaluator:
                 "message": "Phát hiện lỗi phần cứng / cảm biến RS485. Dữ liệu không đủ điều kiện phân tích AI."
             }
         return None
-
-    def _convert_units_for_model_a(
-        self,
-        n: float,
-        p: float,
-        k: float,
-        ec: float
-    ) -> Tuple[float, float, float, float]:
-        """
-        Quy đổi đơn vị cảm biến RS485 7-in-1 sang thang đo mà Model A / Isolation Forest
-        đã được huấn luyện.
-
-        Đã kiểm chứng trực tiếp trên ngưỡng tách (split thresholds) của soil_health_xgb.joblib
-        và anomaly_iforest.joblib (bản v1.0):
-          - N, P, K: thang kg/ha (ngưỡng N ~144–364, K ~359–704)  -> nhân ppm_to_kg_ha_factor (2.24)
-          - EC: thang µS/cm (ngưỡng EC ~370–710 = 0.37–0.71 dS/m × 1000) -> chia ec_us_to_ds_divisor (1.0)
-
-        Các hệ số đọc từ soil_health_metadata.json để có thể hiệu chuẩn lại mà không cần sửa code.
-        Nếu metadata thiếu ec_us_to_ds_divisor thì suy ra từ ec_unit (uS/cm -> 1.0, dS/m -> 1000.0).
-        """
-        ppm_to_kg_ha = float(self.meta_a.get("ppm_to_kg_ha_factor", 2.24))
-
-        if "ec_us_to_ds_divisor" in self.meta_a:
-            ec_divisor = float(self.meta_a["ec_us_to_ds_divisor"])
-        else:
-            ec_unit = str(self.meta_a.get("ec_unit", "uS/cm")).strip().lower()
-            ec_divisor = 1000.0 if ec_unit in ("ds/m", "ms/cm") else 1.0
-
-        n_model_a = float(n) * ppm_to_kg_ha
-        p_model_a = float(p) * ppm_to_kg_ha
-        k_model_a = float(k) * ppm_to_kg_ha
-        ec_model_a = float(ec) / ec_divisor if ec_divisor != 0 else float(ec)
-        return n_model_a, p_model_a, k_model_a, ec_model_a
-
-    def _engineer_features_model_a(self, n: float, p: float, k: float, ph: float, ec: float) -> np.ndarray:
-        """Feature Engineering khớp chính xác với engineered_features của Model A."""
-        npk_total = float(n + p + k)
-        n_p_ratio = float(n / (p + 1e-5))
-        n_k_ratio = float(n / (k + 1e-5))
-        p_k_ratio = float(p / (k + 1e-5))
-        ph_dev_optimal = float(abs(ph - 6.5))
-        is_acidic_flag = 1.0 if ph < 6.0 else 0.0
-        ec_npk_ratio = float(ec / (npk_total + 1e-5))
-
-        feature_dict: Dict[str, float] = {
-            "n": float(n),
-            "p": float(p),
-            "k": float(k),
-            "ph": float(ph),
-            "ec": float(ec),
-            "npk_total": npk_total,
-            "n_p_ratio": n_p_ratio,
-            "n_k_ratio": n_k_ratio,
-            "p_k_ratio": p_k_ratio,
-            "ph_dev_optimal": ph_dev_optimal,
-            "is_acidic_flag": is_acidic_flag,
-            "ec_npk_ratio": ec_npk_ratio,
-        }
-
-        feature_order: List[str] = self.meta_a.get("engineered_features", [
-            "n", "p", "k", "ph", "ec", "npk_total",
-            "n_p_ratio", "n_k_ratio", "p_k_ratio",
-            "ph_dev_optimal", "is_acidic_flag", "ec_npk_ratio"
-        ])
-        return np.array([[feature_dict[feat] for feat in feature_order]], dtype=np.float32)
-
-    def _engineer_features_model_b(
-        self,
-        n: float,
-        p: float,
-        k: float,
-        temperature: float,
-        humidity: float,
-        ph: float,
-        rainfall: float
-    ) -> np.ndarray:
-        """Feature Engineering khớp chính xác với engineered_features của Model B."""
-        npk_total = float(n + p + k)
-        n_p_ratio = float(n / (p + 1e-5))
-        n_k_ratio = float(n / (k + 1e-5))
-        p_k_ratio = float(p / (k + 1e-5))
-        ph_dev_optimal = float(abs(ph - 6.5))
-        is_acidic_flag = 1.0 if ph < 6.0 else 0.0
-
-        feature_dict: Dict[str, float] = {
-            "n": float(n),
-            "p": float(p),
-            "k": float(k),
-            "temperature": float(temperature),
-            "humidity": float(humidity),
-            "ph": float(ph),
-            "rainfall": float(rainfall),
-            "npk_total": npk_total,
-            "n_p_ratio": n_p_ratio,
-            "n_k_ratio": n_k_ratio,
-            "p_k_ratio": p_k_ratio,
-            "ph_dev_optimal": ph_dev_optimal,
-            "is_acidic_flag": is_acidic_flag,
-        }
-
-        feature_order: List[str] = self.meta_b.get("engineered_features", [
-            "n", "p", "k", "temperature", "humidity", "ph", "rainfall",
-            "npk_total", "n_p_ratio", "n_k_ratio", "p_k_ratio",
-            "ph_dev_optimal", "is_acidic_flag"
-        ])
-        return np.array([[feature_dict[feat] for feat in feature_order]], dtype=np.float32)
-
-    def _explain_with_shap(self, X_arr: np.ndarray, pred_class_idx: int) -> List[Dict[str, Any]]:
-        """Tính TreeSHAP hoặc ước tính đóng góp để trích xuất Top 3 yếu tố quan trọng nhất."""
-        feature_order: List[str] = self.meta_a.get("engineered_features", [
-            "n", "p", "k", "ph", "ec", "npk_total",
-            "n_p_ratio", "n_k_ratio", "p_k_ratio",
-            "ph_dev_optimal", "is_acidic_flag", "ec_npk_ratio"
-        ])
-
-        top_factors: List[Dict[str, Any]] = []
-        if self.tree_explainer is not None:
-            try:
-                shap_vals = self.tree_explainer.shap_values(X_arr)
-                if isinstance(shap_vals, list):
-                    vals = shap_vals[pred_class_idx][0]
-                elif getattr(shap_vals, "ndim", 0) == 3:
-                    vals = shap_vals[0, :, pred_class_idx]
-                else:
-                    vals = shap_vals[0]
-
-                indices = np.argsort(np.abs(vals))[::-1][:3]
-                for idx in indices:
-                    feat = feature_order[idx]
-                    impact = float(vals[idx])
-                    top_factors.append({
-                        "feature": feat,
-                        "name_vi": FEATURE_NAMES_VI.get(feat, feat),
-                        "shap_value": round(impact, 4),
-                        "direction": "Tích cực (nâng điểm)" if impact > 0 else "Tiêu cực (kéo giảm điểm)",
-                        "impact_weight": round(abs(impact), 4)
-                    })
-                return top_factors
-            except Exception as e:
-                logger.debug("TreeSHAP calculation failed, fallback to importance: %s", e)
-
-        # Fallback nếu shap chưa cài hoặc có lỗi tương thích
-        if self.model_a is not None and hasattr(self.model_a, "feature_importances_"):
-            importances = self.model_a.feature_importances_
-            indices = np.argsort(importances)[::-1][:3]
-            for idx in indices:
-                feat = feature_order[idx]
-                top_factors.append({
-                    "feature": feat,
-                    "name_vi": FEATURE_NAMES_VI.get(feat, feat),
-                    "shap_value": round(float(importances[idx]), 4),
-                    "direction": "Yếu tố quyết định phân loại",
-                    "impact_weight": round(float(importances[idx]), 4)
-                })
-        return top_factors
 
     def _compute_influencing_factors(
         self,
@@ -1250,179 +994,11 @@ class SoilAIEvaluator:
             }
         }
 
-        # =====================================================================
-        # V2 ZERO-PICKLE PATH (Model 1 crop-sdm-v1.2 + Model 2 soil-guard-sqi-v1.1)
-        # =====================================================================
-        if self.v2_engine is not None and self.v2_engine.is_ready:
-            return self._evaluate_v2(
-                result=result,
-                moisture=moisture,
-                temperature=temperature,
-                ec=ec,
-                ph=ph,
-                n=n,
-                p=p,
-                k=k,
-                latitude=latitude,
-                longitude=longitude,
-                raw_samples=raw_samples,
-            )
+        if self.v2_engine is None or not self.v2_engine.is_ready:
+            raise RuntimeError("SoilV2Engine chưa sẵn sàng để suy luận.")
 
-        # Quy đổi đơn vị sang thang đo huấn luyện của Model A / Isolation Forest (NPK: kg/ha, EC: µS/cm)
-        n_model_a, p_model_a, k_model_a, ec_model_a = self._convert_units_for_model_a(
-            n=n, p=p, k=k, ec=ec
-        )
-
-        # 2. Kiểm tra dị thường (Isolation Forest)
-        is_anomaly = False
-        anomaly_score = 0.0
-        if self.iforest is not None:
-            try:
-                raw_a = np.array([[n_model_a, p_model_a, k_model_a, ph, ec_model_a]], dtype=np.float32)
-                pred = self.iforest.predict(raw_a)[0]
-                is_anomaly = bool(pred == -1)
-                if hasattr(self.iforest, "score_samples"):
-                    anomaly_score = float(self.iforest.score_samples(raw_a)[0])
-            except Exception as e:
-                logger.warning("Lỗi chạy Isolation Forest: %s", e)
-
-        result["anomaly_detection"] = {
-            "is_anomaly": is_anomaly,
-            "anomaly_score": round(anomaly_score, 4),
-            "note": "Cảnh báo bất thường tổ hợp chỉ số đất" if is_anomaly else "Chỉ số tương quan ổn định"
-        }
-
-        # 3. Model A: XGBoost Soil Health
-        soil_health_code = "TRUNG_BINH"
-        soil_health_vi = "Đất trung bình – Cần bổ sung cân đối"
-        health_score = 50.0
-        top_shap_factors: List[Dict[str, Any]] = []
-
-        X_a = self._engineer_features_model_a(
-            n=n_model_a, p=p_model_a, k=k_model_a, ph=ph, ec=ec_model_a
-        )
-
-        if self.model_a is not None:
-            try:
-                probs_a = self.model_a.predict_proba(X_a)[0]
-                classes_a = list(self.model_a.classes_)
-                pred_idx = int(np.argmax(probs_a))
-
-                if self.le_a is not None:
-                    raw_cls = classes_a[pred_idx]
-                    soil_health_code = str(self.le_a.inverse_transform([raw_cls])[0])
-                else:
-                    soil_health_code = str(classes_a[pred_idx])
-
-                labels_vi = self.meta_a.get("label_vi", {})
-                soil_health_vi = labels_vi.get(soil_health_code, soil_health_code)
-
-                class_weights: Dict[str, float] = {"TOT": 100.0, "TRUNG_BINH": 60.0, "KEM": 20.0}
-                weighted_sum = 0.0
-                for c_idx, c_name in enumerate(classes_a):
-                    decoded_name = str(self.le_a.inverse_transform([c_name])[0]) if self.le_a else str(c_name)
-                    w = class_weights.get(decoded_name, 50.0)
-                    weighted_sum += probs_a[c_idx] * w
-
-                # Hiệu chỉnh điểm theo các giới hạn vật lý khắc nghiệt (đơn vị cảm biến gốc)
-                if ph < 5.0 or ph > 8.0:
-                    weighted_sum -= 15.0
-                if ec >= 2000.0:
-                    weighted_sum -= 25.0
-                if moisture < 25.0 or moisture > 85.0:
-                    weighted_sum -= 15.0
-                if (n + p + k) < 100.0:
-                    weighted_sum -= 15.0
-
-                health_score = round(float(np.clip(weighted_sum, 0.0, 100.0)), 1)
-                top_shap_factors = self._explain_with_shap(X_a, pred_idx)
-            except Exception as e:
-                logger.error("Lỗi chạy Model A: %s", e)
-        else:
-            # Fallback tính điểm luật nếu chưa nạp Model A
-            base_score = 80.0
-            if ph < 5.5 or ph > 7.5:
-                base_score -= 20.0
-            if ec >= 2000.0:
-                base_score -= 35.0
-            elif ec >= 1500.0:
-                base_score -= 15.0
-            if moisture < 35.0 or moisture > 75.0:
-                base_score -= 15.0
-            if n < 50.0 or p < 15.0 or k < 60.0:
-                base_score -= 15.0
-            if (n + p + k) < 100.0:
-                base_score -= 15.0
-            health_score = round(float(np.clip(base_score, 10.0, 95.0)), 1)
-            soil_health_code = "TOT" if health_score >= 75 else ("TRUNG_BINH" if health_score >= 45 else "KEM")
-            labels_vi = self.meta_a.get("label_vi", {
-                "KEM": "Đất kém dinh dưỡng – Cần cải tạo",
-                "TRUNG_BINH": "Đất trung bình – Cần bổ sung cân đối",
-                "TOT": "Đất phì nhiêu tốt"
-            })
-            soil_health_vi = labels_vi.get(soil_health_code, soil_health_code)
-
-        # Đảm bảo top_shap_factors LUÔN có danh sách giải thích trực quan (TreeSHAP hoặc Agronomic Impact)
-        if not top_shap_factors:
-            top_shap_factors = self._compute_influencing_factors(
-                n=n, p=p, k=k, ph=ph, ec=ec, moisture=moisture, temperature=temperature
-            )
-
-        result["soil_health"] = {
-            "code": soil_health_code,
-            "label_vi": soil_health_vi,
-            "health_score": health_score,
-            "model_version": (
-                self.meta_a.get("model_version", "xgb-soil-v1.0")
-                if self.model_a is not None
-                else "rule-fallback"
-            ),
-            "top_influencing_factors": top_shap_factors,
-            "shap_top_factors": top_shap_factors  # Alias cho tương thích
-        }
-        result["shap_top_factors"] = top_shap_factors  # Alias ở root level cho frontend truy cập trực tiếp
-
-        # 4. Model B: Random Forest Crop Recommendation
-        eff_humidity = humidity if humidity is not None else float(moisture)
-        eff_rainfall = rainfall if rainfall is not None else float(max(50.0, min(300.0, moisture * 3.5)))
-
-        top_crops: List[Dict[str, Any]] = []
-        if self.model_b is not None:
-            try:
-                X_b = self._engineer_features_model_b(
-                    n=n, p=p, k=k,
-                    temperature=temperature,
-                    humidity=eff_humidity,
-                    ph=ph,
-                    rainfall=eff_rainfall
-                )
-                probs_b = self.model_b.predict_proba(X_b)[0]
-                top3_indices = np.argsort(probs_b)[::-1][:3]
-                crop_vi_dict: Dict[str, str] = self.meta_b.get("crop_name_vi", {})
-
-                for idx in top3_indices:
-                    prob = float(probs_b[idx])
-                    if prob <= 0.001 and len(top_crops) >= 1:
-                        continue
-                    if self.le_b is not None:
-                        crop_en = str(self.le_b.inverse_transform([idx])[0])
-                    else:
-                        crop_en = str(self.model_b.classes_[idx])
-                    crop_vi = crop_vi_dict.get(crop_en, crop_en)
-                    top_crops.append({
-                        "crop_en": crop_en,
-                        "crop_vi": crop_vi,
-                        "probability": round(prob, 4),
-                        "confidence_percent": round(prob * 100.0, 1)
-                    })
-            except Exception as e:
-                logger.error("Lỗi chạy Model B: %s", e)
-
-        result["crop_recommendations"] = top_crops
-        result["model_b_version"] = self.meta_b.get("model_version", "rf-crop-v1.0")
-
-        # 5. Đánh giá 4 trụ cột thổ nhưỡng
-        pillars = self.evaluate_pillars(
+        return self._evaluate_v2(
+            result=result,
             moisture=moisture,
             temperature=temperature,
             ec=ec,
@@ -1430,44 +1006,10 @@ class SoilAIEvaluator:
             n=n,
             p=p,
             k=k,
-            soil_health_code=soil_health_code
+            latitude=latitude,
+            longitude=longitude,
+            raw_samples=raw_samples,
         )
-        result["pillars"] = pillars
-
-        # 5b. Gợi ý nhóm đặc tính đất (Soil Profile)
-        soil_profile = self.classify_soil_profile(
-            moisture=moisture,
-            ec=ec,
-            ph=ph,
-            n=n,
-            p=p,
-            k=k,
-            soil_health_code=soil_health_code,
-        )
-        result["soil_profile"] = soil_profile
-
-        # 6. Tầng Chẩn Đoán Tổng Hợp & Khử Mâu Thuẫn Triệt Để
-        diagnosis = self.synthesize_diagnosis_and_action_plan(
-            moisture=moisture,
-            temperature=temperature,
-            ec=ec,
-            ph=ph,
-            n=n,
-            p=p,
-            k=k,
-            soil_health_code=soil_health_code,
-            health_score=health_score
-        )
-
-        result["primary_risk"] = diagnosis["primary_risk"]
-        result["risk_level"] = diagnosis["risk_level"]
-        result["overall_title"] = diagnosis["overall_title"]
-        result["overall_summary"] = diagnosis["overall_summary"]
-        result["crop_prerequisite_note"] = diagnosis["crop_prerequisite_note"]
-        result["action_plan"] = diagnosis["action_plan"]
-        result["recommendations"] = diagnosis["legacy_recommendations"]
-
-        return result
 
     def _evaluate_v2(
         self,
