@@ -189,6 +189,12 @@ def compute_ai_evaluation_for_device(
         "weather_source": weather.get("source", "open-meteo-live"),
     }
 
+    target_crop_id: Optional[str] = None
+    if latest_valid.zone_id is not None:
+        zone_row = db.query(Zone).filter(Zone.id == latest_valid.zone_id).first()
+        if zone_row is not None:
+            target_crop_id = zone_row.crop_type
+
     evaluator = SoilAIEvaluator.get_instance()
     ai_result = evaluator.evaluate(
         moisture=m_med,
@@ -204,6 +210,7 @@ def compute_ai_evaluation_for_device(
         latitude=lat,
         longitude=lon,
         raw_samples=raw_samples or None,
+        target_crop_id=target_crop_id,
     )
 
     return {
@@ -335,6 +342,12 @@ def compute_ai_evaluation_for_single_record(
 
     raw_samples = _load_raw_batch_samples(db, record.id)
 
+    target_crop_id: Optional[str] = None
+    if record.zone_id is not None:
+        zone_row = db.query(Zone).filter(Zone.id == record.zone_id).first()
+        if zone_row is not None:
+            target_crop_id = zone_row.crop_type
+
     evaluator = SoilAIEvaluator.get_instance()
     ai_result = evaluator.evaluate(
         moisture=vals["moisture"],
@@ -350,6 +363,7 @@ def compute_ai_evaluation_for_single_record(
         latitude=lat,
         longitude=lon,
         raw_samples=raw_samples or None,
+        target_crop_id=target_crop_id,
     )
 
     return {

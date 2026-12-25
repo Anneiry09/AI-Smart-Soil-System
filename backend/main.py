@@ -79,6 +79,7 @@ app.add_middleware(
     allow_credentials=("*" not in settings.CORS_ALLOW_ORIGINS),
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Total-Count"],
 )
 
 os.makedirs(STATIC_DIR, exist_ok=True)

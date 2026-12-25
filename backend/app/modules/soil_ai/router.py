@@ -35,6 +35,11 @@ class SoilEvaluationRequest(BaseModel):
         max_length=50,
         description="Chuỗi mẫu thô (1..15 mẫu, tối đa 50) dùng cho Model 2A Sensor Guard",
     )
+    target_crop_id: Optional[str] = Field(
+        None,
+        max_length=60,
+        description="Mã cây đang trồng thuộc danh mục 29 cây chuẩn AI (để trống nếu là đất trống)",
+    )
 
 @router.post(
     "/evaluate",
@@ -86,8 +91,25 @@ def evaluate_soil(
         latitude=payload.latitude,
         longitude=payload.longitude,
         raw_samples=raw_samples_dicts,
+        target_crop_id=payload.target_crop_id,
     )
     return result
+
+
+@router.get(
+    "/crops",
+    summary="Danh mục 29 cây trồng chuẩn mà hệ thống AI hỗ trợ phân tích",
+)
+def list_supported_crops(
+    current_user: User = Depends(get_current_user),
+):
+    evaluator = SoilAIEvaluator.get_instance()
+    crops = (
+        evaluator.v2_engine.list_supported_crops()
+        if evaluator.v2_engine is not None and evaluator.v2_engine.is_ready
+        else []
+    )
+    return {"crops": crops}
 
 @router.get(
     "/health",

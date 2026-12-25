@@ -1,4 +1,6 @@
 from datetime import datetime
+import base64
+import binascii
 import re
 from typing import Literal, Optional
 
@@ -85,6 +87,7 @@ class UserProfileResponse(BaseModel):
     email: str
     full_name: str
     phone: Optional[str] = None
+    avatar_data: Optional[str] = None
     role: str
     is_active: bool
     account_status: str = "ACTIVE"
@@ -266,3 +269,79 @@ class AccountDeleteResponse(BaseModel):
     keep_anonymized_soil_data: bool
     deleted_at: datetime
     message: str
+
+
+_AVATAR_PRESET_REGEX = re.compile(r"^preset:#[0-9a-fA-F]{6}$")
+_AVATAR_DATA_URI_REGEX = re.compile(
+    r"^data:image/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$"
+)
+_MAX_AVATAR_BYTES = 200 * 1024  # 200 KB
+
+
+def _matches_image_magic(fmt: str, raw: bytes) -> bool:
+    if fmt in ("jpeg", "jpg"):
+        return raw.startswith(b"\xff\xd8\xff")
+    if fmt == "png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if fmt == "webp":
+        return len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    return False
+
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    avatar_data: Optional[str] = Field(default=None, max_length=320_000)
+    clear_avatar: bool = False
+
+    @field_validator("full_name", mode="before")
+    @classmethod
+    def _clean_full_name(cls, v: object) -> object:
+        if v is None:
+            return None
+        if isinstance(v, str):
+            cleaned = v.strip()
+            if not cleaned:
+                raise ValueError("Họ và tên không được để trống.")
+            return cleaned
+        return v
+
+    @field_validator("avatar_data")
+    @classmethod
+    def _validate_avatar_data(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        if _AVATAR_PRESET_REGEX.match(cleaned):
+            return f"preset:{cleaned[7:].upper()}"
+        match = _AVATAR_DATA_URI_REGEX.match(cleaned)
+        if not match:
+            raise ValueError(
+                "Ảnh đại diện phải là JPEG/PNG/WebP tối đa 200 KB hoặc mã màu preset hợp lệ."
+            )
+        fmt = match.group(1).lower()
+        b64_payload = re.sub(r"\s+", "", match.group(2))
+        try:
+            raw = base64.b64decode(b64_payload, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("Dữ liệu ảnh đại diện base64 không hợp lệ.")
+        if not raw or len(raw) > _MAX_AVATAR_BYTES:
+            raise ValueError("Ảnh đại diện vượt quá giới hạn 200 KB.")
+        if not _matches_image_magic(fmt, raw):
+            raise ValueError("Nội dung ảnh đại diện không khớp định dạng JPEG/PNG/WebP.")
+        normalized_fmt = "jpeg" if fmt == "jpg" else fmt
+        return f"data:image/{normalized_fmt};base64,{b64_payload}"
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: Optional[str] = Field(default=None, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _validate_new_password_bytes(cls, v: str) -> str:
+        if len(v.encode("utf-8")) > 72:
+            raise ValueError("Mật khẩu không được vượt quá 72 byte UTF-8.")
+        return v
+

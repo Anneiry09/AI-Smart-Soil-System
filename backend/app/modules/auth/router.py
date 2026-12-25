@@ -16,10 +16,12 @@ from app.modules.auth.schemas import (
     AccountDeleteResponse,
     AuthConfigResponse,
     AuthTokenResponse,
+    ChangePasswordRequest,
     ForgotPasswordRequest,
     GoogleLoginRequest,
     LogoutRequest,
     OtpChallengeResponse,
+    ProfileUpdateRequest,
     RefreshTokenRequest,
     ResendOtpRequest,
     ResetPasswordFirebaseRequest,
@@ -35,6 +37,7 @@ from app.modules.auth.schemas import (
 from app.modules.auth.service import (
     authenticate_user,
     authenticate_with_google,
+    change_user_password,
     confirm_password_reset,
     get_auth_config,
     logout_user,
@@ -44,6 +47,7 @@ from app.modules.auth.service import (
     resend_otp,
     reset_password_with_firebase_phone,
     update_user_preferences,
+    update_user_profile,
     verify_registration_otp,
     verify_registration_phone_firebase,
 )
@@ -142,6 +146,26 @@ def logout_endpoint(
 def get_me_endpoint(current_user: User = Depends(get_current_user)):
     """Lấy hồ sơ tài khoản đang đăng nhập."""
     return UserProfileResponse.model_validate(current_user)
+
+
+@router.patch("/me", status_code=status.HTTP_200_OK, response_model=UserProfileResponse)
+def update_me_endpoint(
+    payload: ProfileUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Cập nhật họ tên và ảnh đại diện (ảnh JPEG/PNG/WebP <= 200 KB hoặc preset màu)."""
+    return update_user_profile(db, current_user, payload)
+
+
+@router.post("/me/change-password", status_code=status.HTTP_200_OK)
+def change_password_endpoint(
+    payload: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Đổi mật khẩu (hoặc đặt mật khẩu lần đầu cho tài khoản Google) và cấp lại JWT mới."""
+    return change_user_password(db, current_user, payload)
 
 
 @router.get("/me/export-data", status_code=status.HTTP_200_OK)

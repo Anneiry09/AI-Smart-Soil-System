@@ -413,11 +413,14 @@ def get_latest_telemetry(
 @router.get(
     "/history",
     response_model=List[TelemetryResponse],
-    summary="Lấy lịch sử dữ liệu đo đạc gần đây",
+    summary="Lấy lịch sử dữ liệu đo đạc gần đây (hỗ trợ phân trang offset/limit)",
 )
 def get_telemetry_history(
+    response: Response,
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
+    zone_id: Optional[int] = Query(None, description="Lọc theo lô/khu vực"),
     limit: int = Query(50, ge=1, le=1000, description="Số lượng bản ghi tối đa"),
+    offset: int = Query(0, ge=0, description="Vị trí bắt đầu (phân trang)"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -426,8 +429,17 @@ def get_telemetry_history(
         query = query.filter(TelemetryRecord.is_field_soil.is_(True))
     if device_id:
         query = query.filter(TelemetryRecord.device_id == device_id)
+    if zone_id is not None:
+        query = query.filter(TelemetryRecord.zone_id == zone_id)
 
-    return query.order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id)).limit(limit).all()
+    total = query.count()
+    response.headers["X-Total-Count"] = str(total)
+    return (
+        query.order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id))
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
 
 
 def _normalize_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -673,11 +685,13 @@ def ingest_raw_telemetry(
 @router.get(
     "/raw/history",
     response_model=List[RawTelemetryResponse],
-    summary="Lấy lịch sử dữ liệu đo thô chưa tính trung vị",
+    summary="Lấy lịch sử dữ liệu đo thô chưa tính trung vị (hỗ trợ phân trang offset/limit)",
 )
 def get_raw_telemetry_history(
+    response: Response,
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
     limit: int = Query(50, ge=1, le=1000, description="Số bản ghi thô tối đa"),
+    offset: int = Query(0, ge=0, description="Vị trí bắt đầu (phân trang)"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -686,7 +700,9 @@ def get_raw_telemetry_history(
         query = query.filter(RawTelemetryRecord.is_field_soil.is_(True))
     if device_id:
         query = query.filter(RawTelemetryRecord.device_id == device_id)
-    return query.order_by(desc(RawTelemetryRecord.id)).limit(limit).all()
+    total = query.count()
+    response.headers["X-Total-Count"] = str(total)
+    return query.order_by(desc(RawTelemetryRecord.id)).offset(offset).limit(limit).all()
 
 
 @router.get(

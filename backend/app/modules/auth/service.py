@@ -28,11 +28,13 @@ from app.modules.auth.models import AuthOtpCode, User
 from app.modules.auth.schemas import (
     AuthConfigResponse,
     AuthTokenResponse,
+    ChangePasswordRequest,
     FirebaseMobileConfigResponse,
     FirebaseWebConfigResponse,
     ForgotPasswordRequest,
     GoogleLoginRequest,
     OtpChallengeResponse,
+    ProfileUpdateRequest,
     ResendOtpRequest,
     ResetPasswordFirebaseRequest,
     ResetPasswordRequest,
@@ -657,6 +659,56 @@ def update_user_preferences(
     db.commit()
     db.refresh(user)
     return UserProfileResponse.model_validate(user)
+
+
+def update_user_profile(
+    db: Session,
+    user: User,
+    payload: ProfileUpdateRequest,
+) -> UserProfileResponse:
+    """Cập nhật họ tên hiển thị và ảnh đại diện (base64 <= 200 KB hoặc preset màu)."""
+    if payload.full_name is not None:
+        user.full_name = payload.full_name
+    if payload.clear_avatar:
+        user.avatar_data = None
+    elif payload.avatar_data is not None:
+        user.avatar_data = payload.avatar_data
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return UserProfileResponse.model_validate(user)
+
+
+def change_user_password(
+    db: Session,
+    user: User,
+    payload: ChangePasswordRequest,
+) -> dict:
+    """Đổi mật khẩu (hoặc đặt mật khẩu lần đầu cho tài khoản Google-only) và cấp lại JWT mới."""
+    if user.has_password:
+        if not payload.current_password or not verify_password(
+            payload.current_password, user.password_hash or ""
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Mật khẩu hiện tại không chính xác.",
+            )
+        if verify_password(payload.new_password, user.password_hash or ""):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Mật khẩu mới phải khác mật khẩu hiện tại.",
+            )
+
+    user.password_hash = hash_password(payload.new_password)
+    user.token_version = (user.token_version or 1) + 1
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    token_bundle = _build_auth_token_response(user)
+    result = token_bundle.model_dump()
+    result["message"] = "Đổi mật khẩu thành công."
+    return result
 
 
 def authenticate_user(db: Session, payload: UserLoginRequest) -> AuthTokenResponse:

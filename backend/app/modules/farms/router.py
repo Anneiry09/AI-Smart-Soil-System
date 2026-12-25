@@ -24,6 +24,7 @@ from app.modules.farms.schemas import (
     FarmCreate,
     FarmResponse,
     ManualBoundaryUpdate,
+    QuickZoneCreate,
     WifiCommandAckRequest,
     WifiCommandCreate,
     WifiCommandResponse,
@@ -31,6 +32,7 @@ from app.modules.farms.schemas import (
     WifiSyncRequest,
     ZoneCreate,
     ZoneResponse,
+    ZoneUpdate,
     ZoneWithFarmResponse,
 )
 from app.modules.farms.wifi_service import (
@@ -44,6 +46,7 @@ from app.modules.geo_map.geometry import (
     compute_spherical_area_m2,
     has_self_intersection,
 )
+from app.modules.soil_ai.evaluator import SoilAIEvaluator
 from app.modules.soil_ai.models import AIEvaluation
 from app.modules.telemetry.control_service import (
     apply_device_control_command,
@@ -125,6 +128,100 @@ def list_all_zones(
         )
         for zone, farm_name in rows
     ]
+
+
+def _validate_supported_crop_type(crop_type: Optional[str]) -> Optional[str]:
+    if crop_type is None:
+        return None
+    cleaned = crop_type.strip()
+    if not cleaned:
+        return None
+    evaluator = SoilAIEvaluator.get_instance()
+    supported = (
+        set(evaluator.v2_engine.crop_ids)
+        if evaluator.v2_engine is not None and evaluator.v2_engine.is_ready
+        else set()
+    )
+    if supported and cleaned not in supported:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Loại cây '{cleaned}' không nằm trong danh mục 29 cây chuẩn AI.",
+        )
+    return cleaned
+
+
+@router.post(
+    "/zones/quick",
+    response_model=ZoneWithFarmResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Tạo nhanh lô vườn (tự tạo vườn mặc định nếu người dùng chưa có vườn)",
+)
+def create_quick_zone(
+    payload: QuickZoneCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    validated_crop = _validate_supported_crop_type(payload.crop_type)
+    if payload.farm_id is not None:
+        farm = assert_farm_owner(db, payload.farm_id, current_user)
+    else:
+        farm = (
+            db.query(Farm)
+            .filter(Farm.owner_user_id == current_user.id)
+            .order_by(Farm.id.asc())
+            .first()
+        )
+        if farm is None:
+            farm = Farm(owner_user_id=current_user.id, name="Vườn của tôi")
+            db.add(farm)
+            db.flush()
+
+    zone = Zone(
+        farm_id=farm.id,
+        name=payload.name,
+        crop_type=validated_crop,
+    )
+    db.add(zone)
+    db.commit()
+    db.refresh(zone)
+    return ZoneWithFarmResponse(
+        id=zone.id,
+        farm_id=zone.farm_id,
+        farm_name=farm.name,
+        name=zone.name,
+        crop_type=zone.crop_type,
+        soil_type=zone.soil_type,
+        notes=zone.notes,
+        boundary_geojson=zone.boundary_geojson,
+        area_m2=zone.area_m2,
+        boundary_source=zone.boundary_source or "auto",
+        boundary_locked=bool(zone.boundary_locked),
+        created_at=zone.created_at,
+    )
+
+
+@router.patch(
+    "/zones/{zone_id}",
+    response_model=ZoneResponse,
+    summary="Cập nhật tên lô vườn hoặc loại cây đang trồng (để trống = Đất trống)",
+)
+def update_zone(
+    zone_id: int,
+    payload: ZoneUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = assert_zone_owner(db, zone_id, current_user)
+    fields = payload.model_fields_set
+    if "name" in fields and payload.name is not None:
+        zone.name = payload.name
+    if "crop_type" in fields:
+        zone.crop_type = _validate_supported_crop_type(payload.crop_type)
+    if "notes" in fields:
+        zone.notes = payload.notes
+    db.commit()
+    db.refresh(zone)
+    return zone
 
 
 @router.post(

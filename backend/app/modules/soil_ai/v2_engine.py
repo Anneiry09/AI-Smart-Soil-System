@@ -870,3 +870,104 @@ class SoilV2Engine:
                 }
             )
         return results
+
+    def list_supported_crops(self) -> List[Dict[str, str]]:
+        """Trả về danh mục 29 cây trồng chuẩn mà Model 1 (Crop SDM v1.2) hỗ trợ."""
+        items: List[Dict[str, str]] = []
+        for cid in self.crop_ids:
+            meta = self.crop_meta_by_id[cid]
+            items.append(
+                {
+                    "crop_id": cid,
+                    "name_vi": str(meta.get("name_vi", cid)),
+                    "group": str(meta.get("group", "unknown")),
+                }
+            )
+        return items
+
+    def evaluate_target_crop(
+        self,
+        crop_id: Optional[str],
+        lat: Optional[float] = None,
+        lon: Optional[float] = None,
+        ph_override: Optional[float] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Đánh giá mức độ phù hợp của vùng đất hiện tại cho đúng 1 loại cây đang trồng."""
+        if not crop_id:
+            return None
+        cid = str(crop_id).strip()
+        if cid not in self.crop_meta_by_id:
+            return None
+
+        env_vals, _ = self.env_grid.lookup(lat, lon)
+        row = dict(env_vals)
+        ph_val = _to_finite_float(ph_override)
+        if ph_val is not None:
+            row["soil_ph"] = ph_val
+
+        X_arr = _row_to_matrix(row, self.crop_feature_cols, self.crop_train_medians)
+        meta = self.crop_meta_by_id[cid]
+        booster = self.crop_boosters.get(cid)
+        if booster is None:
+            prob = float(meta.get("fallback_prob", 0.0))
+        else:
+            raw_pred = float(
+                np.asarray(booster.inplace_predict(X_arr), dtype=np.float32).ravel()[0]
+            )
+            prob = float(np.clip(raw_pred if math.isfinite(raw_pred) else 0.0, 0.0, 1.0))
+
+        prior = float(meta.get("train_prior", meta.get("fallback_prob", 0.0)))
+        denom = prob + prior
+        suitability = (prob / denom) if denom > 0.0 else 0.0
+        lift = prob / max(prior, 1e-4)
+
+        risk_tier = get_crop_risk_tier(cid)
+        suitability_threshold = float(
+            self.group_suitability_thresholds.get(
+                risk_tier,
+                DEFAULT_GROUP_SUITABILITY_THRESHOLDS["staple_mid_cycle"],
+            )
+        )
+        if suitability >= min(0.95, suitability_threshold + 0.10):
+            recommendation_tier = "HIGH_SUITABILITY"
+            tier_label_vi = "Phù hợp rất tốt"
+        elif suitability >= suitability_threshold:
+            recommendation_tier = "MODERATE_SUITABILITY"
+            tier_label_vi = "Phù hợp mức khá"
+        else:
+            recommendation_tier = "LOW_SUITABILITY"
+            tier_label_vi = "Cần cải tạo đất thêm"
+
+        name_vi = str(meta.get("name_vi", cid))
+        pct = round(suitability * 100.0, 1)
+        if recommendation_tier == "HIGH_SUITABILITY":
+            advisory_vi = (
+                f"Điều kiện thổ nhưỡng hiện tại rất thuận lợi cho cây {name_vi} ({pct}%). "
+                "Duy trì độ ẩm và chế độ bón phân cân đối."
+            )
+        elif recommendation_tier == "MODERATE_SUITABILITY":
+            advisory_vi = (
+                f"Đất hiện tại đạt mức khá cho cây {name_vi} ({pct}%). "
+                "Theo dõi thêm độ chua pH, độ ẩm và bổ sung hữu cơ định kỳ."
+            )
+        else:
+            advisory_vi = (
+                f"Mức phù hợp hiện tại cho cây {name_vi} còn thấp ({pct}%). "
+                "Ưu tiên xử lý pH, độ mặn/ẩm theo phác đồ bên dưới trước khi bón phân đậm đặc."
+            )
+
+        return {
+            "crop_id": cid,
+            "crop_vi": name_vi,
+            "group": str(meta.get("group", "unknown")),
+            "probability": round(prob, 6),
+            "suitability_score": round(suitability, 6),
+            "confidence_percent": pct,
+            "ecological_lift": round(lift, 4),
+            "risk_tier": risk_tier,
+            "suitability_threshold": round(suitability_threshold, 4),
+            "recommended": bool(suitability >= suitability_threshold),
+            "recommendation_tier": recommendation_tier,
+            "tier_label_vi": tier_label_vi,
+            "advisory_vi": advisory_vi,
+        }

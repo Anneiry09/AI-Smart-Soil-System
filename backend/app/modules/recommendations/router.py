@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
-from typing import List
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.modules.auth.dependencies import assert_zone_owner, get_current_user
 from app.modules.auth.models import User
-from app.modules.farms.models import Device
+from app.modules.farms.models import Device, Zone
 from app.modules.recommendations.schemas import (
     AIEvaluationHistoryItem,
     CareActionCreate,
@@ -112,6 +112,7 @@ def get_ai_evaluation_history(
 )
 def get_recommendations_for_device(
     device_id: str,
+    zone_id: Optional[int] = Query(None, description="Lọc theo lô vườn để AI phân tích theo cây đang trồng của lô"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -120,16 +121,28 @@ def get_recommendations_for_device(
     - Cô lập hoàn toàn theo owner_user_id == current_user.id và is_field_soil == True.
     - Nếu thiết bị hiện không thuộc quyền sở hữu của current_user thì báo is_online=False, OFFLINE.
     """
-    latest_record = (
-        db.query(TelemetryRecord)
-        .filter(
-            TelemetryRecord.device_id == device_id,
-            TelemetryRecord.owner_user_id == current_user.id,
-            TelemetryRecord.is_field_soil.is_(True),
-        )
-        .order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id))
-        .first()
+    selected_zone: Optional[Zone] = None
+    if zone_id is not None:
+        selected_zone = assert_zone_owner(db, zone_id, current_user)
+
+    record_query = db.query(TelemetryRecord).filter(
+        TelemetryRecord.device_id == device_id,
+        TelemetryRecord.owner_user_id == current_user.id,
+        TelemetryRecord.is_field_soil.is_(True),
     )
+    if zone_id is not None:
+        zone_latest = (
+            record_query.filter(TelemetryRecord.zone_id == zone_id)
+            .order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id))
+            .first()
+        )
+        latest_record = zone_latest or record_query.order_by(
+            desc(TelemetryRecord.created_at), desc(TelemetryRecord.id)
+        ).first()
+    else:
+        latest_record = record_query.order_by(
+            desc(TelemetryRecord.created_at), desc(TelemetryRecord.id)
+        ).first()
 
     if not latest_record:
         return JSONResponse(
@@ -210,9 +223,34 @@ def get_recommendations_for_device(
     if latest_eval and latest_eval.payload_snapshot:
         snap = latest_eval.payload_snapshot
         snap_weather = snap.get("weather")
+        lat_for_crop: Optional[float] = (
+            float(latest_record.latitude) if latest_record.latitude is not None else None
+        )
+        lon_for_crop: Optional[float] = (
+            float(latest_record.longitude) if latest_record.longitude is not None else None
+        )
         if not snap_weather:
-            lat, lon = resolve_farm_coords(db, device_id, owner_user_id=current_user.id)
-            snap_weather = get_weather_by_coords(lat, lon)
+            lat_f, lon_f = resolve_farm_coords(db, device_id, owner_user_id=current_user.id)
+            snap_weather = get_weather_by_coords(lat_f, lon_f)
+            if lat_for_crop is None:
+                lat_for_crop, lon_for_crop = lat_f, lon_f
+
+        ai_eval_payload = dict(snap.get("ai_evaluation") or {})
+        active_zone = selected_zone
+        if active_zone is None and latest_record.zone_id is not None:
+            active_zone = db.query(Zone).filter(Zone.id == latest_record.zone_id).first()
+        if active_zone is not None:
+            evaluator = SoilAIEvaluator.get_instance()
+            if evaluator.v2_engine is not None and evaluator.v2_engine.is_ready:
+                ai_eval_payload["target_crop_evaluation"] = (
+                    evaluator.v2_engine.evaluate_target_crop(
+                        crop_id=active_zone.crop_type,
+                        lat=lat_for_crop,
+                        lon=lon_for_crop,
+                        ph_override=float(latest_record.ph),
+                    )
+                )
+
         return {
             "evaluation_id": latest_eval.id,
             "device_id": device_id,
@@ -223,7 +261,7 @@ def get_recommendations_for_device(
             "sample_count": snap.get("sample_count", 1),
             "weather": snap_weather,
             "telemetry": snap.get("telemetry"),
-            "ai_evaluation": snap.get("ai_evaluation"),
+            "ai_evaluation": ai_eval_payload,
         }
 
     # Read-only fallback nếu chưa có snapshot nào trong DB

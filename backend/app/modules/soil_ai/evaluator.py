@@ -950,6 +950,7 @@ class SoilAIEvaluator:
         latitude: Optional[float] = None,
         longitude: Optional[float] = None,
         raw_samples: Optional[List[Dict[str, float]]] = None,
+        target_crop_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Quy trình đánh giá toàn diện:
@@ -1009,6 +1010,7 @@ class SoilAIEvaluator:
             latitude=latitude,
             longitude=longitude,
             raw_samples=raw_samples,
+            target_crop_id=target_crop_id,
         )
 
     def _evaluate_v2(
@@ -1025,6 +1027,7 @@ class SoilAIEvaluator:
         latitude: Optional[float],
         longitude: Optional[float],
         raw_samples: Optional[List[Dict[str, float]]],
+        target_crop_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Đánh giá toàn diện bằng zero-pickle SoilV2Engine (Model 1 v1.2 + Model 2 v1.1)."""
         assert self.v2_engine is not None
@@ -1141,6 +1144,12 @@ class SoilAIEvaluator:
             lon=longitude,
             ph_override=ph,
             top_k=5,
+        )
+        result["target_crop_evaluation"] = self.v2_engine.evaluate_target_crop(
+            crop_id=target_crop_id,
+            lat=latitude,
+            lon=longitude,
+            ph_override=ph,
         )
         result["model_b_version"] = self.v2_engine.crop_model_version
 

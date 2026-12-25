@@ -20,6 +20,7 @@ class User(Base):
     password_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     phone: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    avatar_data: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     phone_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     google_sub: Mapped[Optional[str]] = mapped_column(String(128), unique=True, nullable=True, index=True)

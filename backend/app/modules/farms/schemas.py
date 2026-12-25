@@ -30,6 +30,60 @@ class ZoneCreate(BaseModel):
     soil_type: Optional[str] = Field(None, max_length=60)
     notes: Optional[str] = None
 
+    @field_validator("crop_type")
+    @classmethod
+    def _normalize_crop_type(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned if cleaned else None
+
+
+class QuickZoneCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    crop_type: Optional[str] = Field(None, max_length=60)
+    farm_id: Optional[int] = None
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Tên lô vườn không được để trống.")
+        return cleaned
+
+    @field_validator("crop_type")
+    @classmethod
+    def _normalize_crop_type(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned if cleaned else None
+
+
+class ZoneUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    crop_type: Optional[str] = Field(None, max_length=60)
+    notes: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Tên lô vườn không được để trống.")
+        return cleaned
+
+    @field_validator("crop_type")
+    @classmethod
+    def _normalize_crop_type(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned if cleaned else None
+
 
 class ZoneResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)

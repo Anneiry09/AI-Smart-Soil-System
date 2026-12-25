@@ -13,7 +13,7 @@ from app.modules.auth.dependencies import (
     get_current_user,
 )
 from app.modules.auth.models import User
-from app.modules.farms.models import Device
+from app.modules.farms.models import Device, Farm, Zone
 from app.modules.geo_map.geometry import (
     build_idw_grid,
     compute_convex_hull,
@@ -515,43 +515,151 @@ def get_survey_area(
             logger.warning("Map AI backfill failed for telemetry %s: %s", rec.id, exc)
             db.rollback()
 
-    survey_points: List[SurveyInputPoint] = []
-    for batch, rec in rows:
+    def _build_input_point(batch: SoilBatch, rec: TelemetryRecord) -> SurveyInputPoint:
         eval_row = eval_by_telemetry.get(rec.id)
         ai_summary = _serialize_ai_summary(eval_row) if eval_row else None
         measured_dt = batch.completed_at or rec.created_at
-        survey_points.append(
-            SurveyInputPoint(
-                batch_id=batch.id,
-                telemetry_record_id=rec.id,
-                lat=float(batch.lat),
-                lon=float(batch.lon),
-                accuracy_m=float(batch.accuracy_m) if batch.accuracy_m is not None else None,
-                coord_source=str(batch.coord_source),
-                measured_at=measured_dt.isoformat() if measured_dt else None,
-                metrics={
-                    "moisture": rec.moisture,
-                    "temperature": rec.temperature,
-                    "ec": rec.ec,
-                    "ph": rec.ph,
-                    "nitrogen": rec.nitrogen,
-                    "phosphorus": rec.phosphorus,
-                    "potassium": rec.potassium,
-                },
-                ai_summary=ai_summary,
-                environment_label=rec.environment_label,
-                point_label=rec.point_label or rec.location_label or f"Lô #{batch.id}",
-                data_quality=rec.data_quality,
-            )
+        return SurveyInputPoint(
+            batch_id=batch.id,
+            telemetry_record_id=rec.id,
+            lat=float(batch.lat),
+            lon=float(batch.lon),
+            accuracy_m=float(batch.accuracy_m) if batch.accuracy_m is not None else None,
+            coord_source=str(batch.coord_source),
+            measured_at=measured_dt.isoformat() if measured_dt else None,
+            metrics={
+                "moisture": rec.moisture,
+                "temperature": rec.temperature,
+                "ec": rec.ec,
+                "ph": rec.ph,
+                "nitrogen": rec.nitrogen,
+                "phosphorus": rec.phosphorus,
+                "potassium": rec.potassium,
+            },
+            ai_summary=ai_summary,
+            environment_label=rec.environment_label,
+            point_label=rec.point_label or rec.location_label or f"Lô #{batch.id}",
+            data_quality=rec.data_quality,
         )
 
-    result = build_survey_area_geometry(
-        points=survey_points,
-        buffer_m=buffer_m,
-        use_concave=use_concave,
-        concave_ratio=concave_ratio,
-        exclude_outliers=exclude_outliers,
-        metric=selected_metric,
+    if zone_id is not None:
+        survey_points = [_build_input_point(batch, rec) for batch, rec in rows]
+        result = build_survey_area_geometry(
+            points=survey_points,
+            buffer_m=buffer_m,
+            use_concave=use_concave,
+            concave_ratio=concave_ratio,
+            exclude_outliers=exclude_outliers,
+            metric=selected_metric,
+        )
+        zone_row = db.query(Zone).filter(Zone.id == zone_id).first()
+        result["metric"] = selected_metric
+        result["zone_areas"] = (
+            [
+                {
+                    "zone_id": zone_id,
+                    "zone_name": zone_row.name if zone_row else f"Lô #{zone_id}",
+                    "crop_type": zone_row.crop_type if zone_row else None,
+                    "sample_count": result["sample_count"],
+                    "area_m2": result["area_m2"],
+                    "hull_type": result["hull_type"],
+                    "boundary": result.get("boundary"),
+                    "raw_hull": result.get("raw_hull"),
+                    "voronoi_cells": result.get("voronoi_cells") or [],
+                    "points": result.get("points") or [],
+                    "outlier_batch_ids": result.get("outlier_batch_ids") or [],
+                }
+            ]
+            if result["sample_count"] > 0
+            else []
+        )
+        return result
+
+    # Chế độ "Tất cả các lô" (zone_id=None): dựng ranh giới & Voronoi TÁCH BIỆT từng lô,
+    # tuyệt đối không nối chéo các điểm thuộc các lô khác nhau thành 1 bao lồi chung.
+    owned_zones = (
+        db.query(Zone, Farm.name.label("farm_name"))
+        .join(Farm, Zone.farm_id == Farm.id)
+        .filter(Farm.owner_user_id == current_user.id)
+        .order_by(Farm.id.asc(), Zone.id.asc())
+        .all()
     )
-    result["metric"] = selected_metric
-    return result
+    zone_meta_map: Dict[int, Tuple[Zone, str]] = {z.id: (z, fname) for z, fname in owned_zones}
+
+    grouped_points: Dict[int, List[SurveyInputPoint]] = {}
+    for batch, rec in rows:
+        zid = batch.zone_id if batch.zone_id is not None else rec.zone_id
+        if zid is None or zid not in zone_meta_map:
+            continue
+        grouped_points.setdefault(zid, []).append(_build_input_point(batch, rec))
+
+    zone_areas: List[Dict[str, Any]] = []
+    combined_boundary_coords: List[Any] = []
+    combined_voronoi: List[Dict[str, Any]] = []
+    combined_points: List[Dict[str, Any]] = []
+    combined_outliers: List[int] = []
+    total_area_m2 = 0.0
+    total_samples = 0
+
+    for zid, (z_obj, f_name) in zone_meta_map.items():
+        pts = grouped_points.get(zid)
+        if not pts:
+            continue
+        z_res = build_survey_area_geometry(
+            points=pts,
+            buffer_m=buffer_m,
+            use_concave=use_concave,
+            concave_ratio=concave_ratio,
+            exclude_outliers=exclude_outliers,
+            metric=selected_metric,
+        )
+        if z_res["sample_count"] <= 0:
+            continue
+        zone_areas.append(
+            {
+                "zone_id": zid,
+                "zone_name": z_obj.name,
+                "farm_name": f_name,
+                "crop_type": z_obj.crop_type,
+                "sample_count": z_res["sample_count"],
+                "area_m2": z_res["area_m2"],
+                "hull_type": z_res["hull_type"],
+                "boundary": z_res.get("boundary"),
+                "raw_hull": z_res.get("raw_hull"),
+                "voronoi_cells": z_res.get("voronoi_cells") or [],
+                "points": z_res.get("points") or [],
+                "outlier_batch_ids": z_res.get("outlier_batch_ids") or [],
+            }
+        )
+        total_area_m2 += float(z_res["area_m2"] or 0.0)
+        total_samples += int(z_res["sample_count"] or 0)
+        combined_voronoi.extend(z_res.get("voronoi_cells") or [])
+        combined_points.extend(z_res.get("points") or [])
+        combined_outliers.extend(z_res.get("outlier_batch_ids") or [])
+
+        b_geo = z_res.get("boundary")
+        if isinstance(b_geo, dict):
+            if b_geo.get("type") == "Polygon" and isinstance(b_geo.get("coordinates"), list):
+                combined_boundary_coords.append(b_geo["coordinates"])
+            elif b_geo.get("type") == "MultiPolygon" and isinstance(b_geo.get("coordinates"), list):
+                combined_boundary_coords.extend(b_geo["coordinates"])
+
+    boundary_geojson: Optional[Dict[str, Any]] = (
+        {"type": "MultiPolygon", "coordinates": combined_boundary_coords}
+        if combined_boundary_coords
+        else None
+    )
+
+    return {
+        "hull_type": "multi_zone" if zone_areas else "none",
+        "area_m2": round(total_area_m2, 1),
+        "sample_count": total_samples,
+        "buffer_m": round(float(buffer_m), 2),
+        "metric": selected_metric,
+        "boundary": boundary_geojson,
+        "raw_hull": None,
+        "voronoi_cells": combined_voronoi,
+        "points": combined_points,
+        "outlier_batch_ids": combined_outliers,
+        "zone_areas": zone_areas,
+    }
