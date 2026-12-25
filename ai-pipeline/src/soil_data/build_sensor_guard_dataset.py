@@ -775,16 +775,19 @@ def _parse_sqi_dir(sqi_dir: Path, window_size: int) -> list[dict[str, Any]]:
 
 
 def parse_mendeley_iot_windows(
-    irrigation_dir: Path,
-    sqi_dir: Path,
+    irrigation_dir: Path | None,
+    sqi_dir: Path | None,
     window_size: int = 10,
 ) -> pd.DataFrame:
     """Parse Mendeley irrigation_iot (c837v6p8ph) and soil_sensor_sqi (7njd2t444k) into batch windows."""
     if window_size <= 0:
         raise ValueError(f"window_size must be positive, got {window_size}")
 
-    records = _parse_irrigation_iot_dir(Path(irrigation_dir), window_size=window_size)
-    records.extend(_parse_sqi_dir(Path(sqi_dir), window_size=window_size))
+    records: list[dict[str, Any]] = []
+    if irrigation_dir is not None:
+        records.extend(_parse_irrigation_iot_dir(Path(irrigation_dir), window_size=window_size))
+    if sqi_dir is not None:
+        records.extend(_parse_sqi_dir(Path(sqi_dir), window_size=window_size))
 
     out_cols = BATCH_FEATURE_COLS + META_COLS
     if not records:
@@ -955,13 +958,14 @@ def build_sensor_guard_dataset(
     window_size: int = 10,
     seed: int = 42,
     ratios: tuple[float, float, float] = (0.70, 0.10, 0.20),
+    include_irrigation_iot: bool = True,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Build the unified Sensor Guard batch dataset, split strictly by group_id, and emit audit."""
     mendeley_root = Path(mendeley_dir)
     frames: list[pd.DataFrame] = []
 
     mendeley_df = parse_mendeley_iot_windows(
-        irrigation_dir=mendeley_root / "irrigation_iot",
+        irrigation_dir=(mendeley_root / "irrigation_iot") if include_irrigation_iot else None,
         sqi_dir=mendeley_root / "soil_sensor_sqi",
         window_size=window_size,
     )
