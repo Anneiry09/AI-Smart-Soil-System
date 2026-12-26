@@ -20,6 +20,7 @@ import numpy as np
 
 from app.modules.soil_ai.stage_agronomy import (
     StageAgronomyAnalyzer,
+    format_kb_template,
     normalize_growth_stage,
 )
 from app.modules.soil_ai.v2_engine import SoilV2Engine, classify_sqi_tier, round_half_up
@@ -734,7 +735,7 @@ class SoilAIEvaluator:
         crop_prerequisite_note: Optional[str],
         stage_analysis: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Đồng bộ advisory_vi của cây đang trồng [G2-3, G3-2]: phản ánh động failed_metrics ở cả MEDIUM lẫn HIGH/CRITICAL."""
+        """Đồng bộ advisory_vi của cây đang trồng từ Structured KB `advisory_templates` [Phase 3]."""
         if target_crop is None:
             return None
         name_vi = str(target_crop["crop_vi"])
@@ -748,51 +749,25 @@ class SoilAIEvaluator:
             if m.get("label_vi")
         ]
         failed_str = ", ".join(failed_labels)
-
-        if risk_level in ("HIGH", "CRITICAL"):
-            if raw_score >= 0.55:
-                advisory = (
-                    f"Vùng khí hậu có tiềm năng sinh thái cho cây {name_vi} (nền sinh thái {raw_pct:.1f}%, "
-                    f"sau điều chỉnh đất thực đo còn {pct:.1f}%), NHƯNG hiện đang có sự cố đất mức {risk_level}. "
-                    "Ưu tiên xử lý khẩn cấp theo phác đồ bên dưới trước khi bón phân hay chăm sóc tiếp."
-                )
-            else:
-                advisory = (
-                    f"Vùng khí hậu hiện có mức phù hợp nền thấp cho cây {name_vi} (nền sinh thái {raw_pct:.1f}%, "
-                    f"sau điều chỉnh đất thực đo còn {pct:.1f}%), đồng thời đang có sự cố đất mức {risk_level}. "
-                    "Ưu tiên xử lý khẩn cấp theo phác đồ bên dưới trước khi bón phân hay chăm sóc tiếp."
-                )
-        elif failed_str:
-            if rec_tier == "HIGH_SUITABILITY":
-                advisory = (
-                    f"Vùng đất phù hợp rất tốt cho cây {name_vi} ({pct:.1f}%), "
-                    f"tuy nhiên hiện cần điều chỉnh {failed_str} theo phác đồ bên dưới trước khi chăm sóc tiếp."
-                )
-            elif rec_tier == "MODERATE_SUITABILITY":
-                advisory = (
-                    f"Đất hiện tại đạt mức khá cho cây {name_vi} ({pct:.1f}%), "
-                    f"nhưng cần điều chỉnh {failed_str} theo phác đồ bên dưới."
-                )
-            else:
-                advisory = (
-                    f"Mức phù hợp hiện tại cho cây {name_vi} còn thấp ({pct:.1f}%). "
-                    f"Ưu tiên xử lý {failed_str} theo phác đồ bên dưới trước khi bón phân đậm đặc."
-                )
-        elif rec_tier == "HIGH_SUITABILITY":
-            advisory = (
-                f"Điều kiện thổ nhưỡng hiện tại rất thuận lợi cho cây {name_vi} ({pct:.1f}%). "
-                "Duy trì độ ẩm và chế độ bón phân cân đối."
-            )
-        elif rec_tier == "MODERATE_SUITABILITY":
-            advisory = (
-                f"Đất hiện tại đạt mức khá cho cây {name_vi} ({pct:.1f}%). "
-                "Theo dõi thêm các chỉ số thổ nhưỡng và bổ sung hữu cơ định kỳ."
-            )
-        else:
-            advisory = (
-                f"Mức phù hợp hiện tại cho cây {name_vi} còn thấp ({pct:.1f}%). "
-                "Ưu tiên cải tạo các yếu tố giới hạn thổ nhưỡng theo phác đồ bên dưới trước khi bón phân đậm đặc."
-            )
+        analyzer = StageAgronomyAnalyzer.get_instance()
+        kb_ctx = {
+            **dict((stage_analysis or {}).get("crop_traits") or {}),
+            **dict((stage_analysis or {}).get("diagnostic_facts") or {}),
+            "risk_level": risk_level,
+            "raw_potential_band": "HIGH" if raw_score >= 0.55 else "LOW",
+            "has_failed_metrics": bool(failed_str),
+            "recommendation_tier": rec_tier,
+        }
+        advisory = analyzer.render_advisory(
+            kb_ctx,
+            {
+                "name_vi": name_vi,
+                "pct": pct,
+                "raw_pct": raw_pct,
+                "risk_level": risk_level,
+                "failed_str": failed_str,
+            },
+        )
         return {**target_crop, "advisory_vi": advisory}
 
     def synthesize_diagnosis_and_action_plan(
@@ -848,21 +823,6 @@ class SoilAIEvaluator:
         )
         has_npk_excess = bool(npk_chk and npk_chk.get("status") == "RISK" and not (stage_analysis or {}).get("npk_locked"))
 
-        def add_thermal_intervention(severe: bool = True) -> None:
-            intent = "thermal_heat" if has_heat_stress else "thermal_cold"
-            iv = analyzer.select_intervention(intent, traits)
-            if iv is None:
-                return
-            t_key = "title_severe_vi" if severe else "title_mild_vi"
-            d_key = "detail_severe_vi" if severe else "detail_mild_vi"
-            add_step(
-                "thermal",
-                "KHAN_CAP" if severe else "THEO_DOI",
-                "Khẩn cấp" if severe else "Theo dõi",
-                iv[t_key].format(temp=temperature, t_min=t_min, t_max=t_max, crop_vi=crop_vi_ctx, stage_vi=stage_vi_ctx.lower()),
-                iv[d_key].format(temp=temperature, t_min=t_min, t_max=t_max, crop_vi=crop_vi_ctx, stage_vi=stage_vi_ctx.lower()),
-            )
-
         active_hazards: List[str] = []
         if has_salinity:
             active_hazards.append("salinity")
@@ -899,6 +859,57 @@ class SoilAIEvaluator:
                 }
             )
 
+        kb_vars_common = {
+            "moisture": moisture,
+            "temperature": temperature,
+            "temp": temperature,
+            "ec": ec,
+            "ec_limit": ec_limit,
+            "ec_max": ec_limit,
+            "ec_warn": ec_warn,
+            "ph": ph,
+            "ph_opt_min": ph_opt_min,
+            "ph_opt_max": ph_opt_max,
+            "ph_acute_min": ph_acute_min,
+            "fc": fc,
+            "wp": wp,
+            "t_min": t_min,
+            "t_max": t_max,
+            "target_m_min": target_m_min,
+            "target_m_max": target_m_max,
+            "crop_vi": crop_vi_ctx,
+            "stage_vi": stage_vi_ctx.lower(),
+        }
+
+        def add_kb_step(
+            intent: str,
+            extra_ctx: Optional[Dict[str, Any]] = None,
+            extra_vars: Optional[Dict[str, Any]] = None,
+            *,
+            severity: Optional[str] = None,
+        ) -> Optional[Dict[str, Any]]:
+            ctx = {**traits, **(extra_ctx or {})}
+            v = {**kb_vars_common, **(extra_vars or {})} if extra_vars else kb_vars_common
+            step = analyzer.render_intervention(intent, ctx, v, severity=severity)
+            if step is not None:
+                add_step(step["category"], step["priority"], step["priority_vi"], step["title"], step["detail"])
+            return step
+
+        def add_thermal_intervention(severe: bool = True) -> None:
+            intent = "thermal_heat" if has_heat_stress else "thermal_cold"
+            iv = analyzer.select_intervention(intent, traits)
+            if iv is None:
+                return
+            t_key = "title_severe_vi" if severe else "title_mild_vi"
+            d_key = "detail_severe_vi" if severe else "detail_mild_vi"
+            add_step(
+                "thermal",
+                "KHAN_CAP" if severe else "THEO_DOI",
+                "Khẩn cấp" if severe else "Theo dõi",
+                format_kb_template(iv[t_key], kb_vars_common),
+                format_kb_template(iv[d_key], kb_vars_common),
+            )
+
         is_acute_emergency = any(
             h in active_hazards
             for h in ("salinity", "ph_acid", "ph_alkaline", "drought", "waterlogging", "heat_stress", "cold_stress")
@@ -914,100 +925,26 @@ class SoilAIEvaluator:
 
             if has_salinity and (has_waterlogging or has_excess_wet_fc):
                 # COMBO: Mặn cao + Ngập/Dư ẩm (+ có thể kèm Phèn nặng T06 / Sốc nhiệt & Ngộ độc phân T10B)
+                sw_iv = analyzer.select_intervention("salinity_wet_drain", {**traits, "has_ph_acid": has_ph_acid})
+                assert sw_iv is not None
+                primary_risk = format_kb_template(sw_iv["primary_risk_vi"], kb_vars_common)
+                overall_title = format_kb_template(sw_iv["overall_title_vi"], kb_vars_common)
+                overall_summary = format_kb_template(sw_iv["overall_summary_vi"], kb_vars_common)
+                crop_prerequisite_note = format_kb_template(sw_iv["crop_prerequisite_note_vi"], kb_vars_common)
+                add_kb_step("salinity_wet_drain", {"has_ph_acid": has_ph_acid})
                 if has_ph_acid:
-                    primary_risk = f"Đa hiểm họa: Phèn nặng (pH {ph:.2f}) + Nhiễm mặn (EC {ec:.0f} µS/cm) & Ẩm cao ({moisture:.1f}%)"
-                    overall_title = "Cảnh Báo Khẩn: Đất Chua Phèn Nặng Kèm Nhiễm Mặn – Xả Mặn/Ém Phèn & Khóa Phân NPK"
-                    overall_summary = (
-                        f"Đất đang chịu đa hiểm họa đồng thời: độ chua phèn nặng (pH = {ph:.2f} < {ph_acute_min:.1f}), "
-                        f"nhiễm mặn vượt trần chịu đựng (EC = {ec:.0f} >= {ec_limit:.0f} µS/cm) và độ ẩm cao ({moisture:.1f}% > FC {fc:.1f}%). "
-                        f"Bắt buộc khơi thông thoát nước và xả rửa mặn/ém phèn theo đợt ngắn trước, khóa hoàn toàn phân vô cơ rồi mới bón vôi nâng pH lên {ph_opt_min:.1f}–{ph_opt_max:.1f}."
-                    )
-                    crop_prerequisite_note = (
-                        f"⚠️ Điều kiện tiên quyết: Đất vừa chua phèn nặng (pH {ph:.2f}) vừa nhiễm mặn (EC {ec:.0f} µS/cm). "
-                        f"Phải tiêu thoát nước ngập, xả mặn đưa EC < {ec_warn:.0f} µS/cm và nâng pH >= {ph_opt_min:.1f} trước khi bón phân hay canh tác."
-                    )
-                    add_step(
-                        "water_salinity",
-                        "KHAN_CAP",
-                        "Khẩn cấp",
-                        "Khơi thông thoát nước ngập & tưới xả loãng mặn / ém phèn theo đợt ngắn",
-                        (
-                            f"Độ ẩm đang cao ({moisture:.1f}% > FC {fc:.1f}%) kèm EC {ec:.0f} µS/cm và pH {ph:.2f}. "
-                            f"Khơi thông mương thoát nước ngập trước, sau đó xả rửa mặn/ém phèn từng đợt ngắn bằng nước ngọt có kiểm soát tiêu thoát để hạ EC dưới {ec_warn:.0f} µS/cm."
-                        ),
-                    )
-                    add_step(
-                        "npk_lock",
-                        "KHAN_CAP",
-                        "Khẩn cấp",
-                        "Tạm ngưng & khóa toàn bộ phân vô cơ / NPK tan nhanh",
-                        "Không bón Urê, NPK hay phân hóa học lúc này vì vừa làm tăng áp suất muối cháy rễ vừa bị cố định Lân trong đất chua nặng.",
-                    )
-                    add_step(
-                        "ph_correction",
-                        "KHAN_CAP",
-                        "Khẩn cấp",
-                        f"Bón vôi nông nghiệp nâng pH lên {ph_opt_min:.1f}–{ph_opt_max:.1f} sau khi hạ áp lực muối",
-                        f"Sau khi nước ngập rút và áp lực muối giảm, rải vôi CaCO3 (250–350 kg/1000m²) hoặc Dolomite khử chua từ pH {ph:.2f} lên {ph_opt_min:.1f}–{ph_opt_max:.1f}.",
-                    )
+                    add_kb_step("npk_lock", {"lock_context": "acid_saline"})
+                    add_kb_step("ph_acid_correction", {"ph_context": "after_wet_salinity"})
                     if has_heat_stress or has_cold_stress:
                         add_thermal_intervention(severe=True)
-                    add_step(
-                        "monitoring",
-                        "THEO_DOI",
-                        "Theo dõi",
-                        f"Đo lại pH & EC sau 5–7 ngày (mục tiêu pH >= {ph_opt_min:.1f}, EC < {ec_warn:.0f} µS/cm)",
-                        "Chỉ bón hữu cơ vi sinh và Lân nung chảy khi cả pH lẫn EC đã về ngưỡng an toàn.",
-                    )
+                    add_kb_step("salinity_monitoring", {"monitor_context": "acid_wet_salinity"})
                 else:
-                    primary_risk = f"Đa hiểm họa: Nhiễm mặn (EC {ec:.0f} µS/cm) kèm Dư ẩm / Ngập úng ({moisture:.1f}%)"
-                    overall_title = "Cảnh Báo Khẩn: Đất Nhiễm Mặn Kèm Ngập Úng – Thoát Nước & Xả Mặn Có Kiểm Soát"
-                    overall_summary = (
-                        f"Đất vừa nhiễm mặn (EC = {ec:.0f} >= {ec_limit:.0f} µS/cm) vừa quá ẩm/ngập úng ({moisture:.1f}% > FC {fc:.1f}%). "
-                        f"Cần khơi thông mương thoát nước ngập trước rồi xả rửa mặn từng đợt ngắn có kiểm soát tiêu thoát để tránh ngạt rễ."
-                    )
-                    crop_prerequisite_note = (
-                        f"⚠️ Điều kiện tiên quyết: Đất nhiễm mặn (EC {ec:.0f} µS/cm) kèm ngập úng ({moisture:.1f}%). "
-                        f"Phải tiêu thoát nước ngập và xả mặn hạ EC < {ec_warn:.0f} µS/cm trước khi bón phân."
-                    )
-                    add_step(
-                        "water_salinity",
-                        "KHAN_CAP",
-                        "Khẩn cấp",
-                        "Khơi thông mương thoát nước ngập trước, sau đó xả rửa mặn từng đợt ngắn",
-                        (
-                            f"Tránh tưới đẫm liên tục khi đất đang bão hòa ({moisture:.1f}%). "
-                            f"Mở rãnh tiêu thoát nước ngập trước, sau đó rửa mặn theo từng đợt ngắn bằng nước ngọt có thoát đáy để hạ EC từ {ec:.0f} xuống < {ec_warn:.0f} µS/cm."
-                        ),
-                    )
-                    add_step(
-                        "npk_lock",
-                        "KHAN_CAP",
-                        "Khẩn cấp",
-                        "Tạm ngưng toàn bộ phân vô cơ & khoáng tan nhanh (tránh KCl, ưu tiên K2SO4 / SOP)" if not is_flooded_paddy else "Tạm ngưng toàn bộ phân vô cơ & khoáng tan nhanh",
-                        (
-                            "Ngưng bón mọi loại phân hóa học tan nhanh để tránh cộng hưởng sốc muối cháy rễ; khi EC ổn định trở lại, tránh phân chỉ số muối cao (KCl) và ưu tiên K2SO4 (SOP)."
-                            if not is_flooded_paddy
-                            else "Ngưng bón mọi loại phân hóa học tan nhanh để tránh cộng hưởng sốc muối cháy rễ."
-                        ),
-                    )
+                    add_kb_step("npk_lock", {"lock_context": "wet_saline"})
                     if has_ph_alkaline:
-                        add_step(
-                            "ph_correction",
-                            "KHAN_CAP",
-                            "Khẩn cấp",
-                            "Hạ độ kiềm bằng phân gốc Axit & Hữu cơ (không bón vôi)",
-                            f"pH {ph:.2f} đang kiềm cao; dùng hữu cơ sinh học hoặc phân gốc axit sau khi xả mặn.",
-                        )
+                        add_kb_step("ph_alkaline", {"ph_context": "after_wet_salinity"})
                     if has_heat_stress or has_cold_stress:
                         add_thermal_intervention(severe=True)
-                    add_step(
-                        "monitoring",
-                        "THEO_DOI",
-                        "Theo dõi",
-                        f"Kiểm tra lại EC (< {ec_warn:.0f} µS/cm) & phòng nấm rễ Trichoderma",
-                        "Theo dõi EC giảm về mức an toàn và tưới nấm đối kháng Trichoderma ngừa thối rễ sau úng.",
-                    )
+                    add_kb_step("salinity_monitoring", {"monitor_context": "wet_salinity"})
 
             elif has_drought:
                 # COMBO: Hạn nặng dưới WP — tách động các vế theo đúng cờ lỗi thực tế [G2-2, G2-5, G3-4]
@@ -1069,88 +1006,21 @@ class SoilAIEvaluator:
                     f"⚠️ Điều kiện tiên quyết: Độ ẩm đất dưới điểm héo ({moisture:.1f}% < WP {wp:.1f}%). "
                     f"Cần tưới ẩm lên tối thiểu {target_m_min_i}% (về dải {target_m_min_i}–{target_m_max_i}%){prereq_extra_clause} trước khi bón phân."
                 )
-                add_step(
-                    "water_salinity",
-                    "KHAN_CAP",
-                    "Khẩn cấp",
-                    f"Tưới cứu ẩm chia nhiều đợt nhỏ đưa độ ẩm về {target_m_min_i}–{target_m_max_i}%",
-                    (
-                        f"Độ ẩm hiện tại {moisture:.1f}% (< điểm héo WP {wp:.1f}%). "
-                        f"Tưới nhỏ giọt / phun sương chia nhiều đợt nhỏ trong ngày để nước ngấm sâu 20–30 cm và phục hồi sức hút rễ."
-                    ),
-                )
+                add_kb_step("drought", {"scope": "diagnosis"})
                 if has_salinity or has_npk_excess:
-                    if has_salinity and not is_flooded_paddy:
-                        add_step(
-                            "npk_lock",
-                            "KHAN_CAP",
-                            "Khẩn cấp",
-                            f"Ngưng phân hóa học & rửa loãng hạ EC < {ec_warn:.0f} µS/cm (tránh KCl, ưu tiên K2SO4 / SOP)",
-                            (
-                                f"EC hiện tại {ec:.0f} µS/cm vượt trần an toàn ({ec_limit:.0f} µS/cm) trong khi đất đang rất khô. "
-                                "Tuyệt đối ngưng mọi phân hóa học tan nhanh, dùng nước ngọt pha loãng muối vùng rễ; "
-                                "khi bón phân trở lại, tránh phân chỉ số muối cao như KCl (Kali clorua) và ưu tiên Kali sunfat K2SO4 (SOP)."
-                            ),
-                        )
-                    elif has_salinity and is_flooded_paddy:
-                        add_step(
-                            "npk_lock",
-                            "KHAN_CAP",
-                            "Khẩn cấp",
-                            f"Ngưng phân vô cơ & xả nước ngọt rửa mặn (ECw < 2000 µS/cm), bón gypsum & ưu tiên giống OM5451",
-                            (
-                                f"EC hiện tại {ec:.0f} µS/cm vượt trần an toàn ({ec_limit:.0f} µS/cm). "
-                                "Ngưng phân hóa học tan nhanh, dẫn nước ngọt ECw < 2000 µS/cm rửa mặn kết hợp thạch cao (gypsum) và ưu tiên giống chịu mặn OM5451."
-                            ),
-                        )
-                    else:
-                        add_step(
-                            "npk_lock",
-                            "KHAN_CAP",
-                            "Khẩn cấp",
-                            f"Ngưng phân hóa học & tưới loãng hạ EC dưới {ec_warn:.0f} µS/cm",
-                            (
-                                f"EC hiện tại {ec:.0f} µS/cm vượt trần an toàn ({ec_limit:.0f} µS/cm) trong khi đất đang rất khô. "
-                                "Tuyệt đối ngưng mọi phân hóa học tan nhanh và dùng nước ngọt pha loãng muối vùng rễ."
-                            ),
-                        )
+                    add_kb_step("npk_lock", {"lock_context": "drought_saline" if has_salinity else "drought_npk_excess"})
                 if has_heat_stress or has_cold_stress:
                     add_thermal_intervention(severe=True)
-                elif not is_flooded_paddy:
-                    add_step(
-                        "thermal",
-                        "THEO_DOI",
-                        "Theo dõi",
-                        "Phủ bổi rơm rạ giữ ẩm bề mặt luống",
-                        "Che phủ quanh gốc bằng rơm rạ mục hoặc cỏ khô để giảm bốc thoát hơi nước.",
-                    )
+                else:
+                    add_kb_step("drought_mulch")
                 if has_ph_acid:
-                    add_step(
-                        "ph_correction",
-                        "KHAN_CAP",
-                        "Khẩn cấp",
-                        f"Bón vôi bột nông nghiệp khử chua nâng pH lên {ph_opt_min:.1f}–{ph_opt_max:.1f}",
-                        f"Rải vôi CaCO3 hoặc Dolomite kết hợp đợt tưới ẩm để vôi hòa tan, nâng pH từ {ph:.2f}.",
-                    )
+                    add_kb_step("ph_acid_correction", {"ph_context": "with_drought"})
                 elif has_ph_alkaline:
-                    add_step(
-                        "ph_correction",
-                        "KHAN_CAP",
-                        "Khẩn cấp",
-                        "Hạ độ kiềm bằng phân gốc Axit & Hữu cơ (không bón vôi)",
-                        f"Dùng SA hoặc MAP kết hợp hữu cơ sinh học trung hòa kiềm từ pH {ph:.2f}.",
-                    )
-                add_step(
-                    "recovery",
-                    "BOI_DUONG",
-                    "Bồi dưỡng",
-                    "Chỉ bón phân hòa tan sau khi độ ẩm vượt ngưỡng WP và EC an toàn",
-                    "Hòa loãng phân tưới sau khi độ ẩm đất đã phục hồi ổn định trong vùng nước hữu hiệu và EC về ngưỡng an toàn.",
-                )
+                    add_kb_step("ph_alkaline", {"ph_context": "with_drought"})
+                add_kb_step("drought_recovery")
 
             elif has_salinity:
                 # Mặn cao (không ngập/không hạn WP; chọn phác đồ theo Crop Traits: flooded_paddy vs upland)
-                sal_iv = analyzer.select_intervention("salinity_flush", traits)
                 primary_risk = f"Nhiễm mặn / Muối hòa tan cao (EC {ec:.0f} >= {ec_limit:.0f} µS/cm) – Nguy cơ cháy rễ & giảm năng suất"
                 overall_title = "Cảnh Báo: Đất Nhiễm Mặn Cao – Cần Ưu Tiên Rửa Mặn Khẩn Cấp"
                 overall_summary = (
@@ -1162,173 +1032,60 @@ class SoilAIEvaluator:
                     f"⚠️ Điều kiện tiên quyết: Đất đang nhiễm mặn nghiêm trọng (EC = {ec:.0f} µS/cm). "
                     f"BẮT BUỘC xả rửa mặn đưa EC về dưới {ec_warn:.0f} µS/cm trước khi xuống giống hoặc bón phân."
                 )
+                sal_iv = analyzer.select_intervention("salinity_flush", traits)
                 if sal_iv is not None:
                     add_step(
                         "water_salinity",
                         "KHAN_CAP",
                         "Khẩn cấp",
-                        sal_iv["title_severe_vi"].format(
-                            ec=ec, ec_max=ec_limit, ec_warn=ec_warn, crop_vi=crop_vi_ctx, stage_vi=stage_vi_ctx.lower()
-                        ),
-                        sal_iv["detail_severe_vi"].format(
-                            ec=ec, ec_max=ec_limit, ec_warn=ec_warn, crop_vi=crop_vi_ctx, stage_vi=stage_vi_ctx.lower()
-                        ),
+                        format_kb_template(sal_iv["title_severe_vi"], kb_vars_common),
+                        format_kb_template(sal_iv["detail_severe_vi"], kb_vars_common),
                     )
-                add_step(
-                    "npk_lock",
-                    "KHAN_CAP",
-                    "Khẩn cấp",
-                    "Tạm ngưng toàn bộ phân vô cơ & khoáng tan nhanh",
-                    (
-                        "Tuyệt đối không bón Urê, NPK hay phân chỉ số muối cao (KCl) vì sẽ làm tăng nồng độ ion muối gây cháy rễ; "
-                        "khi EC ổn định trở lại, ưu tiên phân chỉ số muối thấp như K2SO4 (SOP)."
-                        if not is_flooded_paddy
-                        else "Tuyệt đối ngưng bón phân vô cơ tan nhanh khi ruộng đang nhiễm mặn để tránh cháy rễ non và sốc thẩm thấu."
-                    ),
-                )
+                add_kb_step("npk_lock", {"lock_context": "saline_solo"})
                 if has_ph_acid:
-                    add_step(
-                        "ph_correction",
-                        "KHAN_CAP",
-                        "Khẩn cấp",
-                        f"Bón vôi nâng pH lên {ph_opt_min:.1f}–{ph_opt_max:.1f} sau khi rửa mặn",
-                        f"Sau khi xả muối, bón vôi CaCO3/Dolomite khử chua từ pH {ph:.2f}.",
-                    )
+                    add_kb_step("ph_acid_correction", {"ph_context": "after_salinity"})
                 elif has_ph_alkaline:
-                    add_step(
-                        "ph_correction",
-                        "KHAN_CAP",
-                        "Khẩn cấp",
-                        "Hạ độ kiềm bằng hữu cơ & phân gốc Axit sau khi xả mặn",
-                        f"pH {ph:.2f} kiềm cao; không bón vôi, dùng hữu cơ sinh học để trung hòa.",
-                    )
+                    add_kb_step("ph_alkaline", {"ph_context": "after_salinity"})
                 if has_heat_stress or has_cold_stress:
                     add_thermal_intervention(severe=True)
-                add_step(
-                    "monitoring",
-                    "THEO_DOI",
-                    "Theo dõi",
-                    f"Kiểm tra hạ chỉ số EC mục tiêu (< {ec_warn:.0f} µS/cm)",
-                    f"Đo lại cảm biến sau các lần xả nước; chỉ bón phân trở lại khi EC ổn định dưới {ec_warn:.0f} µS/cm.",
-                )
-                add_step(
-                    "recovery",
-                    "BOI_DUONG",
-                    "Bồi dưỡng",
-                    "Tái tạo sinh học bằng Axit Humic & Phân hữu cơ vi sinh",
-                    "Sau khi xả mặn thành công, tưới Axit Humic/Fulvic và hữu cơ vi sinh phục hồi rễ tơ.",
-                )
+                add_kb_step("salinity_monitoring", {"monitor_context": "salinity_solo"})
+                add_kb_step("salinity_recovery")
 
             elif has_ph_acid:
-                acid_label = "Đất chua phèn nặng" if is_acid_sulfate_zone else "Đất chua nặng (ngộ độc Al³⁺ & cố định Lân)"
-                primary_risk = f"{acid_label} – Cố định lân & khóa dinh dưỡng rễ cây"
-                overall_title = f"Cảnh Báo: {acid_label} – Khóa Bón Phân NPK & Ưu Tiên Bón Vôi"
-                overall_summary = (
-                    f"Độ chua đất đang ở mức báo động (pH = {ph:.2f} < {ph_acute_min:.1f}), làm giải phóng độc tố nhôm/sắt tự do (Al³⁺) và ức chế rễ. "
-                    f"Ở mức pH này, rễ cây bị nghẹt không thể hấp thụ được phân bón NPK (lân bị cố định hoàn toàn). "
-                    f"Tạm khóa bón phân NPK vô cơ và tập trung bón vôi nông nghiệp nâng pH lên dải {ph_opt_min:.1f}–{ph_opt_max:.1f}."
-                )
-                crop_prerequisite_note = (
-                    f"⚠️ Điều kiện tiên quyết: {acid_label} (pH = {ph:.2f}). "
-                    f"Cần bón vôi nâng pH lên tối thiểu {ph_opt_min:.1f} và KHÔNG bón thúc phân hóa học NPK trước khi cải tạo pH."
-                )
+                soil_acid_type = "acid_sulfate" if is_acid_sulfate_zone else "upland_acid"
+                acid_iv = analyzer.select_intervention("ph_acid_profile", {**traits, "soil_acid_type": soil_acid_type})
+                assert acid_iv is not None
+                primary_risk = format_kb_template(acid_iv["primary_risk_vi"], kb_vars_common)
+                overall_title = format_kb_template(acid_iv["overall_title_vi"], kb_vars_common)
+                overall_summary = format_kb_template(acid_iv["overall_summary_vi"], kb_vars_common)
+                crop_prerequisite_note = format_kb_template(acid_iv["crop_prerequisite_note_vi"], kb_vars_common)
                 if has_waterlogging:
-                    add_step(
-                        "water_salinity",
-                        "KHAN_CAP",
-                        "Khẩn cấp",
-                        "Ngưng tưới & khơi thông thoát nước ngập trước khi bón vôi",
-                        f"Độ ẩm {moisture:.1f}% đang ngập úng; cần tiêu thoát nước trước khi rải vôi khử chua.",
-                    )
-                add_step(
-                    "ph_correction",
-                    "KHAN_CAP",
-                    "Khẩn cấp",
-                    "Bón vôi bột nông nghiệp khử chua & Tưới ẩm hòa tan vôi",
-                    (
-                        f"Rải đều vôi nông nghiệp CaCO3 (250–350 kg/1000m²) hoặc Dolomite rồi tưới ẩm nhẹ "
-                        f"để vôi thẩm thấu, nâng pH từ {ph:.2f} lên dải an toàn {ph_opt_min:.1f}–{ph_opt_max:.1f}."
-                    ),
-                )
-                add_step(
-                    "npk_lock",
-                    "KHAN_CAP",
-                    "Khẩn cấp",
-                    f"Tạm khóa toàn bộ phân NPK vô cơ cho tới khi pH >= {ph_opt_min:.1f}",
-                    "Không bón thúc phân NPK hóa học lúc này vì đất chua nặng sẽ cố định Lân, gây lãng phí và càng làm chua đất hơn.",
-                )
-                add_step(
-                    "recovery",
-                    "BOI_DUONG",
-                    "Bồi dưỡng",
-                    "Kiểm tra lại pH sau 7 ngày rồi mới bổ sung hữu cơ & Lân nung chảy",
-                    "Khi pH đã nâng lên ổn định, sử dụng phân hữu cơ vi sinh hoai mục kết hợp Lân nung chảy để tái tạo hệ đệm đất.",
-                )
+                    add_kb_step("waterlogging_before_lime")
+                add_kb_step("ph_acid_profile", {"soil_acid_type": soil_acid_type})
+                add_kb_step("npk_lock", {"lock_context": "acid_solo"})
+                add_kb_step("ph_acid_recovery")
 
             elif has_ph_alkaline:
-                primary_risk = "Đất kiềm hóa cao – Kết tủa vi lượng & cản trở sinh trưởng"
-                overall_title = "Cảnh Báo: Đất Kiềm Hóa Cao – Cần Hạ Độ Kiềm Thổ Nhưỡng"
-                overall_summary = (
-                    f"Độ pH đất đạt {ph:.2f} thuộc nhóm đất kiềm mạnh, gây kết tủa các khoáng vi lượng thiết yếu (Sắt, Kẽm, Mangan). "
-                    f"Tuyệt đối không bón thêm vôi hay tro trấu. Cần sử dụng phân bón gốc axit hóa và phân hữu cơ để kéo giảm pH về dải cân bằng."
-                )
-                crop_prerequisite_note = (
-                    f"⚠️ Điều kiện tiên quyết: pH đất kiềm cao ({ph:.2f}). "
-                    f"Cần bổ sung vi lượng chelate và hạ độ kiềm trước khi trồng các loại cây mẫn cảm."
-                )
-                add_step(
-                    "ph_correction",
-                    "KHAN_CAP",
-                    "Khẩn cấp",
-                    "Hạ độ kiềm bằng phân bón gốc Axit & Hữu cơ",
-                    "Sử dụng phân SA (Ammoni Sunfat) hoặc MAP kết hợp tưới phân hữu cơ sinh học để trung hòa môi trường kiềm.",
-                )
-                add_step(
-                    "recovery",
-                    "BOI_DUONG",
-                    "Bồi dưỡng",
-                    "Phun bổ sung vi lượng dạng Chelate qua lá",
-                    "Vì rễ khó hút vi lượng trong đất kiềm, phun vi lượng tổng hợp dạng Chelate qua tán lá để chống vàng lá gân xanh cho cây.",
-                )
-                add_step(
-                    "monitoring",
-                    "THEO_DOI",
-                    "Theo dõi",
-                    "Kiểm soát nguồn nước tưới",
-                    "Kiểm tra nguồn nước tưới giếng khoan xem có bị nhiễm vôi/nước cứng hay không để có biện pháp lắng lọc.",
-                )
+                alk_iv = analyzer.select_intervention("ph_alkaline", {**traits, "ph_context": "acute_solo"})
+                assert alk_iv is not None
+                primary_risk = format_kb_template(alk_iv["primary_risk_vi"], kb_vars_common)
+                overall_title = format_kb_template(alk_iv["overall_title_vi"], kb_vars_common)
+                overall_summary = format_kb_template(alk_iv["overall_summary_vi"], kb_vars_common)
+                crop_prerequisite_note = format_kb_template(alk_iv["crop_prerequisite_note_vi"], kb_vars_common)
+                add_kb_step("ph_alkaline", {"ph_context": "acute_solo"})
+                add_kb_step("ph_alkaline_recovery")
+                add_kb_step("ph_alkaline_monitoring")
 
             elif has_waterlogging:
-                primary_risk = "Ngập úng quá bão hòa – Nguy cơ ngạt rễ & nấm bệnh gốc"
-                overall_title = "Cảnh Báo: Đất Quá Ẩm / Ngập Úng – Ưu Tiên Thoát Nước"
-                overall_summary = (
-                    f"Độ ẩm đất đạt {moisture:.1f}% vượt xa sức chứa ẩm đồng ruộng (FC {fc:.1f}%), đẩy không khí ra khỏi mao quản đất khiến rễ bị ngạt oxy. "
-                    f"Nguy cơ bùng phát nấm Phytophthora gây thối rễ vàng lá. Cần ngưng tưới và khơi thông thoát nước ngay."
-                )
-                crop_prerequisite_note = (
-                    "⚠️ Điều kiện tiên quyết: Đất đang thừa nước/úng rễ. Cần tiêu thoát nước tốt trước khi gieo trồng."
-                )
-                add_step(
-                    "water_salinity",
-                    "KHAN_CAP",
-                    "Khẩn cấp",
-                    "Ngưng tưới hoàn toàn & Khơi thông mương rãnh",
-                    "Tạm dừng toàn bộ lịch tưới. Nạo vét rãnh thoát nước giữa các luống để hạ mực nước ngầm nhanh nhất.",
-                )
-                add_step(
-                    "monitoring",
-                    "THEO_DOI",
-                    "Theo dõi",
-                    "Phá váng mặt luống sau khi nước rút",
-                    "Xới nhẹ phá lớp váng bùn trên bề mặt để đất thông thoáng, cung cấp lại oxy cho bộ rễ thở.",
-                )
-                add_step(
-                    "recovery",
-                    "BOI_DUONG",
-                    "Bồi dưỡng",
-                    "Tưới chế phẩm sinh học Trichoderma ngừa nấm rễ",
-                    "Bổ sung nấm đối kháng Trichoderma tưới quanh vùng rễ để phòng trừ các loại nấm gây thối cổ rễ.",
-                )
+                wl_iv = analyzer.select_intervention("waterlogging", {**traits, "scope": "diagnosis"})
+                assert wl_iv is not None
+                primary_risk = format_kb_template(wl_iv["primary_risk_vi"], kb_vars_common)
+                overall_title = format_kb_template(wl_iv["overall_title_vi"], kb_vars_common)
+                overall_summary = format_kb_template(wl_iv["overall_summary_vi"], kb_vars_common)
+                crop_prerequisite_note = format_kb_template(wl_iv["crop_prerequisite_note_vi"], kb_vars_common)
+                add_kb_step("waterlogging", {"scope": "diagnosis"})
+                add_kb_step("waterlogging_monitoring")
+                add_kb_step("waterlogging_recovery")
 
             else:
                 # Sốc nhiệt nóng hoặc lạnh đơn lẻ (chọn biện pháp qua bảng Intervention theo Crop Traits)
@@ -1375,132 +1132,39 @@ class SoilAIEvaluator:
 
             action_plan = [{"step": idx, **{k: v for k, v in st.items() if k != "category"}} for idx, st in enumerate(queued_steps, start=1)]
 
-        elif (0 < ec < 250.0) and (hyd.get("sqi_score") is not None and float(hyd["sqi_score"]) >= 45.0) and soil_health_code != "KEM":
-            sqi_display = float(hyd["sqi_score"])
-            primary_risk = f"Dung dịch đất loãng ion khoáng hòa tan (EC {ec:.0f} µS/cm)"
-            risk_level = "MEDIUM"
-            overall_title = "Nền Đất Ổn Định – Dung Dịch Loãng Khoáng Hòa Tan (EC Thấp)"
-            overall_summary = (
-                f"Nền hữu cơ và cấu trúc đất tốt (SQI {sqi_display:.0f}/100, pH {ph:.2f}, độ ẩm {moisture:.1f}%), "
-                f"nhưng độ dẫn điện EC thấp ({ec:.0f} µS/cm) cho thấy nồng độ ion khoáng hòa tan hiện đang loãng. "
-                f"Cần bổ sung phân khoáng cân đối chia nhiều đợt nhỏ theo nhu cầu giai đoạn của cây."
-            )
-            action_plan = [
-                {
-                    "step": 1,
-                    "priority": "BOI_DUONG",
-                    "priority_vi": "Bồi dưỡng",
-                    "title": "Bổ sung phân khoáng cân đối chia nhiều đợt nhỏ",
-                    "detail": (
-                        f"EC dung dịch đất hiện thấp ({ec:.0f} µS/cm) trong khi nền hữu cơ vẫn tốt (SQI {sqi_display:.0f}/100). "
-                        "Bón thúc khoáng cân đối theo chu kỳ cây trồng để nâng dần EC hòa tan lên dải 500–1200 µS/cm."
-                    ),
-                },
-                {
-                    "step": 2,
-                    "priority": "THEO_DOI",
-                    "priority_vi": "Theo dõi",
-                    "title": "Kiểm tra hấp thu qua chỉ số EC & quan sát tán lá",
-                    "detail": "Sau khi bón phân, theo dõi lại EC và màu sắc tán lá thực tế để tinh chỉnh liều lượng chính xác.",
-                },
-            ]
-        elif soil_health_code == "KEM" or (0 < ec < 250.0):
-            primary_risk = "Đất nghèo ion khoáng hòa tan / Chỉ số chất lượng nền đất SQI thấp"
-            risk_level = "MEDIUM"
-            overall_title = "Đất Nghèo Độ Phì – Cần Cải Tạo Nền Hữu Cơ & Bổ Sung Khoáng"
-            overall_summary = (
-                f"Môi trường pH ({ph:.2f}) và độ ẩm ({moisture:.1f}%) trong ngưỡng an toàn, nhưng chất lượng nền đất SQI thấp "
-                f"hoặc độ dẫn điện EC thấp ({ec:.0f} µS/cm) cho thấy dung dịch đất nghèo ion khoáng hòa tan. "
-                f"Cần bồi bổ phân chuồng hoai mục và bón khoáng cân đối theo chu kỳ cây trồng."
-            )
-            crop_prerequisite_note = (
-                "💡 Khuyến nghị: Đất đang nghèo khoáng hòa tan/mùn. Nên bón lót phân hữu cơ hoai mục trước khi xuống giống."
-            )
-            action_plan = [
-                {
-                    "step": 1,
-                    "priority": "KHAN_CAP",
-                    "priority_vi": "Khẩn cấp",
-                    "title": "Bón lót phân chuồng ủ hoai & Phân vi sinh",
-                    "detail": "Bón 1–2 tấn phân chuồng hoai mục/1000m² để làm giàu mùn hữu cơ (SOC) và nâng khả năng giữ dinh dưỡng (CEC).",
-                },
-                {
-                    "step": 2,
-                    "priority": "BOI_DUONG",
-                    "priority_vi": "Bồi dưỡng",
-                    "title": "Bổ sung phân khoáng cân đối theo nhu cầu cây trồng",
-                    "detail": "Bón chia nhiều đợt nhỏ kết hợp theo dõi độ dẫn điện EC hòa tan tăng dần lên dải 500–1200 µS/cm.",
-                },
-                {
-                    "step": 3,
-                    "priority": "THEO_DOI",
-                    "priority_vi": "Theo dõi",
-                    "title": "Kiểm tra hấp thu qua chỉ số EC & quan sát lá",
-                    "detail": "Sau khi bón phân, theo dõi EC và màu sắc tán lá thực tế để điều chỉnh liều lượng chính xác.",
-                },
-            ]
-        elif soil_health_code == "TRUNG_BINH" or health_score < 75.0:
-            primary_risk = "Độ phì trung bình – Cần bổ sung hữu cơ & khoáng cân đối"
-            risk_level = "LOW"
-            overall_title = "Thổ Nhưỡng Ổn Định – Cần Bổ Sung Cân Đối Dinh Dưỡng"
-            overall_summary = (
-                f"Chất lượng đất nhìn chung ở mức ổn định (Ẩm độ {moisture:.1f}%, pH {ph:.2f}, EC {ec:.0f} µS/cm). "
-                f"Môi trường đất thích hợp cho cây trồng sinh trưởng, chỉ cần bổ sung hữu cơ và bón thúc nhẹ định kỳ."
-            )
-            action_plan = [
-                {
-                    "step": 1,
-                    "priority": "THEO_DOI",
-                    "priority_vi": "Theo dõi",
-                    "title": "Duy trì chế độ tưới tiêu theo nền đất (FC/WP)",
-                    "detail": f"Độ ẩm đất ({moisture:.1f}%) và nhiệt độ ({temperature:.1f}°C) đang trong dải thuận lợi. Tiếp tục tưới định kỳ theo nhu cầu nước của cây trồng.",
-                },
-                {
-                    "step": 2,
-                    "priority": "BOI_DUONG",
-                    "priority_vi": "Bồi dưỡng",
-                    "title": "Bón thúc dinh dưỡng & hữu cơ bổ sung",
-                    "detail": f"EC hiện tại {ec:.0f} µS/cm trong ngưỡng an toàn. Kết hợp phân hữu cơ amino acid/vi sinh và bón thúc cân đối theo giai đoạn cây.",
-                },
-                {
-                    "step": 3,
-                    "priority": "THEO_DOI",
-                    "priority_vi": "Theo dõi",
-                    "title": "Giám sát định kỳ trạng thái đất",
-                    "detail": "Theo dõi diễn biến pH, EC và độ ẩm qua các đợt đo để can thiệp kịp thời.",
-                },
-            ]
         else:
-            primary_risk = "Không có rủi ro (Thổ nhưỡng đạt chuẩn lý tưởng)"
-            risk_level = "LOW"
-            overall_title = "Thổ Nhưỡng Rất Tốt – Dải Sinh Trưởng Đạt Chuẩn Xuất Sắc"
-            overall_summary = (
-                f"Môi trường đất đạt chất lượng rất tốt với sự hài hòa giữa độ ẩm ({moisture:.1f}%), "
-                f"độ chua tối ưu (pH {ph:.2f}) và độ dẫn điện an toàn ({ec:.0f} µS/cm). "
-                f"Nền đất phì nhiêu thuận lợi cho bộ rễ phát triển mạnh mẽ."
-            )
+            sqi_display = float(hyd["sqi_score"]) if hyd.get("sqi_score") is not None else health_score
+            if (0 < ec < 250.0) and (hyd.get("sqi_score") is not None and float(hyd["sqi_score"]) >= 45.0) and soil_health_code != "KEM":
+                proto_intent = "low_ec_rich_soc"
+                proto_ctx = {**traits, "soil_fertility_state": "HIGH_SQI_LOW_EC", "soil_health_code": soil_health_code}
+            elif soil_health_code == "KEM" or (0 < ec < 250.0):
+                proto_intent = "low_sqi_poor_soc"
+                proto_ctx = {**traits, "soil_fertility_state": "LOW_SQI_POOR", "soil_health_code": soil_health_code}
+            elif soil_health_code == "TRUNG_BINH" or health_score < 75.0:
+                proto_intent = "moderate_soil"
+                proto_ctx = {**traits, "soil_fertility_state": "MODERATE", "soil_health_code": soil_health_code}
+            else:
+                proto_intent = "optimal_soil"
+                proto_ctx = {**traits, "soil_fertility_state": "GOOD", "soil_health_code": soil_health_code}
+
+            proto = analyzer.select_intervention(proto_intent, proto_ctx)
+            assert proto is not None
+            proto_vars = {**kb_vars_common, "sqi_display": sqi_display}
+            primary_risk = format_kb_template(proto["primary_risk_vi"], proto_vars)
+            risk_level = str(proto["risk_level"])
+            overall_title = format_kb_template(proto["overall_title_vi"], proto_vars)
+            overall_summary = format_kb_template(proto["overall_summary_vi"], proto_vars)
+            raw_prereq = proto.get("crop_prerequisite_note_vi")
+            crop_prerequisite_note = format_kb_template(raw_prereq, proto_vars) if raw_prereq else None
             action_plan = [
                 {
-                    "step": 1,
-                    "priority": "THEO_DOI",
-                    "priority_vi": "Theo dõi",
-                    "title": "Duy trì chế độ canh tác & tưới tiêu tối ưu",
-                    "detail": f"Các chỉ số độ ẩm ({moisture:.1f}%) và EC ({ec:.0f} µS/cm) đều rất chuẩn. Duy trì quy trình tưới tiêu nhỏ giọt tự động hiện hành.",
-                },
-                {
-                    "step": 2,
-                    "priority": "BOI_DUONG",
-                    "priority_vi": "Bồi dưỡng",
-                    "title": "Bổ sung định kỳ phân hữu cơ sinh học duy trì độ phì",
-                    "detail": "Bón dặm phân trùn quế hoặc phân hữu cơ vi sinh định kỳ để giữ gìn tầng mùn và hệ sinh thái đất màu mỡ lâu dài.",
-                },
-                {
-                    "step": 3,
-                    "priority": "THEO_DOI",
-                    "priority_vi": "Theo dõi",
-                    "title": "Tự tin triển khai các giống cây trồng năng suất cao",
-                    "detail": "Đất đã sẵn sàng cho các nhóm cây trồng khuyến nghị đạt hiệu quả kinh tế cao nhất.",
-                },
+                    "step": idx,
+                    "priority": st["priority"],
+                    "priority_vi": st["priority_vi"],
+                    "title": format_kb_template(st["title_vi"], proto_vars),
+                    "detail": format_kb_template(st["detail_vi"], proto_vars),
+                }
+                for idx, st in enumerate(proto.get("steps") or [], start=1)
             ]
 
         # Cá nhân hóa chẩn đoán & phác đồ theo Cây trồng × Giai đoạn (Tầng 3) mà không gây lặp bước hay mâu thuẫn category
@@ -1862,16 +1526,22 @@ class SoilAIEvaluator:
                 st_traits = stage_analysis.get("crop_traits") or {}
                 t_ph_min = float(stage_analysis.get("target_ph_min", 5.5))
                 t_ph_max = float(stage_analysis.get("target_ph_max", 7.0))
-                if st_traits.get("ph_group") == "acidophilic" and t_ph_min <= ph <= t_ph_max:
-                    ph_shap = next(
-                        (
-                            float(x.get("shap_value", 0.0))
-                            for x in (soil_hydraulics.get("shap_attributions") or [])
-                            if x.get("feature") == "ph_h2o"
-                        ),
-                        0.0,
-                    )
-                    sqi_for_crop = float(np.clip(sqi_for_crop + max(0.0, -ph_shap), 0.0, 100.0))
+                if st_traits.get("ph_group") == "acidophilic":
+                    ph_recovery_ratio = 0.0
+                    if t_ph_min <= ph <= t_ph_max:
+                        ph_recovery_ratio = 1.0
+                    elif (t_ph_min - 0.5) <= ph < t_ph_min:
+                        ph_recovery_ratio = max(0.0, 1.0 - (t_ph_min - ph) / 0.5)
+                    if ph_recovery_ratio > 0.0:
+                        ph_shap = next(
+                            (
+                                float(x.get("shap_value", 0.0))
+                                for x in (soil_hydraulics.get("shap_attributions") or [])
+                                if x.get("feature") == "ph_h2o"
+                            ),
+                            0.0,
+                        )
+                        sqi_for_crop = float(np.clip(sqi_for_crop + max(0.0, -ph_shap) * ph_recovery_ratio, 0.0, 100.0))
                 base_health_score = round_half_up(float(np.clip(sqi_for_crop, 0.0, 100.0)), 1)
                 health_score = round_half_up(
                     float(np.clip(min(sqi_for_crop, float(stage_analysis["stage_score"])), 0.0, 100.0)),
@@ -1945,6 +1615,60 @@ class SoilAIEvaluator:
             soil_hydraulics=soil_hydraulics,
             stage_analysis=stage_analysis,
         )
+
+        # An toàn dữ liệu Model 2A (Sensor Guard): khi phát hiện chuỗi bất thường độ tin cậy >= 85%
+        # (DRIFT_OR_STUCK_SENSOR trên batch >= 3 mẫu, hoặc IN_AIR / WATER_OR_FAULT), chèn thẻ KB bước 1 KHAN_CAP
+        # và nâng risk_level >= HIGH để ngăn tưới/bón phân tự động trên số liệu đang treo/trôi.
+        sg_meta = ai_eval_payload.get("sensor_guard") or {}
+        anom_meta = ai_eval_payload.get("anomaly_detection") or {}
+        if (
+            bool(anom_meta.get("is_anomaly"))
+            and (not bool(sg_meta.get("is_valid_soil", True)))
+            and float(sg_meta.get("confidence", 0.0)) >= 0.85
+            and int(sg_meta.get("window_size", 1)) >= 3
+        ):
+            sg_status_str = str(sg_meta.get("status") or "DRIFT_OR_STUCK_SENSOR")
+            sg_conf_pct = round_half_up(float(sg_meta.get("confidence", 0.0)) * 100.0, 1)
+            sg_note_vi = str(anom_meta.get("note") or SENSOR_GUARD_NOTES_VI.get(sg_status_str, "Bất thường tín hiệu cảm biến"))
+            sg_kb = StageAgronomyAnalyzer.get_instance().select_intervention("sensor_guard_anomaly", {})
+            if sg_kb is not None:
+                sg_vars = {
+                    "guard_status": sg_status_str,
+                    "guard_conf_pct": sg_conf_pct,
+                    "guard_note": sg_note_vi,
+                }
+                sg_step = {
+                    "step": 1,
+                    "priority": sg_kb.get("priority", "KHAN_CAP"),
+                    "priority_vi": sg_kb.get("priority_vi", "Khẩn cấp"),
+                    "title": format_kb_template(sg_kb.get("title_vi"), sg_vars),
+                    "detail": format_kb_template(sg_kb.get("detail_vi"), sg_vars),
+                }
+                renumbered_plan = [sg_step]
+                for idx, old_st in enumerate(diagnosis["action_plan"], start=2):
+                    renumbered_plan.append({**old_st, "step": idx})
+                diagnosis["action_plan"] = renumbered_plan
+                diagnosis["primary_risk"] = format_kb_template(sg_kb.get("primary_risk_vi"), sg_vars)
+                diagnosis["overall_title"] = format_kb_template(sg_kb.get("overall_title_vi"), sg_vars)
+                diagnosis["overall_summary"] = (
+                    format_kb_template(sg_kb.get("summary_prefix_vi"), sg_vars) + diagnosis["overall_summary"]
+                )
+                if diagnosis["risk_level"] not in ("HIGH", "CRITICAL"):
+                    diagnosis["risk_level"] = "HIGH"
+                diagnosis["legacy_recommendations"] = [
+                    {
+                        "category": (
+                            "Khẩn cấp"
+                            if st["priority"] == "KHAN_CAP"
+                            else ("Bồi dưỡng" if st["priority"] == "BOI_DUONG" else "Theo dõi")
+                        ),
+                        "title": st["title"],
+                        "action": st["detail"],
+                        "priority": st["priority"],
+                    }
+                    for st in diagnosis["action_plan"]
+                ]
+
         ai_eval_payload["primary_risk"] = diagnosis["primary_risk"]
         ai_eval_payload["risk_level"] = diagnosis["risk_level"]
         ai_eval_payload["overall_title"] = diagnosis["overall_title"]

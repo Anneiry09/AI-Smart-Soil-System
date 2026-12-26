@@ -1,5 +1,5 @@
 {
-  "version": "stage-agronomy-v1.2",
+  "version": "stage-agronomy-v2.0",
   "npk_disclaimer_vi": "Lưu ý phần cứng: Cảm biến đất RS485 7-in-1 giá rẻ chỉ nội suy N-P-K từ độ dẫn điện EC nên KHÔNG được dùng để chấm điểm hay cảnh báo thừa/thiếu Đạm-Lân-Kali. Hệ thống chỉ kích hoạt kiểm tra trần Đạm (N_max) khi có kết quả phân tích phòng Lab thực tế.",
   "stages": [
     {
@@ -825,6 +825,14 @@
       "ph_min": 5.5,
       "ph_max": 7.2,
       "ec_scale": 1.1,
+      "stage_overrides": {
+        "flowering": {
+          "care_focus_vi": "Giai đoạn vươn lóng – tích đường nhạy thiếu nước; giữ đủ ẩm, tăng Kali & Lân và hạn chế thừa Đạm để thân mía cứng chắc, giàu chữ đường (CCS)."
+        },
+        "fruiting": {
+          "care_focus_vi": "Duy trì đủ ẩm đều và tăng Kali (K) để tích lũy chữ đường (CCS) tối đa trong thân mía."
+        }
+      },
       "traits": {
         "water_regime": "upland_well_drained",
         "harvest_organ": "latex_bark",
@@ -917,6 +925,9 @@
       "stage_overrides": {
         "fruiting": {
           "care_focus_vi": "Giai đoạn khai thác mủ Cao su: giữ ẩm ổn định, bổ sung Kali & Magie cân đối giúp ổn định độ mủ DRC."
+        },
+        "pre_harvest": {
+          "care_focus_vi": "Duy trì ẩm ổn định bảo vệ tầng vỏ cạo, cân đối Kali (K) & Magie (Mg) và hạn chế thừa Đạm để giữ độ mủ khô (DRC) ổn định."
         }
       },
       "traits": {
@@ -951,6 +962,14 @@
       "ph_min": 4.8,
       "ph_max": 6.2,
       "ec_scale": 0.9,
+      "stage_overrides": {
+        "fruiting": {
+          "care_focus_vi": "Duy trì ẩm thoáng vùng rễ, bổ sung Kali–Trung vi lượng giúp vỏ quế dày và giàu hàm lượng tinh dầu."
+        },
+        "pre_harvest": {
+          "care_focus_vi": "Giảm tưới nhẹ và ngưng bón Đạm trước kỳ thu hoạch vỏ quế để tối ưu hàm lượng tinh dầu và hạn chế nấm gốc."
+        }
+      },
       "traits": {
         "water_regime": "upland_well_drained",
         "harvest_organ": "latex_bark",
@@ -1400,8 +1419,1054 @@
       "detail_severe_vi": "Độ dẫn điện EC = {ec:.0f} µS/cm vượt trần an toàn ({ec_max:.0f} µS/cm) cho {crop_vi}. Tưới đẫm nước ngọt chia đợt kết hợp thoát đáy để đưa EC về dưới {ec_warn:.0f} µS/cm; khi bón phân trở lại, tuyệt đối tránh phân chỉ số muối cao như KCl (Kali clorua) và ưu tiên Kali sunfat K2SO4 (SOP) hoặc phân hữu cơ sinh học.",
       "title_mild_vi": "Tưới xả loãng muối & chuyển sang nguồn phân chỉ số muối thấp (K2SO4 / SOP)",
       "detail_mild_vi": "EC = {ec:.0f} µS/cm ở mức cao đối với {crop_vi} (ngưỡng cảnh báo {ec_warn:.0f} µS/cm). Tăng lượng nước ngọt rửa muối vùng rễ và tránh dùng KCl, ưu tiên K2SO4 (SOP) để hạn chế tích tụ Cl⁻/muối."
+    },
+    "drought_diagnosis_rescue": {
+      "intent": "drought",
+      "category": "water_salinity",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "scope": [
+          "diagnosis"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Tưới cứu ẩm chia nhiều đợt nhỏ đưa độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}%",
+      "detail_vi": "Độ ẩm hiện tại {moisture:.1f}% (< điểm héo WP {wp:.1f}%). Tưới nhỏ giọt / phun sương chia nhiều đợt nhỏ trong ngày để nước ngấm sâu 20–30 cm và phục hồi sức hút rễ."
+    },
+    "drought_stage_rescue": {
+      "intent": "drought",
+      "category": "water_salinity",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "scope": [
+          "stage"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Tưới cứu ẩm đưa độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}%",
+      "detail_vi": "Nền {usda_vi_lower} hiện chỉ còn {moisture:.1f}% (dưới điểm héo {wp:.1f}%). Tưới chia nhiều đợt nhỏ đưa đất về dải mục tiêu {target_m_min:.0f}–{target_m_max:.0f}% cho giai đoạn {stage_vi}."
+    },
+    "drought_mulch_upland": {
+      "intent": "drought_mulch",
+      "category": "thermal",
+      "priority": "THEO_DOI",
+      "priority_vi": "Theo dõi",
+      "requires": {},
+      "forbidden": {
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "title_vi": "Phủ bổi rơm rạ giữ ẩm bề mặt luống",
+      "detail_vi": "Che phủ quanh gốc bằng rơm rạ mục hoặc cỏ khô để giảm bốc thoát hơi nước."
+    },
+    "drought_recovery_wait": {
+      "intent": "drought_recovery",
+      "category": "recovery",
+      "priority": "BOI_DUONG",
+      "priority_vi": "Bồi dưỡng",
+      "requires": {},
+      "forbidden": {},
+      "title_vi": "Chỉ bón phân hòa tan sau khi độ ẩm vượt ngưỡng WP và EC an toàn",
+      "detail_vi": "Hòa loãng phân tưới sau khi độ ẩm đất đã phục hồi ổn định trong vùng nước hữu hiệu và EC về ngưỡng an toàn."
+    },
+    "waterlogging_diagnosis_drain": {
+      "intent": "waterlogging",
+      "category": "water_salinity",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "scope": [
+          "diagnosis"
+        ]
+      },
+      "forbidden": {},
+      "primary_risk_vi": "Ngập úng quá bão hòa – Nguy cơ ngạt rễ & nấm bệnh gốc",
+      "overall_title_vi": "Cảnh Báo: Đất Quá Ẩm / Ngập Úng – Ưu Tiên Thoát Nước",
+      "overall_summary_vi": "Độ ẩm đất đạt {moisture:.1f}% vượt xa sức chứa ẩm đồng ruộng (FC {fc:.1f}%), đẩy không khí ra khỏi mao quản đất khiến rễ bị ngạt oxy. Nguy cơ bùng phát nấm Phytophthora gây thối rễ vàng lá. Cần ngưng tưới và khơi thông thoát nước ngay.",
+      "crop_prerequisite_note_vi": "⚠️ Điều kiện tiên quyết: Đất đang thừa nước/úng rễ. Cần tiêu thoát nước tốt trước khi gieo trồng.",
+      "title_vi": "Ngưng tưới hoàn toàn & Khơi thông mương rãnh",
+      "detail_vi": "Tạm dừng toàn bộ lịch tưới. Nạo vét rãnh thoát nước giữa các luống để hạ mực nước ngầm nhanh nhất."
+    },
+    "waterlogging_stage_drain": {
+      "intent": "waterlogging",
+      "category": "water_salinity",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "scope": [
+          "stage"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Ngưng tưới & khơi thông thoát nước vùng rễ",
+      "detail_vi": "Độ ẩm {moisture:.1f}% đang cao hơn giới hạn an toàn {target_m_max:.0f}% của {crop_vi}. Ngưng tưới ngay, tháo nước rãnh và phòng nấm Phytophthora bằng Trichoderma."
+    },
+    "waterlogging_before_lime": {
+      "intent": "waterlogging_before_lime",
+      "category": "water_salinity",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {},
+      "forbidden": {},
+      "title_vi": "Ngưng tưới & khơi thông thoát nước ngập trước khi bón vôi",
+      "detail_vi": "Độ ẩm {moisture:.1f}% đang ngập úng; cần tiêu thoát nước trước khi rải vôi khử chua."
+    },
+    "waterlogging_crust_break": {
+      "intent": "waterlogging_monitoring",
+      "category": "monitoring",
+      "priority": "THEO_DOI",
+      "priority_vi": "Theo dõi",
+      "requires": {},
+      "forbidden": {},
+      "title_vi": "Phá váng mặt luống sau khi nước rút",
+      "detail_vi": "Xới nhẹ phá lớp váng bùn trên bề mặt để đất thông thoáng, cung cấp lại oxy cho bộ rễ thở."
+    },
+    "waterlogging_trichoderma": {
+      "intent": "waterlogging_recovery",
+      "category": "recovery",
+      "priority": "BOI_DUONG",
+      "priority_vi": "Bồi dưỡng",
+      "requires": {},
+      "forbidden": {},
+      "title_vi": "Tưới chế phẩm sinh học Trichoderma ngừa nấm rễ",
+      "detail_vi": "Bổ sung nấm đối kháng Trichoderma tưới quanh vùng rễ để phòng trừ các loại nấm gây thối cổ rễ."
+    },
+    "excess_wet_fc_sensitive": {
+      "intent": "excess_wet_fc",
+      "category": "water_salinity",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "waterlogging_sensitive": [
+          true
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Khơi rãnh thoát nước & giãn tưới chống {rot_obj} (đưa ẩm về {target_m_min:.0f}–{target_m_max:.0f}%)",
+      "detail_vi": "{crop_vi} kỵ úng trong khi độ ẩm {moisture:.1f}% vượt sức chứa ẩm FC ({fc:.1f}%) trên nền {usda_vi_lower}. Khơi thông rãnh thoát nước và giãn nhịp tưới để chống {rot_obj}."
+    },
+    "excess_wet_fc_standard": {
+      "intent": "excess_wet_fc",
+      "category": "water_salinity",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {},
+      "forbidden": {
+        "waterlogging_sensitive": [
+          true
+        ]
+      },
+      "title_vi": "Giãn tưới & kiểm tra thoát nước đưa ẩm về {target_m_min:.0f}–{target_m_max:.0f}%",
+      "detail_vi": "Độ ẩm {moisture:.1f}% vượt sức chứa ẩm FC ({fc:.1f}%) trên nền {usda_vi_lower}. Giãn nhịp tưới và khơi rãnh thoát nước phòng nấm Phytophthora cho {crop_vi}."
+    },
+    "ph_acid_sulfate": {
+      "intent": "ph_acid_profile",
+      "category": "ph_correction",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "soil_acid_type": [
+          "acid_sulfate"
+        ]
+      },
+      "forbidden": {},
+      "acid_label_vi": "Đất chua phèn nặng",
+      "primary_risk_vi": "Đất chua phèn nặng – Cố định lân & khóa dinh dưỡng rễ cây",
+      "overall_title_vi": "Cảnh Báo: Đất chua phèn nặng – Khóa Bón Phân NPK & Ưu Tiên Bón Vôi",
+      "overall_summary_vi": "Độ chua đất đang ở mức báo động (pH = {ph:.2f} < {ph_acute_min:.1f}), làm giải phóng độc tố nhôm/sắt tự do (Al³⁺) và ức chế rễ. Ở mức pH này, rễ cây bị nghẹt không thể hấp thụ được phân bón NPK (lân bị cố định hoàn toàn). Tạm khóa bón phân NPK vô cơ và tập trung bón vôi nông nghiệp nâng pH lên dải {ph_opt_min:.1f}–{ph_opt_max:.1f}.",
+      "crop_prerequisite_note_vi": "⚠️ Điều kiện tiên quyết: Đất chua phèn nặng (pH = {ph:.2f}). Cần bón vôi nâng pH lên tối thiểu {ph_opt_min:.1f} và KHÔNG bón thúc phân hóa học NPK trước khi cải tạo pH.",
+      "title_vi": "Bón vôi bột nông nghiệp khử chua & Tưới ẩm hòa tan vôi",
+      "detail_vi": "Rải đều vôi nông nghiệp CaCO3 (250–350 kg/1000m²) hoặc Dolomite rồi tưới ẩm nhẹ để vôi thẩm thấu, nâng pH từ {ph:.2f} lên dải an toàn {ph_opt_min:.1f}–{ph_opt_max:.1f}."
+    },
+    "ph_acid_upland": {
+      "intent": "ph_acid_profile",
+      "category": "ph_correction",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "soil_acid_type": [
+          "upland_acid"
+        ]
+      },
+      "forbidden": {},
+      "acid_label_vi": "Đất chua nặng (ngộ độc Al³⁺ & cố định Lân)",
+      "primary_risk_vi": "Đất chua nặng (ngộ độc Al³⁺ & cố định Lân) – Cố định lân & khóa dinh dưỡng rễ cây",
+      "overall_title_vi": "Cảnh Báo: Đất chua nặng (ngộ độc Al³⁺ & cố định Lân) – Khóa Bón Phân NPK & Ưu Tiên Bón Vôi",
+      "overall_summary_vi": "Độ chua đất đang ở mức báo động (pH = {ph:.2f} < {ph_acute_min:.1f}), làm giải phóng độc tố nhôm/sắt tự do (Al³⁺) và ức chế rễ. Ở mức pH này, rễ cây bị nghẹt không thể hấp thụ được phân bón NPK (lân bị cố định hoàn toàn). Tạm khóa bón phân NPK vô cơ và tập trung bón vôi nông nghiệp nâng pH lên dải {ph_opt_min:.1f}–{ph_opt_max:.1f}.",
+      "crop_prerequisite_note_vi": "⚠️ Điều kiện tiên quyết: Đất chua nặng (ngộ độc Al³⁺ & cố định Lân) (pH = {ph:.2f}). Cần bón vôi nâng pH lên tối thiểu {ph_opt_min:.1f} và KHÔNG bón thúc phân hóa học NPK trước khi cải tạo pH.",
+      "title_vi": "Bón vôi bột nông nghiệp khử chua & Tưới ẩm hòa tan vôi",
+      "detail_vi": "Rải đều vôi nông nghiệp CaCO3 (250–350 kg/1000m²) hoặc Dolomite rồi tưới ẩm nhẹ để vôi thẩm thấu, nâng pH từ {ph:.2f} lên dải an toàn {ph_opt_min:.1f}–{ph_opt_max:.1f}."
+    },
+    "ph_acid_after_wet_salinity": {
+      "intent": "ph_acid_correction",
+      "category": "ph_correction",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "ph_context": [
+          "after_wet_salinity"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Bón vôi nông nghiệp nâng pH lên {ph_opt_min:.1f}–{ph_opt_max:.1f} sau khi hạ áp lực muối",
+      "detail_vi": "Sau khi nước ngập rút và áp lực muối giảm, rải vôi CaCO3 (250–350 kg/1000m²) hoặc Dolomite khử chua từ pH {ph:.2f} lên {ph_opt_min:.1f}–{ph_opt_max:.1f}."
+    },
+    "ph_acid_with_drought": {
+      "intent": "ph_acid_correction",
+      "category": "ph_correction",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "ph_context": [
+          "with_drought"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Bón vôi bột nông nghiệp khử chua nâng pH lên {ph_opt_min:.1f}–{ph_opt_max:.1f}",
+      "detail_vi": "Rải vôi CaCO3 hoặc Dolomite kết hợp đợt tưới ẩm để vôi hòa tan, nâng pH từ {ph:.2f}."
+    },
+    "ph_acid_after_salinity": {
+      "intent": "ph_acid_correction",
+      "category": "ph_correction",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "ph_context": [
+          "after_salinity"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Bón vôi nâng pH lên {ph_opt_min:.1f}–{ph_opt_max:.1f} sau khi rửa mặn",
+      "detail_vi": "Sau khi xả muối, bón vôi CaCO3/Dolomite khử chua từ pH {ph:.2f}."
+    },
+    "ph_acid_mild_stage": {
+      "intent": "ph_acid_correction",
+      "category": "ph_correction",
+      "priority": "BOI_DUONG",
+      "priority_vi": "Cải tạo",
+      "requires": {
+        "ph_context": [
+          "mild_stage"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Cân chỉnh pH lên {ph_min:.1f}–{ph_max:.1f} cho {crop_vi}",
+      "detail_vi": "Đất hơi chua (pH {ph:.2f} < {ph_min:.1f}). Bổ sung vôi Dolomite liều nhẹ hoặc hữu cơ giàu Canxi–Magie (tránh trộn chung lúc bón phân đạm/lân)."
+    },
+    "ph_acid_recovery": {
+      "intent": "ph_acid_recovery",
+      "category": "recovery",
+      "priority": "BOI_DUONG",
+      "priority_vi": "Bồi dưỡng",
+      "requires": {},
+      "forbidden": {},
+      "title_vi": "Kiểm tra lại pH sau 7 ngày rồi mới bổ sung hữu cơ & Lân nung chảy",
+      "detail_vi": "Khi pH đã nâng lên ổn định, sử dụng phân hữu cơ vi sinh hoai mục kết hợp Lân nung chảy để tái tạo hệ đệm đất."
+    },
+    "ph_alkaline": {
+      "intent": "ph_alkaline",
+      "category": "ph_correction",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "ph_context": [
+          "acute_solo"
+        ]
+      },
+      "forbidden": {},
+      "primary_risk_vi": "Đất kiềm hóa cao – Kết tủa vi lượng & cản trở sinh trưởng",
+      "overall_title_vi": "Cảnh Báo: Đất Kiềm Hóa Cao – Cần Hạ Độ Kiềm Thổ Nhưỡng",
+      "overall_summary_vi": "Độ pH đất đạt {ph:.2f} thuộc nhóm đất kiềm mạnh, gây kết tủa các khoáng vi lượng thiết yếu (Sắt, Kẽm, Mangan). Tuyệt đối không bón thêm vôi hay tro trấu. Cần sử dụng phân bón gốc axit hóa và phân hữu cơ để kéo giảm pH về dải cân bằng.",
+      "crop_prerequisite_note_vi": "⚠️ Điều kiện tiên quyết: pH đất kiềm cao ({ph:.2f}). Cần bổ sung vi lượng chelate và hạ độ kiềm trước khi trồng các loại cây mẫn cảm.",
+      "title_vi": "Hạ độ kiềm bằng phân bón gốc Axit & Hữu cơ",
+      "detail_vi": "Sử dụng phân SA (Ammoni Sunfat) hoặc MAP kết hợp tưới phân hữu cơ sinh học để trung hòa môi trường kiềm."
+    },
+    "ph_alkaline_after_wet_salinity": {
+      "intent": "ph_alkaline",
+      "category": "ph_correction",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "ph_context": [
+          "after_wet_salinity"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Hạ độ kiềm bằng phân gốc Axit & Hữu cơ (không bón vôi)",
+      "detail_vi": "pH {ph:.2f} đang kiềm cao; dùng hữu cơ sinh học hoặc phân gốc axit sau khi xả mặn."
+    },
+    "ph_alkaline_with_drought": {
+      "intent": "ph_alkaline",
+      "category": "ph_correction",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "ph_context": [
+          "with_drought"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Hạ độ kiềm bằng phân gốc Axit & Hữu cơ (không bón vôi)",
+      "detail_vi": "Dùng SA hoặc MAP kết hợp hữu cơ sinh học trung hòa kiềm từ pH {ph:.2f}."
+    },
+    "ph_alkaline_after_salinity": {
+      "intent": "ph_alkaline",
+      "category": "ph_correction",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "ph_context": [
+          "after_salinity"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Hạ độ kiềm bằng hữu cơ & phân gốc Axit sau khi xả mặn",
+      "detail_vi": "pH {ph:.2f} kiềm cao; không bón vôi, dùng hữu cơ sinh học để trung hòa."
+    },
+    "ph_alkaline_chelate": {
+      "intent": "ph_alkaline_recovery",
+      "category": "recovery",
+      "priority": "BOI_DUONG",
+      "priority_vi": "Bồi dưỡng",
+      "requires": {},
+      "forbidden": {},
+      "title_vi": "Phun bổ sung vi lượng dạng Chelate qua lá",
+      "detail_vi": "Vì rễ khó hút vi lượng trong đất kiềm, phun vi lượng tổng hợp dạng Chelate qua tán lá để chống vàng lá gân xanh cho cây."
+    },
+    "ph_alkaline_water_check": {
+      "intent": "ph_alkaline_monitoring",
+      "category": "monitoring",
+      "priority": "THEO_DOI",
+      "priority_vi": "Theo dõi",
+      "requires": {},
+      "forbidden": {},
+      "title_vi": "Kiểm soát nguồn nước tưới",
+      "detail_vi": "Kiểm tra nguồn nước tưới giếng khoan xem có bị nhiễm vôi/nước cứng hay không để có biện pháp lắng lọc."
+    },
+    "npk_lock_acid_saline": {
+      "intent": "npk_lock",
+      "category": "npk_lock",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "lock_context": [
+          "acid_saline"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Tạm ngưng & khóa toàn bộ phân vô cơ / NPK tan nhanh",
+      "detail_vi": "Không bón Urê, NPK hay phân hóa học lúc này vì vừa làm tăng áp suất muối cháy rễ vừa bị cố định Lân trong đất chua nặng."
+    },
+    "npk_lock_wet_saline_upland": {
+      "intent": "npk_lock",
+      "category": "npk_lock",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "lock_context": [
+          "wet_saline"
+        ]
+      },
+      "forbidden": {
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "title_vi": "Tạm ngưng toàn bộ phân vô cơ & khoáng tan nhanh (tránh KCl, ưu tiên K2SO4 / SOP)",
+      "detail_vi": "Ngưng bón mọi loại phân hóa học tan nhanh để tránh cộng hưởng sốc muối cháy rễ; khi EC ổn định trở lại, tránh phân chỉ số muối cao (KCl) và ưu tiên K2SO4 (SOP)."
+    },
+    "npk_lock_wet_saline_paddy": {
+      "intent": "npk_lock",
+      "category": "npk_lock",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "lock_context": [
+          "wet_saline"
+        ],
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Tạm ngưng toàn bộ phân vô cơ & khoáng tan nhanh",
+      "detail_vi": "Ngưng bón mọi loại phân hóa học tan nhanh để tránh cộng hưởng sốc muối cháy rễ."
+    },
+    "npk_lock_drought_saline_upland": {
+      "intent": "npk_lock",
+      "category": "npk_lock",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "lock_context": [
+          "drought_saline"
+        ]
+      },
+      "forbidden": {
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "title_vi": "Ngưng phân hóa học & rửa loãng hạ EC < {ec_warn:.0f} µS/cm (tránh KCl, ưu tiên K2SO4 / SOP)",
+      "detail_vi": "EC hiện tại {ec:.0f} µS/cm vượt trần an toàn ({ec_limit:.0f} µS/cm) trong khi đất đang rất khô. Tuyệt đối ngưng mọi phân hóa học tan nhanh, dùng nước ngọt pha loãng muối vùng rễ; khi bón phân trở lại, tránh phân chỉ số muối cao như KCl (Kali clorua) và ưu tiên Kali sunfat K2SO4 (SOP)."
+    },
+    "npk_lock_drought_saline_paddy": {
+      "intent": "npk_lock",
+      "category": "npk_lock",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "lock_context": [
+          "drought_saline"
+        ],
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Ngưng phân vô cơ & xả nước ngọt rửa mặn (ECw < 2000 µS/cm), bón gypsum & ưu tiên giống OM5451",
+      "detail_vi": "EC hiện tại {ec:.0f} µS/cm vượt trần an toàn ({ec_limit:.0f} µS/cm). Ngưng phân hóa học tan nhanh, dẫn nước ngọt ECw < 2000 µS/cm rửa mặn kết hợp thạch cao (gypsum) và ưu tiên giống chịu mặn OM5451."
+    },
+    "npk_lock_drought_excess": {
+      "intent": "npk_lock",
+      "category": "npk_lock",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "lock_context": [
+          "drought_npk_excess"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Ngưng phân hóa học & tưới loãng hạ EC dưới {ec_warn:.0f} µS/cm",
+      "detail_vi": "EC hiện tại {ec:.0f} µS/cm vượt trần an toàn ({ec_limit:.0f} µS/cm) trong khi đất đang rất khô. Tuyệt đối ngưng mọi phân hóa học tan nhanh và dùng nước ngọt pha loãng muối vùng rễ."
+    },
+    "npk_lock_saline_solo_upland": {
+      "intent": "npk_lock",
+      "category": "npk_lock",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "lock_context": [
+          "saline_solo"
+        ]
+      },
+      "forbidden": {
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "title_vi": "Tạm ngưng toàn bộ phân vô cơ & khoáng tan nhanh",
+      "detail_vi": "Tuyệt đối không bón Urê, NPK hay phân chỉ số muối cao (KCl) vì sẽ làm tăng nồng độ ion muối gây cháy rễ; khi EC ổn định trở lại, ưu tiên phân chỉ số muối thấp như K2SO4 (SOP)."
+    },
+    "npk_lock_saline_solo_paddy": {
+      "intent": "npk_lock",
+      "category": "npk_lock",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "lock_context": [
+          "saline_solo"
+        ],
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Tạm ngưng toàn bộ phân vô cơ & khoáng tan nhanh",
+      "detail_vi": "Tuyệt đối ngưng bón phân vô cơ tan nhanh khi ruộng đang nhiễm mặn để tránh cháy rễ non và sốc thẩm thấu."
+    },
+    "npk_lock_acid_solo": {
+      "intent": "npk_lock",
+      "category": "npk_lock",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "lock_context": [
+          "acid_solo"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Tạm khóa toàn bộ phân NPK vô cơ cho tới khi pH >= {ph_opt_min:.1f}",
+      "detail_vi": "Không bón thúc phân NPK hóa học lúc này vì đất chua nặng sẽ cố định Lân, gây lãng phí và càng làm chua đất hơn."
+    },
+    "salinity_acid_wet_drain": {
+      "intent": "salinity_wet_drain",
+      "category": "water_salinity",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "has_ph_acid": [
+          true
+        ]
+      },
+      "forbidden": {},
+      "primary_risk_vi": "Đa hiểm họa: Phèn nặng (pH {ph:.2f}) + Nhiễm mặn (EC {ec:.0f} µS/cm) & Ẩm cao ({moisture:.1f}%)",
+      "overall_title_vi": "Cảnh Báo Khẩn: Đất Chua Phèn Nặng Kèm Nhiễm Mặn – Xả Mặn/Ém Phèn & Khóa Phân NPK",
+      "overall_summary_vi": "Đất đang chịu đa hiểm họa đồng thời: độ chua phèn nặng (pH = {ph:.2f} < {ph_acute_min:.1f}), nhiễm mặn vượt trần chịu đựng (EC = {ec:.0f} >= {ec_limit:.0f} µS/cm) và độ ẩm cao ({moisture:.1f}% > FC {fc:.1f}%). Bắt buộc khơi thông thoát nước và xả rửa mặn/ém phèn theo đợt ngắn trước, khóa hoàn toàn phân vô cơ rồi mới bón vôi nâng pH lên {ph_opt_min:.1f}–{ph_opt_max:.1f}.",
+      "crop_prerequisite_note_vi": "⚠️ Điều kiện tiên quyết: Đất vừa chua phèn nặng (pH {ph:.2f}) vừa nhiễm mặn (EC {ec:.0f} µS/cm). Phải tiêu thoát nước ngập, xả mặn đưa EC < {ec_warn:.0f} µS/cm và nâng pH >= {ph_opt_min:.1f} trước khi bón phân hay canh tác.",
+      "title_vi": "Khơi thông thoát nước ngập & tưới xả loãng mặn / ém phèn theo đợt ngắn",
+      "detail_vi": "Độ ẩm đang cao ({moisture:.1f}% > FC {fc:.1f}%) kèm EC {ec:.0f} µS/cm và pH {ph:.2f}. Khơi thông mương thoát nước ngập trước, sau đó xả rửa mặn/ém phèn từng đợt ngắn bằng nước ngọt có kiểm soát tiêu thoát để hạ EC dưới {ec_warn:.0f} µS/cm."
+    },
+    "salinity_wet_drain": {
+      "intent": "salinity_wet_drain",
+      "category": "water_salinity",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {
+        "has_ph_acid": [
+          false
+        ]
+      },
+      "forbidden": {},
+      "primary_risk_vi": "Đa hiểm họa: Nhiễm mặn (EC {ec:.0f} µS/cm) kèm Dư ẩm / Ngập úng ({moisture:.1f}%)",
+      "overall_title_vi": "Cảnh Báo Khẩn: Đất Nhiễm Mặn Kèm Ngập Úng – Thoát Nước & Xả Mặn Có Kiểm Soát",
+      "overall_summary_vi": "Đất vừa nhiễm mặn (EC = {ec:.0f} >= {ec_limit:.0f} µS/cm) vừa quá ẩm/ngập úng ({moisture:.1f}% > FC {fc:.1f}%). Cần khơi thông mương thoát nước ngập trước rồi xả rửa mặn từng đợt ngắn có kiểm soát tiêu thoát để tránh ngạt rễ.",
+      "crop_prerequisite_note_vi": "⚠️ Điều kiện tiên quyết: Đất nhiễm mặn (EC {ec:.0f} µS/cm) kèm ngập úng ({moisture:.1f}%). Phải tiêu thoát nước ngập và xả mặn hạ EC < {ec_warn:.0f} µS/cm trước khi bón phân.",
+      "title_vi": "Khơi thông mương thoát nước ngập trước, sau đó xả rửa mặn từng đợt ngắn",
+      "detail_vi": "Tránh tưới đẫm liên tục khi đất đang bão hòa ({moisture:.1f}%). Mở rãnh tiêu thoát nước ngập trước, sau đó rửa mặn theo từng đợt ngắn bằng nước ngọt có thoát đáy để hạ EC từ {ec:.0f} xuống < {ec_warn:.0f} µS/cm."
+    },
+    "salinity_acid_wet_monitor": {
+      "intent": "salinity_monitoring",
+      "category": "monitoring",
+      "priority": "THEO_DOI",
+      "priority_vi": "Theo dõi",
+      "requires": {
+        "monitor_context": [
+          "acid_wet_salinity"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Đo lại pH & EC sau 5–7 ngày (mục tiêu pH >= {ph_opt_min:.1f}, EC < {ec_warn:.0f} µS/cm)",
+      "detail_vi": "Chỉ bón hữu cơ vi sinh và Lân nung chảy khi cả pH lẫn EC đã về ngưỡng an toàn."
+    },
+    "salinity_wet_monitor": {
+      "intent": "salinity_monitoring",
+      "category": "monitoring",
+      "priority": "THEO_DOI",
+      "priority_vi": "Theo dõi",
+      "requires": {
+        "monitor_context": [
+          "wet_salinity"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Kiểm tra lại EC (< {ec_warn:.0f} µS/cm) & phòng nấm rễ Trichoderma",
+      "detail_vi": "Theo dõi EC giảm về mức an toàn và tưới nấm đối kháng Trichoderma ngừa thối rễ sau úng."
+    },
+    "salinity_solo_monitor": {
+      "intent": "salinity_monitoring",
+      "category": "monitoring",
+      "priority": "THEO_DOI",
+      "priority_vi": "Theo dõi",
+      "requires": {
+        "monitor_context": [
+          "salinity_solo"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Kiểm tra hạ chỉ số EC mục tiêu (< {ec_warn:.0f} µS/cm)",
+      "detail_vi": "Đo lại cảm biến sau các lần xả nước; chỉ bón phân trở lại khi EC ổn định dưới {ec_warn:.0f} µS/cm."
+    },
+    "salinity_solo_recovery": {
+      "intent": "salinity_recovery",
+      "category": "recovery",
+      "priority": "BOI_DUONG",
+      "priority_vi": "Bồi dưỡng",
+      "requires": {},
+      "forbidden": {},
+      "title_vi": "Tái tạo sinh học bằng Axit Humic & Phân hữu cơ vi sinh",
+      "detail_vi": "Sau khi xả mặn thành công, tưới Axit Humic/Fulvic và hữu cơ vi sinh phục hồi rễ tơ."
+    },
+    "low_ec_rich_soc": {
+      "intent": "low_ec_rich_soc",
+      "category": "fertility",
+      "risk_level": "MEDIUM",
+      "requires": {
+        "soil_fertility_state": [
+          "HIGH_SQI_LOW_EC"
+        ]
+      },
+      "forbidden": {
+        "soil_health_code": [
+          "KEM"
+        ]
+      },
+      "primary_risk_vi": "Dung dịch đất loãng ion khoáng hòa tan (EC {ec:.0f} µS/cm)",
+      "overall_title_vi": "Nền Đất Ổn Định – Dung Dịch Loãng Khoáng Hòa Tan (EC Thấp)",
+      "overall_summary_vi": "Nền hữu cơ và cấu trúc đất tốt (SQI {sqi_display:.0f}/100, pH {ph:.2f}, độ ẩm {moisture:.1f}%), nhưng độ dẫn điện EC thấp ({ec:.0f} µS/cm) cho thấy nồng độ ion khoáng hòa tan hiện đang loãng. Cần bổ sung phân khoáng cân đối chia nhiều đợt nhỏ theo nhu cầu giai đoạn của cây.",
+      "crop_prerequisite_note_vi": null,
+      "steps": [
+        {
+          "priority": "BOI_DUONG",
+          "priority_vi": "Bồi dưỡng",
+          "title_vi": "Bổ sung phân khoáng cân đối chia nhiều đợt nhỏ",
+          "detail_vi": "EC dung dịch đất hiện thấp ({ec:.0f} µS/cm) trong khi nền hữu cơ vẫn tốt (SQI {sqi_display:.0f}/100). Bón thúc khoáng cân đối theo chu kỳ cây trồng để nâng dần EC hòa tan lên dải 500–1200 µS/cm."
+        },
+        {
+          "priority": "THEO_DOI",
+          "priority_vi": "Theo dõi",
+          "title_vi": "Kiểm tra hấp thu qua chỉ số EC & quan sát tán lá",
+          "detail_vi": "Sau khi bón phân, theo dõi lại EC và màu sắc tán lá thực tế để tinh chỉnh liều lượng chính xác."
+        }
+      ]
+    },
+    "low_sqi_poor_soc": {
+      "intent": "low_sqi_poor_soc",
+      "category": "fertility",
+      "risk_level": "MEDIUM",
+      "requires": {},
+      "forbidden": {},
+      "primary_risk_vi": "Đất nghèo ion khoáng hòa tan / Chỉ số chất lượng nền đất SQI thấp",
+      "overall_title_vi": "Đất Nghèo Độ Phì – Cần Cải Tạo Nền Hữu Cơ & Bổ Sung Khoáng",
+      "overall_summary_vi": "Môi trường pH ({ph:.2f}) và độ ẩm ({moisture:.1f}%) trong ngưỡng an toàn, nhưng chất lượng nền đất SQI thấp hoặc độ dẫn điện EC thấp ({ec:.0f} µS/cm) cho thấy dung dịch đất nghèo ion khoáng hòa tan. Cần bồi bổ phân chuồng hoai mục và bón khoáng cân đối theo chu kỳ cây trồng.",
+      "crop_prerequisite_note_vi": "💡 Khuyến nghị: Đất đang nghèo khoáng hòa tan/mùn. Nên bón lót phân hữu cơ hoai mục trước khi xuống giống.",
+      "steps": [
+        {
+          "priority": "KHAN_CAP",
+          "priority_vi": "Khẩn cấp",
+          "title_vi": "Bón lót phân chuồng ủ hoai & Phân vi sinh",
+          "detail_vi": "Bón 1–2 tấn phân chuồng hoai mục/1000m² để làm giàu mùn hữu cơ (SOC) và nâng khả năng giữ dinh dưỡng (CEC)."
+        },
+        {
+          "priority": "BOI_DUONG",
+          "priority_vi": "Bồi dưỡng",
+          "title_vi": "Bổ sung phân khoáng cân đối theo nhu cầu cây trồng",
+          "detail_vi": "Bón chia nhiều đợt nhỏ kết hợp theo dõi độ dẫn điện EC hòa tan tăng dần lên dải 500–1200 µS/cm."
+        },
+        {
+          "priority": "THEO_DOI",
+          "priority_vi": "Theo dõi",
+          "title_vi": "Kiểm tra hấp thu qua chỉ số EC & quan sát lá",
+          "detail_vi": "Sau khi bón phân, theo dõi EC và màu sắc tán lá thực tế để điều chỉnh liều lượng chính xác."
+        }
+      ]
+    },
+    "moderate_soil_protocol": {
+      "intent": "moderate_soil",
+      "category": "fertility",
+      "risk_level": "LOW",
+      "requires": {},
+      "forbidden": {},
+      "primary_risk_vi": "Độ phì trung bình – Cần bổ sung hữu cơ & khoáng cân đối",
+      "overall_title_vi": "Thổ Nhưỡng Ổn Định – Cần Bổ Sung Cân Đối Dinh Dưỡng",
+      "overall_summary_vi": "Chất lượng đất nhìn chung ở mức ổn định (Ẩm độ {moisture:.1f}%, pH {ph:.2f}, EC {ec:.0f} µS/cm). Môi trường đất thích hợp cho cây trồng sinh trưởng, chỉ cần bổ sung hữu cơ và bón thúc nhẹ định kỳ.",
+      "crop_prerequisite_note_vi": null,
+      "steps": [
+        {
+          "priority": "THEO_DOI",
+          "priority_vi": "Theo dõi",
+          "title_vi": "Duy trì chế độ tưới tiêu theo nền đất (FC/WP)",
+          "detail_vi": "Độ ẩm đất ({moisture:.1f}%) và nhiệt độ ({temperature:.1f}°C) đang trong dải thuận lợi. Tiếp tục tưới định kỳ theo nhu cầu nước của cây trồng."
+        },
+        {
+          "priority": "BOI_DUONG",
+          "priority_vi": "Bồi dưỡng",
+          "title_vi": "Bón thúc dinh dưỡng & hữu cơ bổ sung",
+          "detail_vi": "EC hiện tại {ec:.0f} µS/cm trong ngưỡng an toàn. Kết hợp phân hữu cơ amino acid/vi sinh và bón thúc cân đối theo giai đoạn cây."
+        },
+        {
+          "priority": "THEO_DOI",
+          "priority_vi": "Theo dõi",
+          "title_vi": "Giám sát định kỳ trạng thái đất",
+          "detail_vi": "Theo dõi diễn biến pH, EC và độ ẩm qua các đợt đo để can thiệp kịp thời."
+        }
+      ]
+    },
+    "optimal_soil_protocol": {
+      "intent": "optimal_soil",
+      "category": "fertility",
+      "risk_level": "LOW",
+      "requires": {},
+      "forbidden": {},
+      "primary_risk_vi": "Không có rủi ro (Thổ nhưỡng đạt chuẩn lý tưởng)",
+      "overall_title_vi": "Thổ Nhưỡng Rất Tốt – Dải Sinh Trưởng Đạt Chuẩn Xuất Sắc",
+      "overall_summary_vi": "Môi trường đất đạt chất lượng rất tốt với sự hài hòa giữa độ ẩm ({moisture:.1f}%), độ chua tối ưu (pH {ph:.2f}) và độ dẫn điện an toàn ({ec:.0f} µS/cm). Nền đất phì nhiêu thuận lợi cho bộ rễ phát triển mạnh mẽ.",
+      "crop_prerequisite_note_vi": null,
+      "steps": [
+        {
+          "priority": "THEO_DOI",
+          "priority_vi": "Theo dõi",
+          "title_vi": "Duy trì chế độ canh tác & tưới tiêu tối ưu",
+          "detail_vi": "Các chỉ số độ ẩm ({moisture:.1f}%) và EC ({ec:.0f} µS/cm) đều rất chuẩn. Duy trì quy trình tưới tiêu nhỏ giọt tự động hiện hành."
+        },
+        {
+          "priority": "BOI_DUONG",
+          "priority_vi": "Bồi dưỡng",
+          "title_vi": "Bổ sung định kỳ phân hữu cơ sinh học duy trì độ phì",
+          "detail_vi": "Bón dặm phân trùn quế hoặc phân hữu cơ vi sinh định kỳ để giữ gìn tầng mùn và hệ sinh thái đất màu mỡ lâu dài."
+        },
+        {
+          "priority": "THEO_DOI",
+          "priority_vi": "Theo dõi",
+          "title_vi": "Tự tin triển khai các giống cây trồng năng suất cao",
+          "detail_vi": "Đất đã sẵn sàng cho các nhóm cây trồng khuyến nghị đạt hiệu quả kinh tế cao nhất."
+        }
+      ]
+    },
+    "pre_harvest_moisture_sweet_fruit": {
+      "intent": "pre_harvest_moisture",
+      "category": "water_salinity",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "harvest_organ": [
+          "sweet_fruit"
+        ]
+      },
+      "forbidden": {},
+      "warning_vi": "Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) có thể làm giảm độ ngọt/chất khô hoặc nứt trái.",
+      "title_vi": "Giảm lượng tưới trước thu hoạch",
+      "detail_vi": "Hạ dần độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}% giúp trái săn chắc, ngọt và bảo quản lâu hơn."
+    },
+    "pre_harvest_moisture_leaf_bud": {
+      "intent": "pre_harvest_moisture",
+      "category": "water_salinity",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "harvest_organ": [
+          "leaf_bud"
+        ]
+      },
+      "forbidden": {},
+      "warning_vi": "Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) làm giảm hương vị búp/lá và dễ gây úng thối rễ.",
+      "title_vi": "Giảm lượng tưới trước thu hoạch",
+      "detail_vi": "Hạ dần độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}% để vùng rễ thoáng, giữ chất lượng búp/lá khô ráo và hương vị đậm."
+    },
+    "pre_harvest_moisture_grain_seed": {
+      "intent": "pre_harvest_moisture",
+      "category": "water_salinity",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "harvest_organ": [
+          "grain_seed"
+        ]
+      },
+      "forbidden": {},
+      "warning_vi": "Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) dễ gây đổ ngã, chậm chín và tăng tỷ lệ ẩm mốc hạt.",
+      "title_vi": "Giảm lượng tưới trước thu hoạch",
+      "detail_vi": "Rút nước/giảm tưới về {target_m_min:.0f}–{target_m_max:.0f}% giúp đất khô ráo, hạt chắc đều và thuận tiện thu hoạch."
+    },
+    "pre_harvest_moisture_root_tuber": {
+      "intent": "pre_harvest_moisture",
+      "category": "water_salinity",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "harvest_organ": [
+          "root_tuber"
+        ]
+      },
+      "forbidden": {},
+      "warning_vi": "Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) làm giảm tích lũy tinh bột và tăng nguy cơ thối củ.",
+      "title_vi": "Giảm lượng tưới trước thu hoạch",
+      "detail_vi": "Hạ dần độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}% giúp củ ráo vỏ, chắc tinh bột và bảo quản tốt hơn."
+    },
+    "pre_harvest_moisture_latex_bark": {
+      "intent": "pre_harvest_moisture",
+      "category": "water_salinity",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "harvest_organ": [
+          "latex_bark"
+        ]
+      },
+      "forbidden": {},
+      "warning_vi": "Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) làm loãng chất lượng mủ/hoạt chất vỏ và dễ nấm gốc.",
+      "title_vi": "Giảm lượng tưới trước thu hoạch",
+      "detail_vi": "Giữ mặt đất thoáng ở mức {target_m_min:.0f}–{target_m_max:.0f}% để ổn định chất lượng mủ/vỏ và bảo vệ rễ."
+    },
+    "pre_harvest_moisture_spice_pod": {
+      "intent": "pre_harvest_moisture",
+      "category": "water_salinity",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {},
+      "forbidden": {
+        "harvest_organ": [
+          "sweet_fruit",
+          "leaf_bud",
+          "grain_seed",
+          "root_tuber",
+          "latex_bark"
+        ]
+      },
+      "warning_vi": "Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) dễ gây thối quả/chùm và giảm hàm lượng tinh dầu gia vị.",
+      "title_vi": "Giảm lượng tưới trước thu hoạch",
+      "detail_vi": "Giảm tưới về {target_m_min:.0f}–{target_m_max:.0f}% để giữ vùng rễ thoáng và nâng chất lượng nông sản."
+    },
+    "pre_harvest_high_n_root_tuber": {
+      "intent": "pre_harvest_high_n",
+      "category": "npk_excess",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "harvest_organ": [
+          "root_tuber"
+        ]
+      },
+      "forbidden": {},
+      "note_vi": "Hàm lượng Đạm phòng Lab cao (N = {n_val:.0f} > trần {n_max:.0f} mg/kg) gần thu hoạch — ngưng hoàn toàn phân bón hóa học để tránh bật chồi lá non làm tiêu hao tinh bột trong củ.",
+      "title_vi": "Ngưng hoàn toàn phân bón hóa học trước thu hoạch",
+      "detail_vi": "Cắt nước và ngưng hoàn toàn phân Đạm cùng mọi loại phân bón hóa học trước thu hoạch để tránh bật chồi lá non làm tiêu hao tinh bột trong củ."
+    },
+    "pre_harvest_high_n_leaf_bud": {
+      "intent": "pre_harvest_high_n",
+      "category": "npk_excess",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "harvest_organ": [
+          "leaf_bud"
+        ]
+      },
+      "forbidden": {},
+      "note_vi": "Hàm lượng Đạm phòng Lab cao (N = {n_val:.0f} > trần {n_max:.0f} mg/kg) gần thu hoạch — ngưng bón Đạm hoàn toàn để tránh tồn dư nitrat và giữ hương vị búp/lá.",
+      "title_vi": "Ngưng bón Đạm hoàn toàn trước thu hoạch",
+      "detail_vi": "Không bón thêm Đạm hay phân hóa học sát ngày thu hoạch để tránh tồn dư nitrat và đảm bảo thời gian cách ly."
+    },
+    "pre_harvest_high_n_sweet_fruit": {
+      "intent": "pre_harvest_high_n",
+      "category": "npk_excess",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "harvest_organ": [
+          "sweet_fruit"
+        ]
+      },
+      "forbidden": {},
+      "note_vi": "Hàm lượng Đạm phòng Lab cao (N = {n_val:.0f} > trần {n_max:.0f} mg/kg) gần thu hoạch — ngưng bón Đạm hoàn toàn để tránh giảm độ ngọt và tồn dư nitrat.",
+      "title_vi": "Ngưng bón Đạm hoàn toàn trước thu hoạch",
+      "detail_vi": "Không bón thêm Đạm, duy trì Kali sạch (nếu còn đủ thời gian cách ly) để tăng chất lượng trái."
+    },
+    "pre_harvest_high_n_latex_bark": {
+      "intent": "pre_harvest_high_n",
+      "category": "npk_excess",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "harvest_organ": [
+          "latex_bark"
+        ]
+      },
+      "forbidden": {},
+      "note_vi": "Hàm lượng Đạm phòng Lab cao (N = {n_val:.0f} > trần {n_max:.0f} mg/kg) sát kỳ khai thác — ngưng bón Đạm để tránh loãng độ mủ khô/hoạt chất vỏ và suy tầng vỏ cạo.",
+      "title_vi": "Ngưng bón Đạm trước kỳ khai thác",
+      "detail_vi": "Không bón thêm Đạm sát kỳ khai thác để ổn định hàm lượng chất khô/hoạt chất (DRC, tinh dầu vỏ) và hạn chế nấm bệnh tầng vỏ."
+    },
+    "pre_harvest_high_n_other": {
+      "intent": "pre_harvest_high_n",
+      "category": "npk_excess",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {},
+      "forbidden": {
+        "harvest_organ": [
+          "root_tuber",
+          "leaf_bud",
+          "sweet_fruit",
+          "latex_bark"
+        ]
+      },
+      "note_vi": "Hàm lượng Đạm phòng Lab cao (N = {n_val:.0f} > trần {n_max:.0f} mg/kg) gần thu hoạch — ngưng bón Đạm hoàn toàn để tránh đổ ngã, chậm chín và giảm chất lượng nông sản.",
+      "title_vi": "Ngưng bón Đạm hoàn toàn trước thu hoạch",
+      "detail_vi": "Không bón thêm Đạm trong giai đoạn cận thu hoạch để cây tập trung hoàn thiện chất lượng nông sản."
+    },
+    "sensor_guard_anomaly_check": {
+      "intent": "sensor_guard_anomaly",
+      "category": "sensor_guard",
+      "priority": "KHAN_CAP",
+      "priority_vi": "Khẩn cấp",
+      "requires": {},
+      "forbidden": {},
+      "primary_risk_vi": "Dữ liệu cảm biến chưa đáng tin cậy ({guard_status} · {guard_conf_pct:.1f}%) – Không tưới/bón phân tự động",
+      "overall_title_vi": "Cảnh Báo Cảm Biến ({guard_status}): Dữ Liệu Chưa Đáng Tin Cậy – Cần Kiểm Tra & Đo Lại",
+      "summary_prefix_vi": "⚠️ Cảnh báo Model 2A ({guard_status}, độ tin cậy {guard_conf_pct:.1f}%): KHÔNG tưới tiêu hoặc bón phân tự động dựa trên chuỗi dữ liệu đang bất thường — hãy kiểm tra đầu dò RS485 và đo lại trước khi thao tác. ",
+      "title_vi": "Kiểm tra kết nối cảm biến RS485 ({guard_status}) & rút cắm đo lại trước khi tưới/bón phân",
+      "detail_vi": "Model 2A (Sensor Guard) phát hiện chuỗi đo bất thường ({guard_note}; độ tin cậy {guard_conf_pct:.1f}%). Kiểm tra dây nguồn/RS485, rút cắm lại đầu dò vào vùng đất đại diện và đo lại; KHÔNG tưới tiêu hay bón phân tự động theo số liệu đang treo/trôi này."
+    },
+    "k_fruit_low_sweet_fruit": {
+      "intent": "k_fruit_low",
+      "category": "npk_balance",
+      "priority": "BOI_DUONG",
+      "priority_vi": "Dinh dưỡng",
+      "requires": {
+        "harvest_organ": [
+          "sweet_fruit"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Tăng cường Kali (K) cho {crop_vi} giai đoạn {stage_vi}",
+      "detail_vi": "Ưu tiên công thức NPK giàu Kali (12-12-17 hoặc Kali sunfat) kết hợp Canxi–Bo chống rụng/nứt trái."
+    },
+    "k_fruit_low_other": {
+      "intent": "k_fruit_low",
+      "category": "npk_balance",
+      "priority": "BOI_DUONG",
+      "priority_vi": "Dinh dưỡng",
+      "requires": {},
+      "forbidden": {
+        "harvest_organ": [
+          "sweet_fruit"
+        ]
+      },
+      "title_vi": "Tăng cường Kali (K) cho {crop_vi} giai đoạn {stage_vi}",
+      "detail_vi": "Ưu tiên công thức giàu Kali (như K2SO4 / SOP) giúp chắc hạt/củ và tăng chất lượng nông sản."
     }
   },
+  "advisory_templates": [
+    {
+      "id": "target_crop_advisory_acute_high_potential",
+      "intent": "target_crop_advisory",
+      "requires": {
+        "risk_level": [
+          "HIGH",
+          "CRITICAL"
+        ],
+        "raw_potential_band": [
+          "HIGH"
+        ]
+      },
+      "forbidden": {},
+      "template_vi": "Vùng khí hậu có tiềm năng sinh thái cho cây {name_vi} (nền sinh thái {raw_pct:.1f}%, sau điều chỉnh đất thực đo còn {pct:.1f}%), NHƯNG hiện đang có sự cố đất mức {risk_level}. Ưu tiên xử lý khẩn cấp theo phác đồ bên dưới trước khi bón phân hay chăm sóc tiếp."
+    },
+    {
+      "id": "target_crop_advisory_acute_low_potential",
+      "intent": "target_crop_advisory",
+      "requires": {
+        "risk_level": [
+          "HIGH",
+          "CRITICAL"
+        ],
+        "raw_potential_band": [
+          "LOW"
+        ]
+      },
+      "forbidden": {},
+      "template_vi": "Vùng khí hậu hiện có mức phù hợp nền thấp cho cây {name_vi} (nền sinh thái {raw_pct:.1f}%, sau điều chỉnh đất thực đo còn {pct:.1f}%), đồng thời đang có sự cố đất mức {risk_level}. Ưu tiên xử lý khẩn cấp theo phác đồ bên dưới trước khi bón phân hay chăm sóc tiếp."
+    },
+    {
+      "id": "target_crop_advisory_failed_high_suitability",
+      "intent": "target_crop_advisory",
+      "requires": {
+        "has_failed_metrics": [
+          true
+        ],
+        "recommendation_tier": [
+          "HIGH_SUITABILITY"
+        ]
+      },
+      "forbidden": {
+        "risk_level": [
+          "HIGH",
+          "CRITICAL"
+        ]
+      },
+      "template_vi": "Vùng đất phù hợp rất tốt cho cây {name_vi} ({pct:.1f}%), tuy nhiên hiện cần điều chỉnh {failed_str} theo phác đồ bên dưới trước khi chăm sóc tiếp."
+    },
+    {
+      "id": "target_crop_advisory_failed_moderate_suitability",
+      "intent": "target_crop_advisory",
+      "requires": {
+        "has_failed_metrics": [
+          true
+        ],
+        "recommendation_tier": [
+          "MODERATE_SUITABILITY"
+        ]
+      },
+      "forbidden": {
+        "risk_level": [
+          "HIGH",
+          "CRITICAL"
+        ]
+      },
+      "template_vi": "Đất hiện tại đạt mức khá cho cây {name_vi} ({pct:.1f}%), nhưng cần điều chỉnh {failed_str} theo phác đồ bên dưới."
+    },
+    {
+      "id": "target_crop_advisory_failed_low_suitability",
+      "intent": "target_crop_advisory",
+      "requires": {
+        "has_failed_metrics": [
+          true
+        ],
+        "recommendation_tier": [
+          "LOW_SUITABILITY"
+        ]
+      },
+      "forbidden": {
+        "risk_level": [
+          "HIGH",
+          "CRITICAL"
+        ]
+      },
+      "template_vi": "Mức phù hợp hiện tại cho cây {name_vi} còn thấp ({pct:.1f}%). Ưu tiên xử lý {failed_str} theo phác đồ bên dưới trước khi bón phân đậm đặc."
+    },
+    {
+      "id": "target_crop_advisory_clean_high_suitability",
+      "intent": "target_crop_advisory",
+      "requires": {
+        "has_failed_metrics": [
+          false
+        ],
+        "recommendation_tier": [
+          "HIGH_SUITABILITY"
+        ]
+      },
+      "forbidden": {
+        "risk_level": [
+          "HIGH",
+          "CRITICAL"
+        ]
+      },
+      "template_vi": "Điều kiện thổ nhưỡng hiện tại rất thuận lợi cho cây {name_vi} ({pct:.1f}%). Duy trì độ ẩm và chế độ bón phân cân đối."
+    },
+    {
+      "id": "target_crop_advisory_clean_moderate_suitability",
+      "intent": "target_crop_advisory",
+      "requires": {
+        "has_failed_metrics": [
+          false
+        ],
+        "recommendation_tier": [
+          "MODERATE_SUITABILITY"
+        ]
+      },
+      "forbidden": {
+        "risk_level": [
+          "HIGH",
+          "CRITICAL"
+        ]
+      },
+      "template_vi": "Đất hiện tại đạt mức khá cho cây {name_vi} ({pct:.1f}%). Theo dõi thêm các chỉ số thổ nhưỡng và bổ sung hữu cơ định kỳ."
+    },
+    {
+      "id": "target_crop_advisory_clean_low_suitability",
+      "intent": "target_crop_advisory",
+      "requires": {
+        "has_failed_metrics": [
+          false
+        ],
+        "recommendation_tier": [
+          "LOW_SUITABILITY"
+        ]
+      },
+      "forbidden": {
+        "risk_level": [
+          "HIGH",
+          "CRITICAL"
+        ]
+      },
+      "template_vi": "Mức phù hợp hiện tại cho cây {name_vi} còn thấp ({pct:.1f}%). Ưu tiên cải tạo các yếu tố giới hạn thổ nhưỡng theo phác đồ bên dưới trước khi bón phân đậm đặc."
+    }
+  ],
   "soil_texture_presets": {
     "sand": {
       "label_vi": "Đất cát / Cát ven biển",

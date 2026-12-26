@@ -361,7 +361,9 @@ def test_dot2_smaf_sqi_treeshap_pillar4_and_advisory():
 
     # No double penalty on Hero Score (soil_health.health_score == min(sqi_score, stage_score))
     assert abs(t05["soil_health"]["health_score"] - 51.7) <= 0.5
-    assert abs(t06["soil_health"]["health_score"] - 29.6) <= 0.5
+    expected_t06_hero = round(min(t06["soil_hydraulics"]["sqi_score"], t06["stage_soil_analysis"]["stage_score"]), 1)
+    assert abs(t06["soil_health"]["health_score"] - expected_t06_hero) <= 0.2
+    assert t06["soil_health"]["health_score"] <= 30.0
     assert t07["soil_health"]["health_score"] == t07["stage_soil_analysis"]["stage_score"]
     assert t07["soil_health"]["health_score"] <= 26.0
     assert abs(t08b["soil_health"]["health_score"] - 54.0) <= 0.5

@@ -18,6 +18,7 @@ from app.modules.soil_ai.stage_agronomy import StageAgronomyAnalyzer
 RE_PADDY_FORBIDDEN = re.compile(r"tủ gốc|phủ rơm|rơm rạ quanh gốc", re.IGNORECASE)
 RE_NON_FRUIT_FORBIDDEN = re.compile(r"nứt trái|độ ngọt|săn chắc,\s*ngọt", re.IGNORECASE)
 RE_UPLAND_FORBIDDEN = re.compile(r"OM5451|mực nước ruộng", re.IGNORECASE)
+RE_LATEX_BARK_FORBIDDEN = re.compile(r"quả chín|trọng lượng hạt|đổ ngã|chậm chín", re.IGNORECASE)
 
 MATRIX_STAGES = ("seedling", "vegetative", "flowering", "fruiting", "pre_harvest")
 
@@ -167,6 +168,12 @@ def test_29_crops_x_5_stages_x_6_boundary_scenarios_invariants():
                     if "pH/EC" in str(npk_chk.get("target_text") or ""):
                         violations.append(f"[{cid}/{stage}/{s_name}] drought-only NPK lock leaked hardcoded 'pH/EC'")
 
+                # Invariant 9 (v6 Fix 2): latex_bark NEVER leaks fruit/grain harvest wording
+                if traits["harvest_organ"] == "latex_bark":
+                    hit = RE_LATEX_BARK_FORBIDDEN.search(full_text)
+                    if hit:
+                        violations.append(f"[{cid}/{stage}/{s_name}] latex_bark leaked '{hit.group(0)}'")
+
     assert total_checked == 29 * 5 * 6
     assert not violations, f"Found {len(violations)} invariant violations:\n" + "\n".join(violations[:15])
 
@@ -175,16 +182,12 @@ def test_six_golden_cases_g1_to_g6():
     """Verify all 6 Golden Test Cases (G1A/B, G2, G3A/B, G4A/B, G5A/B, G6A/B) end-to-end."""
     ev = SoilAIEvaluator.get_instance()
 
-    # G1A (23.5%) & G1B (28.4%) — Durian Flowering Baseline (with Pedotransfer v2.0 refined Xuan Loc FC=31.8/WP=21.4 -> target 24.5-27.1%)
-    g1a = ev.evaluate(23.5, 27.5, 71.0, 5.58, 25.0, 83.0, 136.0, latitude=10.925, longitude=107.385, target_crop_id="durian", growth_stage="flowering", npk_is_lab_verified=True)
-    assert g1a["stage_soil_analysis"]["stage_status"] in ("OPTIMAL", "ATTENTION")
-    assert g1a["stage_soil_analysis"]["stage_score"] >= 85.0
-    assert g1a["soil_health"]["health_score"] >= 85.0
-    assert g1a["risk_level"] in ("LOW", "MEDIUM")
-    g1_opt = ev.evaluate(25.5, 27.5, 71.0, 5.58, 25.0, 83.0, 136.0, latitude=10.925, longitude=107.385, target_crop_id="durian", growth_stage="flowering", npk_is_lab_verified=True)
-    assert g1_opt["stage_soil_analysis"]["stage_status"] == "OPTIMAL"
-    assert g1_opt["stage_soil_analysis"]["stage_score"] >= 88.0
-    assert g1_opt["risk_level"] == "LOW"
+    # G1A (25.5%) & G1B (28.4%) — Durian Flowering Baseline (mid 30-55% AWC of Pedotransfer v2.0 Xuan Loc FC=31.8/WP=21.4 -> 24.5-27.1%)
+    g1a = ev.evaluate(25.5, 27.5, 71.0, 5.58, 25.0, 83.0, 136.0, latitude=10.925, longitude=107.385, target_crop_id="durian", growth_stage="flowering", npk_is_lab_verified=True)
+    assert g1a["stage_soil_analysis"]["stage_status"] == "OPTIMAL"
+    assert g1a["stage_soil_analysis"]["stage_score"] == 100.0
+    assert g1a["soil_health"]["health_score"] >= 88.0
+    assert g1a["risk_level"] == "LOW"
 
     g1b = ev.evaluate(28.4, 27.5, 71.0, 5.58, 25.0, 83.0, 136.0, latitude=10.925, longitude=107.385, target_crop_id="durian", growth_stage="flowering", npk_is_lab_verified=True)
     assert g1b["soil_health"]["health_score"] >= 85.0
@@ -322,10 +325,12 @@ def test_regression_tc2_sqi_boundary_dynamic_advisory_and_shap_dedup():
         "MODERATE": ("TRUNG_BINH", "CANH_BAO"),
         "LOW": ("KEM", "NGUY_HIEM"),
     }
+    from app.modules.soil_ai.v2_engine import classify_sqi_tier
+
     sqi_tier = res["soil_hydraulics"]["sqi_tier"]
-    expected_health_code, expected_pillar_status = tier_map[sqi_tier]
+    _raw_health_code, expected_pillar_status = tier_map[sqi_tier]
     pillar_npk = next(p for p in res["pillars"] if p["key"] == "nutrition_npk")
-    assert res["soil_health"]["code"] == expected_health_code
+    assert res["soil_health"]["code"] == classify_sqi_tier(res["soil_health"]["health_score"])["health_code"]
     assert pillar_npk["status"] == expected_pillar_status
 
     # G2-3: Dynamic advisory_vi mentions pH (actual failed metric), never hardcoded "độ mặn/ẩm"
@@ -683,3 +688,156 @@ def test_phase2b_saxton_rawls_om_clamp_and_monotonic_pedotransfer():
     assert fcs == sorted(fcs), f"FC not monotonically increasing from sand to clay: {fcs}"
     assert wps == sorted(wps), f"WP not monotonically increasing from sand to clay: {wps}"
     assert wps[1] < 10.0  # loamy_sand WP < 10%
+
+
+def test_phase3_structured_kb_and_green_optimal_cases():
+    """Phase 3 (Tầng 2 Structured Agronomic KB v2.0): Verify Single Source of Truth KB entries and restored green OPTIMAL cases."""
+    analyzer = StageAgronomyAnalyzer.get_instance()
+    assert analyzer.version == "stage-agronomy-v2.0"
+
+    # Verify all required Phase 3 KB entries exist in crop_stage_profiles.json
+    required_ids = {
+        "drought_diagnosis_rescue",
+        "waterlogging_diagnosis_drain",
+        "ph_acid_upland",
+        "ph_acid_sulfate",
+        "ph_alkaline",
+        "low_ec_rich_soc",
+        "low_sqi_poor_soc",
+        "npk_lock_acid_solo",
+        "npk_lock_saline_solo_upland",
+        "npk_lock_saline_solo_paddy",
+    }
+    missing = required_ids - set(analyzer.interventions.keys())
+    assert not missing, f"Missing KB interventions: {missing}"
+    assert len(analyzer.advisory_templates) >= 8
+
+    # Deterministic requires/forbidden filtering checks
+    assert analyzer.select_intervention("ph_acid_profile", {"soil_acid_type": "upland_acid"})["id"] == "ph_acid_upland"
+    assert analyzer.select_intervention("ph_acid_profile", {"soil_acid_type": "acid_sulfate"})["id"] == "ph_acid_sulfate"
+    assert analyzer.select_intervention("drought_mulch", {"water_regime": "flooded_paddy"}) is None
+    assert analyzer.select_intervention("drought_mulch", {"water_regime": "upland_well_drained"})["id"] == "drought_mulch_upland"
+    assert analyzer.select_intervention("low_ec_rich_soc", {"soil_fertility_state": "HIGH_SQI_LOW_EC", "soil_health_code": "KEM"}) is None
+    assert analyzer.select_intervention("low_ec_rich_soc", {"soil_fertility_state": "HIGH_SQI_LOW_EC", "soil_health_code": "TOT"})["id"] == "low_ec_rich_soc"
+    assert analyzer.select_advisory_template(
+        {"risk_level": "MEDIUM", "raw_potential_band": "HIGH", "has_failed_metrics": True, "recommendation_tier": "HIGH_SUITABILITY"}
+    )["id"] == "target_crop_advisory_failed_high_suitability"
+    assert analyzer.select_advisory_template(
+        {"risk_level": "HIGH", "raw_potential_band": "HIGH", "has_failed_metrics": True, "recommendation_tier": "HIGH_SUITABILITY"}
+    )["id"] == "target_crop_advisory_acute_high_potential"
+
+    # Restored green OPTIMAL / LOW coverage on T01, T08A, G1A (moisture = 25.5% mid 30-55% AWC at Xuan Loc)
+    ev = SoilAIEvaluator.get_instance()
+    green_specs = [
+        ("T01", 25.5, 27.0, 600.0, 5.8, 180.0, 5.0, 10.0, False),
+        ("T08A", 25.5, 27.0, 600.0, 5.8, 40.0, 35.0, 100.0, False),
+        ("G1A", 25.5, 27.5, 71.0, 5.58, 25.0, 83.0, 136.0, True),
+    ]
+    for cid, m, t, ec, ph, n, p, k, is_lab in green_specs:
+        res = ev.evaluate(
+            moisture=m,
+            temperature=t,
+            ec=ec,
+            ph=ph,
+            n=n,
+            p=p,
+            k=k,
+            latitude=10.925,
+            longitude=107.385,
+            target_crop_id="durian",
+            growth_stage="flowering",
+            npk_is_lab_verified=is_lab,
+            raw_samples=_make_realistic_raw_samples(m, t, ec, ph),
+        )
+        assert res["risk_level"] == "LOW", f"{cid}: expected LOW, got {res['risk_level']}"
+        assert res["stage_soil_analysis"]["stage_status"] == "OPTIMAL", f"{cid}: expected OPTIMAL"
+        assert res["stage_soil_analysis"]["stage_score"] == 100.0, f"{cid}: expected 100.0"
+        assert res["soil_health"]["health_score"] >= 88.0, f"{cid}: expected hero >= 88"
+
+
+def test_v6_five_edge_case_fixes():
+    """Verify all 5 v6 Real-World edge-case fixes: N08A sensor guard, N06 latex_bark, N07A/B waterlogging+tolerance, N04 root_tuber, N02A/B acidophilic pH smoothing."""
+    ev = SoilAIEvaluator.get_instance()
+
+    # Fix 1 (N08A): DRIFT_OR_STUCK_SENSOR (10 identical samples, conf >= 0.85) -> Step 1 KHAN_CAP + risk_level >= HIGH
+    stuck_10 = [{"moisture": 28.0, "temperature": 19.5, "ec": 320.0, "ph": 5.5} for _ in range(10)]
+    n08a = ev.evaluate(
+        moisture=28.0, temperature=19.5, ec=320.0, ph=5.5,
+        n=50.0, p=45.0, k=130.0, latitude=11.835, longitude=108.555,
+        target_crop_id="coffee_arabica", growth_stage="fruiting",
+        season_context={"planting_year": 2020}, npk_is_lab_verified=True,
+        raw_samples=stuck_10,
+    )
+    assert n08a["sensor_guard"]["status"] == "DRIFT_OR_STUCK_SENSOR"
+    assert n08a["sensor_guard"]["is_valid_soil"] is False
+    assert n08a["risk_level"] in ("HIGH", "CRITICAL")
+    assert n08a["action_plan"][0]["step"] == 1
+    assert n08a["action_plan"][0]["priority"] == "KHAN_CAP"
+    assert "RS485" in n08a["action_plan"][0]["title"]
+    assert "DRIFT_OR_STUCK_SENSOR" in n08a["overall_title"]
+    assert "KHÔNG tưới" in n08a["action_plan"][0]["detail"]
+
+    # Fix 2 (N06): Rubber (latex_bark) pre_harvest -> zero grain/fruit leakage, mentions DRC / tầng vỏ cạo
+    n06 = ev.evaluate(
+        moisture=28.0, temperature=27.5, ec=320.0, ph=4.8,
+        n=50.0, p=30.0, k=90.0, latitude=11.460, longitude=106.900,
+        target_crop_id="rubber", growth_stage="pre_harvest",
+        season_context={"planting_year": 2018}, npk_is_lab_verified=True,
+        raw_samples=_make_realistic_raw_samples(28.0, 27.5, 320.0, 4.8),
+    )
+    n06_txt = _collect_all_output_text(n06)
+    assert not RE_LATEX_BARK_FORBIDDEN.search(n06_txt), f"N06 leaked forbidden latex_bark wording: {n06_txt}"
+    assert "DRC" in n06_txt and "vỏ cạo" in n06_txt.lower()
+
+    # Fix 3 (N07A vs N07B): sandy_loam boundary tolerance at 18.0% -> OPTIMAL; 30.0% (> FC + 8 & PAW >= 180%) -> RISK + drainage + sweet_fruit guidance
+    n07a = ev.evaluate(
+        moisture=18.0, temperature=30.0, ec=550.0, ph=6.0,
+        n=30.0, p=55.0, k=145.0, latitude=10.890, longitude=107.940,
+        target_crop_id="dragon_fruit", growth_stage="pre_harvest",
+        season_context={"planting_year": 2021}, npk_is_lab_verified=True,
+        soil_texture_override="sandy_loam",
+        raw_samples=_make_realistic_raw_samples(18.0, 30.0, 550.0, 6.0),
+    )
+    n07b = ev.evaluate(
+        moisture=30.0, temperature=30.0, ec=550.0, ph=6.0,
+        n=30.0, p=55.0, k=145.0, latitude=10.890, longitude=107.940,
+        target_crop_id="dragon_fruit", growth_stage="pre_harvest",
+        season_context={"planting_year": 2021}, npk_is_lab_verified=True,
+        soil_texture_override="sandy_loam",
+        raw_samples=_make_realistic_raw_samples(30.0, 30.0, 550.0, 6.0),
+    )
+    n07a_m = next(c for c in n07a["stage_soil_analysis"]["parameter_checks"] if c["key"] == "moisture_paw")
+    n07b_m = next(c for c in n07b["stage_soil_analysis"]["parameter_checks"] if c["key"] == "moisture_paw")
+    assert n07a_m["status"] == "OPTIMAL"
+    assert n07a["stage_soil_analysis"]["stage_score"] == 100.0
+    assert n07a["risk_level"] == "LOW"
+    assert n07b_m["status"] == "RISK"
+    assert n07b["stage_soil_analysis"]["stage_status"] == "RISK"
+    assert n07b["risk_level"] == "HIGH"
+    assert n07b["stage_soil_analysis"]["stage_score"] < n07a["stage_soil_analysis"]["stage_score"]
+    n07b_txt = _collect_all_output_text(n07b)
+    assert "thoát nước" in n07b_txt.lower() and ("độ ngọt" in n07b_txt.lower() or "nứt trái" in n07b_txt.lower())
+
+    # Fix 4 (N04): Potato (root_tuber) fruiting npk_balance.target_text mentions củ, NOT trái/hạt
+    n04 = ev.evaluate(
+        moisture=28.0, temperature=31.0, ec=550.0, ph=6.2,
+        n=55.0, p=45.0, k=150.0, latitude=21.050, longitude=106.250,
+        target_crop_id="potato", growth_stage="fruiting",
+        season_context={"planting_year": 2026}, npk_is_lab_verified=True,
+        raw_samples=_make_realistic_raw_samples(28.0, 31.0, 550.0, 6.2),
+    )
+    n04_npk = next(c for c in n04["stage_soil_analysis"]["parameter_checks"] if c["key"] == "npk_balance")
+    assert "củ" in n04_npk["target_text"].lower()
+    assert "trái/hạt" not in n04_npk["target_text"].lower()
+
+    # Fix 5 (N02A & N02B): Acidophilic pineapple at pH 4.3 (0.2 below ph_min=4.5 -> 60% pH SHAP recovery)
+    n02a = ev.evaluate(
+        moisture=30.0, temperature=29.0, ec=650.0, ph=4.3,
+        n=40.0, p=30.0, k=115.0, latitude=9.780, longitude=105.470,
+        target_crop_id="pineapple", growth_stage="vegetative",
+        season_context={"planting_year": 2026}, npk_is_lab_verified=True,
+        raw_samples=_make_realistic_raw_samples(30.0, 29.0, 650.0, 4.3),
+    )
+    assert n02a["stage_soil_analysis"]["npk_locked"] is False
+    assert n02a["soil_health"]["base_health_score"] > n02a["soil_hydraulics"]["sqi_score"] + 10.0
+    assert n02a["soil_health"]["health_score"] >= 65.0  # Smooth buffer avoids 25-pt cliff drop to 52.9

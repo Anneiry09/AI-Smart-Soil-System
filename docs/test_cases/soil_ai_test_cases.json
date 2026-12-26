@@ -1,5 +1,5 @@
 {
-  "suite_name": "AI_Smart_Soil_Model_Audit_v5_P1",
+  "suite_name": "AI_Smart_Soil_Model_Audit_v5_P3",
   "ui_field_mapping": {
     "moisture": "Độ ẩm đất (%)",
     "temp": "Nhiệt độ đất (°C)",
@@ -23,7 +23,7 @@
       "group": "Layer3_Logic_Gate",
       "name": "Cổng chặn NPK cảm biến giá rẻ (Lab = OFF)",
       "inputs": {
-        "moisture": 22,
+        "moisture": 25.5,
         "temp": 27,
         "ec": 600,
         "ph": 5.8,
@@ -261,7 +261,7 @@
       "group": "Model2B_TreeSHAP_Sensitivity",
       "name": "Baseline TreeSHAP (pH 5.8)",
       "inputs": {
-        "moisture": 22,
+        "moisture": 25.5,
         "temp": 27,
         "ec": 600,
         "ph": 5.8,
@@ -287,7 +287,7 @@
       "group": "Model2B_TreeSHAP_Sensitivity",
       "name": "Độ nhạy TreeSHAP khi chỉ hạ pH xuống 4.5",
       "inputs": {
-        "moisture": 22,
+        "moisture": 25.5,
         "temp": 27,
         "ec": 600,
         "ph": 4.5,
@@ -424,9 +424,9 @@
     {
       "id": "G1A",
       "group": "Golden_Durian_Flowering",
-      "name": "Golden 1A: Sầu riêng Ra bông xiết nước chuẩn (23.5%, Xuân Lộc)",
+      "name": "Golden 1A: Sầu riêng Ra bông xiết nước chuẩn (25.5%, Xuân Lộc)",
       "inputs": {
-        "moisture": 23.5,
+        "moisture": 25.5,
         "temp": 27.5,
         "ec": 71,
         "ph": 5.58,

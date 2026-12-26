@@ -1482,21 +1482,23 @@ const SoilAISandboxEngine = (function () {
     return { ...DEFAULT_CROP_TRAITS, ...(cropCfg.traits || {}) };
   }
 
-  function selectIntervention(intent, traits) {
+  function kbMatches(item, ctx) {
+    const reqs = item.requires || {};
+    for (const [k, allowed] of Object.entries(reqs)) {
+      if (!allowed.includes(ctx[k])) return false;
+    }
+    const forb = item.forbidden || {};
+    for (const [k, blocked] of Object.entries(forb)) {
+      if (blocked.includes(ctx[k])) return false;
+    }
+    return true;
+  }
+
+  function selectIntervention(intent, ctx) {
     const invMap = MANIFEST.stage_profiles.interventions || {};
     for (const [key, item] of Object.entries(invMap)) {
       if (item.intent !== intent) continue;
-      const reqs = item.requires || {};
-      let ok = true;
-      for (const [k, allowed] of Object.entries(reqs)) {
-        if (!allowed.includes(traits[k])) { ok = false; break; }
-      }
-      if (!ok) continue;
-      const forb = item.forbidden || {};
-      for (const [k, blocked] of Object.entries(forb)) {
-        if (blocked.includes(traits[k])) { ok = false; break; }
-      }
-      if (!ok) continue;
+      if (!kbMatches(item, ctx)) continue;
       return { id: key, ...item };
     }
     return null;
@@ -1505,9 +1507,44 @@ const SoilAISandboxEngine = (function () {
   function formatIvTemplate(tpl, vars) {
     return String(tpl || "").replace(/\{(\w+)(?::\.(\d+)f)?\}/g, (_, k, dec) => {
       const v = vars[k];
-      if (dec !== undefined) return Number(v).toFixed(Number(dec));
+      if (dec !== undefined) {
+        const d = Number(dec);
+        const r = round(Number(v), d);
+        return (r === 0 ? 0 : r).toFixed(d);
+      }
       return String(v ?? "");
     });
+  }
+
+  function renderIntervention(intent, ctx, vars, severity = null) {
+    const iv = selectIntervention(intent, ctx);
+    if (!iv) return null;
+    const tKey = severity ? `title_${severity}_vi` : "title_vi";
+    const dKey = severity ? `detail_${severity}_vi` : "detail_vi";
+    return {
+      id: iv.id,
+      category: iv.category || "stage_care",
+      priority: iv.priority || "THEO_DOI",
+      priority_vi: iv.priority_vi || "Theo dõi",
+      title: formatIvTemplate(iv[tKey], vars),
+      detail: formatIvTemplate(iv[dKey], vars)
+    };
+  }
+
+  function selectAdvisoryTemplate(ctx, intent = "target_crop_advisory") {
+    const list = MANIFEST.stage_profiles.advisory_templates || [];
+    for (const item of list) {
+      if (item.intent !== intent) continue;
+      if (!kbMatches(item, ctx)) continue;
+      return item;
+    }
+    return null;
+  }
+
+  function renderAdvisory(ctx, vars, intent = "target_crop_advisory") {
+    const tpl = selectAdvisoryTemplate(ctx, intent);
+    if (!tpl) return "";
+    return formatIvTemplate(tpl.template_vi, vars);
   }
 
   function scoreAllCrops(lat, lon, phOverride) {
@@ -1597,31 +1634,26 @@ const SoilAISandboxEngine = (function () {
   function buildTargetCropAdvisory(targetCrop, riskLevel, cropPrerequisiteNote, stageAnalysis = null) {
     if (!targetCrop) return null;
     const nameVi = targetCrop.crop_vi;
-    const pct = Number(targetCrop.confidence_percent).toFixed(1);
+    const pct = Number(targetCrop.confidence_percent);
     const rawScore = Number(targetCrop.ecological_raw_score ?? targetCrop.suitability_score);
-    const rawPct = round(rawScore * 100.0, 1).toFixed(1);
+    const rawPct = round(rawScore * 100.0, 1);
     const failedLabels = ((stageAnalysis?.failed_metrics) || []).map((m) => m.label_vi).filter(Boolean);
     const failedStr = failedLabels.join(", ");
-    let advisory;
-    if (riskLevel === "HIGH" || riskLevel === "CRITICAL") {
-      advisory = rawScore >= 0.55
-        ? `Vùng khí hậu có tiềm năng sinh thái cho cây ${nameVi} (nền sinh thái ${rawPct}%, sau điều chỉnh đất thực đo còn ${pct}%), NHƯNG hiện đang có sự cố đất mức ${riskLevel}. Ưu tiên xử lý khẩn cấp theo phác đồ bên dưới trước khi bón phân hay chăm sóc tiếp.`
-        : `Vùng khí hậu hiện có mức phù hợp nền thấp cho cây ${nameVi} (nền sinh thái ${rawPct}%, sau điều chỉnh đất thực đo còn ${pct}%), đồng thời đang có sự cố đất mức ${riskLevel}. Ưu tiên xử lý khẩn cấp theo phác đồ bên dưới trước khi bón phân hay chăm sóc tiếp.`;
-    } else if (failedStr) {
-      if (targetCrop.recommendation_tier === "HIGH_SUITABILITY") {
-        advisory = `Vùng đất phù hợp rất tốt cho cây ${nameVi} (${pct}%), tuy nhiên hiện cần điều chỉnh ${failedStr} theo phác đồ bên dưới trước khi chăm sóc tiếp.`;
-      } else if (targetCrop.recommendation_tier === "MODERATE_SUITABILITY") {
-        advisory = `Đất hiện tại đạt mức khá cho cây ${nameVi} (${pct}%), nhưng cần điều chỉnh ${failedStr} theo phác đồ bên dưới.`;
-      } else {
-        advisory = `Mức phù hợp hiện tại cho cây ${nameVi} còn thấp (${pct}%). Ưu tiên xử lý ${failedStr} theo phác đồ bên dưới trước khi bón phân đậm đặc.`;
-      }
-    } else if (targetCrop.recommendation_tier === "HIGH_SUITABILITY") {
-      advisory = `Điều kiện thổ nhưỡng hiện tại rất thuận lợi cho cây ${nameVi} (${pct}%). Duy trì độ ẩm và chế độ bón phân cân đối.`;
-    } else if (targetCrop.recommendation_tier === "MODERATE_SUITABILITY") {
-      advisory = `Đất hiện tại đạt mức khá cho cây ${nameVi} (${pct}%). Theo dõi thêm các chỉ số thổ nhưỡng và bổ sung hữu cơ định kỳ.`;
-    } else {
-      advisory = `Mức phù hợp hiện tại cho cây ${nameVi} còn thấp (${pct}%). Ưu tiên cải tạo các yếu tố giới hạn thổ nhưỡng theo phác đồ bên dưới trước khi bón phân đậm đặc.`;
-    }
+    const kbCtx = {
+      ...(stageAnalysis?.crop_traits || {}),
+      ...(stageAnalysis?.diagnostic_facts || {}),
+      risk_level: riskLevel,
+      raw_potential_band: rawScore >= 0.55 ? "HIGH" : "LOW",
+      has_failed_metrics: Boolean(failedStr),
+      recommendation_tier: targetCrop.recommendation_tier
+    };
+    const advisory = renderAdvisory(kbCtx, {
+      name_vi: nameVi,
+      pct,
+      raw_pct: rawPct,
+      risk_level: riskLevel,
+      failed_str: failedStr
+    });
     return { ...targetCrop, advisory_vi: advisory };
   }
 
@@ -1767,18 +1799,18 @@ const SoilAISandboxEngine = (function () {
     const checks = [], warnings = [], actions = [];
     let penalties = 0;
 
-    // 1. Moisture PAW (1:1 exact strings with stage_agronomy.py)
+    // 1. Moisture PAW (1:1 exact strings with stage_agronomy.py via Structured KB + ±0.3% boundary tolerance + soil-relative waterlogging)
+    const moistureTol = 0.3;
     let mStatus = "OPTIMAL", mNote = "";
     if (moisture < wp) {
       mStatus = "RISK"; penalties += 32;
       mNote = `Độ ẩm ${moisture.toFixed(1)}% đang thấp hơn điểm héo (${wp.toFixed(1)}%) của nền ${usdaVi.toLowerCase()} — cây ${cropVi} ở giai đoạn ${stageVi.toLowerCase()} bị stress hạn nặng.`;
       warnings.push(`Thiếu nước nghiêm trọng cho ${cropVi} (${stageVi}): độ ẩm ${moisture.toFixed(1)}% < WP ${wp.toFixed(1)}%.`);
-      actions.push({
-        category: "water_salinity", priority: "KHAN_CAP", priority_vi: "Khẩn cấp",
-        title: `Tưới cứu ẩm đưa độ ẩm về ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}%`,
-        detail: `Nền ${usdaVi.toLowerCase()} hiện chỉ còn ${moisture.toFixed(1)}% (dưới điểm héo ${wp.toFixed(1)}%). Tưới chia nhiều đợt nhỏ đưa đất về dải mục tiêu ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}% cho giai đoạn ${stageVi.toLowerCase()}.`
+      const drStep = renderIntervention("drought", { ...traits, scope: "stage", moisture_condition: "DROUGHT_BELOW_WP" }, {
+        moisture, wp, target_m_min: targetMMin, target_m_max: targetMMax, usda_vi_lower: usdaVi.toLowerCase(), stage_vi: stageVi.toLowerCase()
       });
-    } else if (moisture < targetMMin) {
+      if (drStep) actions.push({ category: drStep.category, priority: drStep.priority, priority_vi: drStep.priority_vi, title: drStep.title, detail: drStep.detail });
+    } else if (moisture < targetMMin - moistureTol) {
       mStatus = "WARNING"; penalties += 15;
       mNote = `Độ ẩm ${moisture.toFixed(1)}% (${pawPct.toFixed(0)}% AWC) thấp hơn mục tiêu ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}% của ${cropVi} giai đoạn ${stageVi.toLowerCase()}.`;
       actions.push({
@@ -1786,16 +1818,31 @@ const SoilAISandboxEngine = (function () {
         title: `Bổ sung tưới đạt dải ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}%`,
         detail: `Giai đoạn ${stageVi.toLowerCase()} của ${cropVi} cần ẩm ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}% trên nền ${usdaVi.toLowerCase()} (hiện tại ${moisture.toFixed(1)}%). Tưới giữ ẩm đều, tránh để khô sốc.`
       });
-    } else if (moisture > targetMMax) {
-      if (!allowSat && (moisture > Math.max(fc + 12, 82) || moisture > 85)) {
+    } else if (moisture > targetMMax + moistureTol) {
+      const isUplandWaterloggedRisk = !allowSat && (
+        (waterRegime === "upland_well_drained" && (moisture > fc + Math.max(8.0, 0.35 * fc) || pawPct >= 180.0)) ||
+        moisture > Math.max(fc + 12, 82) ||
+        moisture > 85
+      );
+      if (isUplandWaterloggedRisk) {
         mStatus = "RISK"; penalties += 28;
         mNote = `Độ ẩm ${moisture.toFixed(1)}% vượt xa sức chứa ẩm đồng ruộng (FC ${fc.toFixed(1)}%), nguy cơ ngạt rễ và nấm bệnh gốc cho ${cropVi}.`;
         warnings.push(`Dư ẩm/ngập rễ giai đoạn ${stageVi}: độ ẩm ${moisture.toFixed(1)}% vượt ngưỡng ${targetMMax.toFixed(0)}%.`);
-        actions.push({
-          category: "water_salinity", priority: "KHAN_CAP", priority_vi: "Khẩn cấp",
-          title: "Ngưng tưới & khơi thông thoát nước vùng rễ",
-          detail: `Độ ẩm ${moisture.toFixed(1)}% đang cao hơn giới hạn an toàn ${targetMMax.toFixed(0)}% của ${cropVi}. Ngưng tưới ngay, tháo nước rãnh và phòng nấm Phytophthora bằng Trichoderma.`
+        const wlStep = renderIntervention("waterlogging", { ...traits, scope: "stage", moisture_condition: "WATERLOGGED_RISK" }, {
+          moisture, target_m_max: targetMMax, crop_vi: cropVi
         });
+        if (wlStep) actions.push({ category: wlStep.category, priority: wlStep.priority, priority_vi: wlStep.priority_vi, title: wlStep.title, detail: wlStep.detail });
+        if (stage === "pre_harvest") {
+          const preIv = selectIntervention("pre_harvest_moisture", traits);
+          if (preIv) {
+            const preVars = { moisture, target_m_min: targetMMin, target_m_max: targetMMax };
+            warnings.push(formatIvTemplate(preIv.warning_vi, preVars));
+            actions.push({
+              category: "pre_harvest_quality", priority: preIv.priority || "THEO_DOI", priority_vi: preIv.priority_vi || "Điều chỉnh",
+              title: formatIvTemplate(preIv.title_vi, preVars), detail: formatIvTemplate(preIv.detail_vi, preVars)
+            });
+          }
+        }
       } else if (allowSat && moisture <= 95) {
         mStatus = "OPTIMAL";
         mNote = `Độ ẩm bão hòa/ngập nông (${moisture.toFixed(1)}%) phù hợp với đặc thù ${cropVi} giai đoạn ${stageVi.toLowerCase()}.`;
@@ -1811,31 +1858,15 @@ const SoilAISandboxEngine = (function () {
           });
         } else if (stage === "pre_harvest") {
           mNote = `Độ ẩm ${moisture.toFixed(1)}% hơi cao so với giai đoạn gần thu hoạch (${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}%).`;
-          let preDetail;
-          if (harvestOrgan === "sweet_fruit") {
-            warnings.push(`Ẩm cao sát ngày thu hoạch (${moisture.toFixed(1)}%) có thể làm giảm độ ngọt/chất khô hoặc nứt trái.`);
-            preDetail = `Hạ dần độ ẩm về ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}% giúp trái săn chắc, ngọt và bảo quản lâu hơn.`;
-          } else if (harvestOrgan === "leaf_bud") {
-            warnings.push(`Ẩm cao sát ngày thu hoạch (${moisture.toFixed(1)}%) làm giảm hương vị búp/lá và dễ gây úng thối rễ.`);
-            preDetail = `Hạ dần độ ẩm về ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}% để vùng rễ thoáng, giữ chất lượng búp/lá khô ráo và hương vị đậm.`;
-          } else if (harvestOrgan === "grain_seed") {
-            warnings.push(`Ẩm cao sát ngày thu hoạch (${moisture.toFixed(1)}%) dễ gây đổ ngã, chậm chín và tăng tỷ lệ ẩm mốc hạt.`);
-            preDetail = `Rút nước/giảm tưới về ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}% giúp đất khô ráo, hạt chắc đều và thuận tiện thu hoạch.`;
-          } else if (harvestOrgan === "root_tuber") {
-            warnings.push(`Ẩm cao sát ngày thu hoạch (${moisture.toFixed(1)}%) làm giảm tích lũy tinh bột và tăng nguy cơ thối củ.`);
-            preDetail = `Hạ dần độ ẩm về ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}% giúp củ ráo vỏ, chắc tinh bột và bảo quản tốt hơn.`;
-          } else if (harvestOrgan === "latex_bark") {
-            warnings.push(`Ẩm cao sát ngày thu hoạch (${moisture.toFixed(1)}%) làm loãng chất lượng mủ/hoạt chất vỏ và dễ nấm gốc.`);
-            preDetail = `Giữ mặt đất thoáng ở mức ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}% để ổn định chất lượng mủ/vỏ và bảo vệ rễ.`;
-          } else {
-            warnings.push(`Ẩm cao sát ngày thu hoạch (${moisture.toFixed(1)}%) dễ gây thối quả/chùm và giảm hàm lượng tinh dầu gia vị.`);
-            preDetail = `Giảm tưới về ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}% để giữ vùng rễ thoáng và nâng chất lượng nông sản.`;
+          const preIv = selectIntervention("pre_harvest_moisture", traits);
+          if (preIv) {
+            const preVars = { moisture, target_m_min: targetMMin, target_m_max: targetMMax };
+            warnings.push(formatIvTemplate(preIv.warning_vi, preVars));
+            actions.push({
+              category: preIv.category || "water_salinity", priority: preIv.priority || "THEO_DOI", priority_vi: preIv.priority_vi || "Điều chỉnh",
+              title: formatIvTemplate(preIv.title_vi, preVars), detail: formatIvTemplate(preIv.detail_vi, preVars)
+            });
           }
-          actions.push({
-            category: "water_salinity", priority: "THEO_DOI", priority_vi: "Điều chỉnh",
-            title: "Giảm lượng tưới trước thu hoạch",
-            detail: preDetail
-          });
           if (traits.waterlogging_sensitive && (hydraulics?.moisture_status === "EXCESS_WET" || moisture > fc)) {
             const rotObj = harvestOrgan === "root_tuber" ? "thối củ & ngạt rễ" : "thối rễ (Phytophthora)";
             actions.push({
@@ -1851,20 +1882,11 @@ const SoilAISandboxEngine = (function () {
             ? `Độ ẩm ${moisture.toFixed(1)}% cao hơn mục tiêu ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}% (vượt FC ${fc.toFixed(1)}%), nên giãn nhịp tưới và kiểm tra thoát nước.`
             : `Độ ẩm ${moisture.toFixed(1)}% hơi cao hơn mục tiêu ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}%, nên giãn nhịp tưới.`;
           if (moisture > fc) {
-            if (traits.waterlogging_sensitive) {
-              const rotObj = harvestOrgan === "root_tuber" ? "thối củ & ngạt rễ" : "thối rễ (Phytophthora)";
-              actions.push({
-                category: "water_salinity", priority: "THEO_DOI", priority_vi: "Điều chỉnh",
-                title: `Khơi rãnh thoát nước & giãn tưới chống ${rotObj} (đưa ẩm về ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}%)`,
-                detail: `${cropVi} kỵ úng trong khi độ ẩm ${moisture.toFixed(1)}% vượt sức chứa ẩm FC (${fc.toFixed(1)}%) trên nền ${usdaVi.toLowerCase()}. Khơi thông rãnh thoát nước và giãn nhịp tưới để chống ${rotObj}.`
-              });
-            } else {
-              actions.push({
-                category: "water_salinity", priority: "THEO_DOI", priority_vi: "Điều chỉnh",
-                title: `Giãn tưới & kiểm tra thoát nước đưa ẩm về ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}%`,
-                detail: `Độ ẩm ${moisture.toFixed(1)}% vượt sức chứa ẩm FC (${fc.toFixed(1)}%) trên nền ${usdaVi.toLowerCase()}. Giãn nhịp tưới và khơi rãnh thoát nước phòng nấm Phytophthora cho ${cropVi}.`
-              });
-            }
+            const rotObj = harvestOrgan === "root_tuber" ? "thối củ & ngạt rễ" : "thối rễ (Phytophthora)";
+            const ewStep = renderIntervention("excess_wet_fc", traits, {
+              crop_vi: cropVi, moisture, fc, usda_vi_lower: usdaVi.toLowerCase(), target_m_min: targetMMin, target_m_max: targetMMax, rot_obj: rotObj
+            });
+            if (ewStep) actions.push({ category: ewStep.category, priority: ewStep.priority, priority_vi: ewStep.priority_vi, title: ewStep.title, detail: ewStep.detail });
           }
         }
       }
@@ -1876,9 +1898,9 @@ const SoilAISandboxEngine = (function () {
       : `${moisture.toFixed(1)}% (${pawPct.toFixed(0)}% AWC)`;
     let moistureCondition = "OPTIMAL";
     if (moisture < wp) moistureCondition = "DROUGHT_BELOW_WP";
-    else if (moisture < targetMMin) moistureCondition = "DEFICIT";
+    else if (moisture < targetMMin - moistureTol) moistureCondition = "DEFICIT";
     else if (isFloodedPaddy && allowSat && moisture >= fc && moisture <= 95.0) moistureCondition = "SATURATED_EXPECTED";
-    else if (moisture > targetMMax) moistureCondition = mStatus === "RISK" ? "WATERLOGGED_RISK" : "EXCESS_WET";
+    else if (moisture > targetMMax + moistureTol) moistureCondition = mStatus === "RISK" ? "WATERLOGGED_RISK" : "EXCESS_WET";
     checks.push({
       key: "moisture_paw", label_vi: "Độ ẩm theo nền đất (FC/WP)", status: mStatus, status_vi: PARAM_STATUS_LABELS_VI[mStatus],
       current_text: mCurrentText,
@@ -1896,11 +1918,10 @@ const SoilAISandboxEngine = (function () {
       phStatus = "WARNING"; phCondition = ph < prof.ph_min ? "ACID_WARNING" : "ALKALINE_WARNING"; penalties += 10;
       phNote = `pH ${ph.toFixed(2)} hơi ${ph < prof.ph_min ? "chua hơn" : "kiềm hơn"} dải lý tưởng (${prof.ph_min.toFixed(1)}–${prof.ph_max.toFixed(1)}) của ${cropVi}.`;
       if (ph < prof.ph_min) {
-        actions.push({
-          category: "ph_correction", priority: "BOI_DUONG", priority_vi: "Cải tạo",
-          title: `Cân chỉnh pH lên ${prof.ph_min.toFixed(1)}–${prof.ph_max.toFixed(1)} cho ${cropVi}`,
-          detail: `Đất hơi chua (pH ${ph.toFixed(2)} < ${prof.ph_min.toFixed(1)}). Bổ sung vôi Dolomite liều nhẹ hoặc hữu cơ giàu Canxi–Magie (tránh trộn chung lúc bón phân đạm/lân).`
+        const phStep = renderIntervention("ph_acid_correction", { ...traits, ph_context: "mild_stage" }, {
+          ph, ph_min: prof.ph_min, ph_max: prof.ph_max, crop_vi: cropVi
         });
+        if (phStep) actions.push({ category: phStep.category, priority: phStep.priority, priority_vi: phStep.priority_vi, title: phStep.title, detail: phStep.detail });
       }
     }
     checks.push({
@@ -2006,7 +2027,7 @@ const SoilAISandboxEngine = (function () {
       P_ROOT: "Ưu tiên Lân (P) kích rễ, Đạm vừa",
       N_CANOPY: "Ưu tiên Đạm (N) + Lân cân đối",
       PK_LOW_N: nMax ? `Tăng Lân (P) & Kali (K), hãm Đạm (N <= ${nMax.toFixed(0)} mg/kg)` : "Tăng Lân (P) & Kali (K), hãm Đạm (N)",
-      K_FRUIT: "Ưu tiên Kali (K) nuôi trái/hạt",
+      K_FRUIT: harvestOrgan === "root_tuber" ? "Ưu tiên Kali (K) tạo củ và nuôi củ to, chắc" : "Ưu tiên Kali (K) nuôi trái/hạt",
       LOW_N_QUALITY: lowNTarget,
       PREP_ORGANIC: "Cải tạo nền + Hữu cơ hoai mục",
       RECOVERY_BALANCED: "Hữu cơ + N-P-K cân đối phục hồi rễ"
@@ -2089,23 +2110,16 @@ const SoilAISandboxEngine = (function () {
             detail: `Hàm lượng Đạm đo phòng Lab (${n.toFixed(0)} mg/kg) vượt trần ${nMax.toFixed(0)} mg/kg của giai đoạn ra bông. Ngưng hoàn toàn Urê/phân giàu Đạm, phun già lá bằng MKP (0-52-34) + Kali cao để ức chế đọt non và giữ mầm hoa.`
           });
         } else {
-          let preNTitle = "Ngưng bón Đạm hoàn toàn trước thu hoạch", preNDetail;
-          if (harvestOrgan === "root_tuber") {
-            npkNote = `Hàm lượng Đạm phòng Lab cao (N = ${n.toFixed(0)} > trần ${nMax.toFixed(0)} mg/kg) gần thu hoạch — ngưng hoàn toàn phân bón hóa học để tránh bật chồi lá non làm tiêu hao tinh bột trong củ.`;
-            preNTitle = "Ngưng hoàn toàn phân bón hóa học trước thu hoạch";
-            preNDetail = "Cắt nước và ngưng hoàn toàn phân Đạm cùng mọi loại phân bón hóa học trước thu hoạch để tránh bật chồi lá non làm tiêu hao tinh bột trong củ.";
-          } else if (harvestOrgan === "leaf_bud") {
-            npkNote = `Hàm lượng Đạm phòng Lab cao (N = ${n.toFixed(0)} > trần ${nMax.toFixed(0)} mg/kg) gần thu hoạch — ngưng bón Đạm hoàn toàn để tránh tồn dư nitrat và giữ hương vị búp/lá.`;
-            preNDetail = "Không bón thêm Đạm hay phân hóa học sát ngày thu hoạch để tránh tồn dư nitrat và đảm bảo thời gian cách ly.";
-          } else if (harvestOrgan === "sweet_fruit") {
-            npkNote = `Hàm lượng Đạm phòng Lab cao (N = ${n.toFixed(0)} > trần ${nMax.toFixed(0)} mg/kg) gần thu hoạch — ngưng bón Đạm hoàn toàn để tránh giảm độ ngọt và tồn dư nitrat.`;
-            preNDetail = "Không bón thêm Đạm, duy trì Kali sạch (nếu còn đủ thời gian cách ly) để tăng chất lượng trái.";
-          } else {
-            npkNote = `Hàm lượng Đạm phòng Lab cao (N = ${n.toFixed(0)} > trần ${nMax.toFixed(0)} mg/kg) gần thu hoạch — ngưng bón Đạm hoàn toàn để tránh đổ ngã, chậm chín và giảm chất lượng nông sản.`;
-            preNDetail = "Không bón thêm Đạm trong giai đoạn cận thu hoạch để cây tập trung hoàn thiện chất lượng nông sản.";
-          }
+          const preNIv = selectIntervention("pre_harvest_high_n", traits);
+          const preNVars = { n_val: n, n_max: nMax };
+          npkNote = preNIv ? formatIvTemplate(preNIv.note_vi, preNVars) : "";
           warnings.push(`Dư Đạm gần thu hoạch (N=${n.toFixed(0)} > ${nMax.toFixed(0)} mg/kg) cho ${cropVi}.`);
-          actions.push({ category: "npk_excess", priority: "THEO_DOI", priority_vi: "Điều chỉnh", title: preNTitle, detail: preNDetail });
+          if (preNIv) {
+            actions.push({
+              category: preNIv.category || "npk_excess", priority: preNIv.priority || "THEO_DOI", priority_vi: preNIv.priority_vi || "Điều chỉnh",
+              title: formatIvTemplate(preNIv.title_vi, preNVars), detail: formatIvTemplate(preNIv.detail_vi, preNVars)
+            });
+          }
         }
       } else if (prof.npk_focus === "P_ROOT") {
         if (p < 20) { npkStatus = "WARNING"; penalties += 8; npkNote = `Lân phòng Lab thấp (P=${p.toFixed(0)} mg/kg) trong khi cây con cần Lân để phát triển bộ rễ.`; actions.push({ category: "npk_balance", priority: "BOI_DUONG", priority_vi: "Dinh dưỡng", title: "Ưu tiên Lân dễ tiêu + Humic kích rễ cây con", detail: "Tưới loãng chế phẩm giàu Lân & Axit Humic để rễ tơ bén nhanh, tránh bón nhiều Đạm đơn." }); }
@@ -2119,10 +2133,8 @@ const SoilAISandboxEngine = (function () {
       } else if (prof.npk_focus === "K_FRUIT") {
         if (k < 80) {
           npkStatus = "WARNING"; penalties += 10; npkNote = `Kali phòng Lab thấp (K=${k.toFixed(0)} mg/kg) trong giai đoạn ${cropVi} đang nuôi trái/hạt.`;
-          const kDetail = harvestOrgan === "sweet_fruit"
-            ? "Ưu tiên công thức NPK giàu Kali (12-12-17 hoặc Kali sunfat) kết hợp Canxi–Bo chống rụng/nứt trái."
-            : "Ưu tiên công thức giàu Kali (như K2SO4 / SOP) giúp chắc hạt/củ và tăng chất lượng nông sản.";
-          actions.push({ category: "npk_balance", priority: "BOI_DUONG", priority_vi: "Dinh dưỡng", title: `Tăng cường Kali (K) cho ${cropVi} giai đoạn ${stageVi.toLowerCase()}`, detail: kDetail });
+          const kStep = renderIntervention("k_fruit_low", traits, { crop_vi: cropVi, stage_vi: stageVi.toLowerCase() });
+          if (kStep) actions.push({ category: kStep.category, priority: kStep.priority, priority_vi: kStep.priority_vi, title: kStep.title, detail: kStep.detail });
         }
         else npkNote = "Kali & đa lượng phòng Lab khá tốt cho giai đoạn nuôi trái/làm hạt.";
       } else {
@@ -2404,16 +2416,28 @@ const SoilAISandboxEngine = (function () {
       usedCategories.add(category);
       queuedSteps.push({ category, priority, priority_vi: priorityVi, title, detail });
     }
+    const kbVarsCommon = {
+      moisture, temperature, temp: temperature, ec, ec_limit: ecLimit, ec_max: ecLimit, ec_warn: ecWarn,
+      ph, ph_opt_min: phOptMin, ph_opt_max: phOptMax, ph_acute_min: phAcMin, fc, wp,
+      t_min: tMin, t_max: tMax, target_m_min: targetMMin, target_m_max: targetMMax,
+      crop_vi: cropViCtx, stage_vi: stageViCtx.toLowerCase()
+    };
+    function addKbStep(intent, extraCtx = null, extraVars = null, severity = null) {
+      const ctx = extraCtx ? { ...traits, ...extraCtx } : traits;
+      const v = extraVars ? { ...kbVarsCommon, ...extraVars } : kbVarsCommon;
+      const st = renderIntervention(intent, ctx, v, severity);
+      if (st) addStep(st.category, st.priority, st.priority_vi, st.title, st.detail);
+      return st;
+    }
     function addThermalIntervention(severe = true) {
       const iv = selectIntervention(hasHeatStress ? "thermal_heat" : "thermal_cold", traits);
       if (!iv) return;
-      const vars = { temp: temperature, t_min: tMin, t_max: tMax, crop_vi: cropViCtx, stage_vi: stageViCtx.toLowerCase() };
       addStep(
         "thermal",
         severe ? "KHAN_CAP" : "THEO_DOI",
         severe ? "Khẩn cấp" : "Theo dõi",
-        formatIvTemplate(severe ? iv.title_severe_vi : iv.title_mild_vi, vars),
-        formatIvTemplate(severe ? iv.detail_severe_vi : iv.detail_mild_vi, vars)
+        formatIvTemplate(severe ? iv.title_severe_vi : iv.title_mild_vi, kbVarsCommon),
+        formatIvTemplate(severe ? iv.detail_severe_vi : iv.detail_mild_vi, kbVarsCommon)
       );
     }
 
@@ -2425,32 +2449,22 @@ const SoilAISandboxEngine = (function () {
       riskLevel = (hasSevereSalinity || (ec >= 2000 && (hasWaterlogging || hasPhAcid || hasHeatStress))) ? "CRITICAL" : "HIGH";
 
       if (hasSalinity && (hasWaterlogging || hasExcessWetFc)) {
+        const swIv = selectIntervention("salinity_wet_drain", { ...traits, has_ph_acid: hasPhAcid });
+        primaryRisk = formatIvTemplate(swIv.primary_risk_vi, kbVarsCommon);
+        title = formatIvTemplate(swIv.overall_title_vi, kbVarsCommon);
+        summary = formatIvTemplate(swIv.overall_summary_vi, kbVarsCommon);
+        prereq = formatIvTemplate(swIv.crop_prerequisite_note_vi, kbVarsCommon);
+        addKbStep("salinity_wet_drain", { has_ph_acid: hasPhAcid });
         if (hasPhAcid) {
-          primaryRisk = `Đa hiểm họa: Phèn nặng (pH ${ph.toFixed(2)}) + Nhiễm mặn (EC ${ec.toFixed(0)} µS/cm) & Ẩm cao (${moisture.toFixed(1)}%)`;
-          title = "Cảnh Báo Khẩn: Đất Chua Phèn Nặng Kèm Nhiễm Mặn – Xả Mặn/Ém Phèn & Khóa Phân NPK";
-          summary = `Đất đang chịu đa hiểm họa đồng thời: độ chua phèn nặng (pH = ${ph.toFixed(2)} < ${phAcMin.toFixed(1)}), nhiễm mặn vượt trần chịu đựng (EC = ${ec.toFixed(0)} >= ${ecLimit.toFixed(0)} µS/cm) và độ ẩm cao (${moisture.toFixed(1)}% > FC ${fc.toFixed(1)}%). Bắt buộc khơi thông thoát nước và xả rửa mặn/ém phèn theo đợt ngắn trước, khóa hoàn toàn phân vô cơ rồi mới bón vôi nâng pH lên ${phOptMin.toFixed(1)}–${phOptMax.toFixed(1)}.`;
-          prereq = `⚠️ Điều kiện tiên quyết: Đất vừa chua phèn nặng (pH ${ph.toFixed(2)}) vừa nhiễm mặn (EC ${ec.toFixed(0)} µS/cm). Phải tiêu thoát nước ngập, xả mặn đưa EC < ${ecWarn.toFixed(0)} µS/cm và nâng pH >= ${phOptMin.toFixed(1)} trước khi bón phân hay canh tác.`;
-          addStep("water_salinity", "KHAN_CAP", "Khẩn cấp", "Khơi thông thoát nước ngập & tưới xả loãng mặn / ém phèn theo đợt ngắn", `Độ ẩm đang cao (${moisture.toFixed(1)}% > FC ${fc.toFixed(1)}%) kèm EC ${ec.toFixed(0)} µS/cm và pH ${ph.toFixed(2)}. Khơi thông mương thoát nước ngập trước, sau đó xả rửa mặn/ém phèn từng đợt ngắn bằng nước ngọt có kiểm soát tiêu thoát để hạ EC dưới ${ecWarn.toFixed(0)} µS/cm.`);
-          addStep("npk_lock", "KHAN_CAP", "Khẩn cấp", "Tạm ngưng & khóa toàn bộ phân vô cơ / NPK tan nhanh", "Không bón Urê, NPK hay phân hóa học lúc này vì vừa làm tăng áp suất muối cháy rễ vừa bị cố định Lân trong đất chua nặng.");
-          addStep("ph_correction", "KHAN_CAP", "Khẩn cấp", `Bón vôi nông nghiệp nâng pH lên ${phOptMin.toFixed(1)}–${phOptMax.toFixed(1)} sau khi hạ áp lực muối`, `Sau khi nước ngập rút và áp lực muối giảm, rải vôi CaCO3 (250–350 kg/1000m²) hoặc Dolomite khử chua từ pH ${ph.toFixed(2)} lên ${phOptMin.toFixed(1)}–${phOptMax.toFixed(1)}.`);
+          addKbStep("npk_lock", { lock_context: "acid_saline" });
+          addKbStep("ph_acid_correction", { ph_context: "after_wet_salinity" });
           if (hasHeatStress || hasColdStress) addThermalIntervention(true);
-          addStep("monitoring", "THEO_DOI", "Theo dõi", `Đo lại pH & EC sau 5–7 ngày (mục tiêu pH >= ${phOptMin.toFixed(1)}, EC < ${ecWarn.toFixed(0)} µS/cm)`, "Chỉ bón hữu cơ vi sinh và Lân nung chảy khi cả pH lẫn EC đã về ngưỡng an toàn.");
+          addKbStep("salinity_monitoring", { monitor_context: "acid_wet_salinity" });
         } else {
-          primaryRisk = `Đa hiểm họa: Nhiễm mặn (EC ${ec.toFixed(0)} µS/cm) kèm Dư ẩm / Ngập úng (${moisture.toFixed(1)}%)`;
-          title = "Cảnh Báo Khẩn: Đất Nhiễm Mặn Kèm Ngập Úng – Thoát Nước & Xả Mặn Có Kiểm Soát";
-          summary = `Đất vừa nhiễm mặn (EC = ${ec.toFixed(0)} >= ${ecLimit.toFixed(0)} µS/cm) vừa quá ẩm/ngập úng (${moisture.toFixed(1)}% > FC ${fc.toFixed(1)}%). Cần khơi thông mương thoát nước ngập trước rồi xả rửa mặn từng đợt ngắn có kiểm soát tiêu thoát để tránh ngạt rễ.`;
-          prereq = `⚠️ Điều kiện tiên quyết: Đất nhiễm mặn (EC ${ec.toFixed(0)} µS/cm) kèm ngập úng (${moisture.toFixed(1)}%). Phải tiêu thoát nước ngập và xả mặn hạ EC < ${ecWarn.toFixed(0)} µS/cm trước khi bón phân.`;
-          addStep("water_salinity", "KHAN_CAP", "Khẩn cấp", "Khơi thông mương thoát nước ngập trước, sau đó xả rửa mặn từng đợt ngắn", `Tránh tưới đẫm liên tục khi đất đang bão hòa (${moisture.toFixed(1)}%). Mở rãnh tiêu thoát nước ngập trước, sau đó rửa mặn theo từng đợt ngắn bằng nước ngọt có thoát đáy để hạ EC từ ${ec.toFixed(0)} xuống < ${ecWarn.toFixed(0)} µS/cm.`);
-          addStep(
-            "npk_lock", "KHAN_CAP", "Khẩn cấp",
-            !isFloodedPaddy ? "Tạm ngưng toàn bộ phân vô cơ & khoáng tan nhanh (tránh KCl, ưu tiên K2SO4 / SOP)" : "Tạm ngưng toàn bộ phân vô cơ & khoáng tan nhanh",
-            !isFloodedPaddy
-              ? "Ngưng bón mọi loại phân hóa học tan nhanh để tránh cộng hưởng sốc muối cháy rễ; khi EC ổn định trở lại, tránh phân chỉ số muối cao (KCl) và ưu tiên K2SO4 (SOP)."
-              : "Ngưng bón mọi loại phân hóa học tan nhanh để tránh cộng hưởng sốc muối cháy rễ."
-          );
-          if (hasPhAlkaline) addStep("ph_correction", "KHAN_CAP", "Khẩn cấp", "Hạ độ kiềm bằng phân gốc Axit & Hữu cơ (không bón vôi)", `pH ${ph.toFixed(2)} đang kiềm cao; dùng hữu cơ sinh học hoặc phân gốc axit sau khi xả mặn.`);
+          addKbStep("npk_lock", { lock_context: "wet_saline" });
+          if (hasPhAlkaline) addKbStep("ph_alkaline", { ph_context: "after_wet_salinity" });
           if (hasHeatStress || hasColdStress) addThermalIntervention(true);
-          addStep("monitoring", "THEO_DOI", "Theo dõi", `Kiểm tra lại EC (< ${ecWarn.toFixed(0)} µS/cm) & phòng nấm rễ Trichoderma`, "Theo dõi EC giảm về mức an toàn và tưới nấm đối kháng Trichoderma ngừa thối rễ sau úng.");
+          addKbStep("salinity_monitoring", { monitor_context: "wet_salinity" });
         }
       } else if (hasDrought) {
         if (isMulti) {
@@ -2491,23 +2505,15 @@ const SoilAISandboxEngine = (function () {
         if (hasHeatStress || hasColdStress) prereqExtras.push("nhiệt độ");
         const prereqExtraClause = prereqExtras.length ? ` và ổn định ${prereqExtras.join("/")}` : "";
         prereq = `⚠️ Điều kiện tiên quyết: Độ ẩm đất dưới điểm héo (${moisture.toFixed(1)}% < WP ${wp.toFixed(1)}%). Cần tưới ẩm lên tối thiểu ${targetMMin.toFixed(0)}% (về dải ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}%)${prereqExtraClause} trước khi bón phân.`;
-        addStep("water_salinity", "KHAN_CAP", "Khẩn cấp", `Tưới cứu ẩm chia nhiều đợt nhỏ đưa độ ẩm về ${targetMMin.toFixed(0)}–${targetMMax.toFixed(0)}%`, `Độ ẩm hiện tại ${moisture.toFixed(1)}% (< điểm héo WP ${wp.toFixed(1)}%). Tưới nhỏ giọt / phun sương chia nhiều đợt nhỏ trong ngày để nước ngấm sâu 20–30 cm và phục hồi sức hút rễ.`);
+        addKbStep("drought", { scope: "diagnosis" });
         if (hasSalinity || hasNpkExcess) {
-          if (hasSalinity && !isFloodedPaddy) {
-            addStep("npk_lock", "KHAN_CAP", "Khẩn cấp", `Ngưng phân hóa học & rửa loãng hạ EC < ${ecWarn.toFixed(0)} µS/cm (tránh KCl, ưu tiên K2SO4 / SOP)`, `EC hiện tại ${ec.toFixed(0)} µS/cm vượt trần an toàn (${ecLimit.toFixed(0)} µS/cm) trong khi đất đang rất khô. Tuyệt đối ngưng mọi phân hóa học tan nhanh, dùng nước ngọt pha loãng muối vùng rễ; khi bón phân trở lại, tránh phân chỉ số muối cao như KCl (Kali clorua) và ưu tiên Kali sunfat K2SO4 (SOP).`);
-          } else if (hasSalinity && isFloodedPaddy) {
-            addStep("npk_lock", "KHAN_CAP", "Khẩn cấp", "Ngưng phân vô cơ & xả nước ngọt rửa mặn (ECw < 2000 µS/cm), bón gypsum & ưu tiên giống OM5451", `EC hiện tại ${ec.toFixed(0)} µS/cm vượt trần an toàn (${ecLimit.toFixed(0)} µS/cm). Ngưng phân hóa học tan nhanh, dẫn nước ngọt ECw < 2000 µS/cm rửa mặn kết hợp thạch cao (gypsum) và ưu tiên giống chịu mặn OM5451.`);
-          } else {
-            addStep("npk_lock", "KHAN_CAP", "Khẩn cấp", `Ngưng phân hóa học & tưới loãng hạ EC dưới ${ecWarn.toFixed(0)} µS/cm`, `EC hiện tại ${ec.toFixed(0)} µS/cm vượt trần an toàn (${ecLimit.toFixed(0)} µS/cm) trong khi đất đang rất khô. Tuyệt đối ngưng mọi phân hóa học tan nhanh và dùng nước ngọt pha loãng muối vùng rễ.`);
-          }
+          addKbStep("npk_lock", { lock_context: hasSalinity ? "drought_saline" : "drought_npk_excess" });
         }
         if (hasHeatStress || hasColdStress) addThermalIntervention(true);
-        else if (!isFloodedPaddy) {
-          addStep("thermal", "THEO_DOI", "Theo dõi", "Phủ bổi rơm rạ giữ ẩm bề mặt luống", "Che phủ quanh gốc bằng rơm rạ mục hoặc cỏ khô để giảm bốc thoát hơi nước.");
-        }
-        if (hasPhAcid) addStep("ph_correction", "KHAN_CAP", "Khẩn cấp", `Bón vôi bột nông nghiệp khử chua nâng pH lên ${phOptMin.toFixed(1)}–${phOptMax.toFixed(1)}`, `Rải vôi CaCO3 hoặc Dolomite kết hợp đợt tưới ẩm để vôi hòa tan, nâng pH từ ${ph.toFixed(2)}.`);
-        else if (hasPhAlkaline) addStep("ph_correction", "KHAN_CAP", "Khẩn cấp", "Hạ độ kiềm bằng phân gốc Axit & Hữu cơ (không bón vôi)", `Dùng SA hoặc MAP kết hợp hữu cơ sinh học trung hòa kiềm từ pH ${ph.toFixed(2)}.`);
-        addStep("recovery", "BOI_DUONG", "Bồi dưỡng", "Chỉ bón phân hòa tan sau khi độ ẩm vượt ngưỡng WP và EC an toàn", "Hòa loãng phân tưới sau khi độ ẩm đất đã phục hồi ổn định trong vùng nước hữu hiệu và EC về ngưỡng an toàn.");
+        else addKbStep("drought_mulch");
+        if (hasPhAcid) addKbStep("ph_acid_correction", { ph_context: "with_drought" });
+        else if (hasPhAlkaline) addKbStep("ph_alkaline", { ph_context: "with_drought" });
+        addKbStep("drought_recovery");
       } else if (hasSalinity) {
         const salIv = selectIntervention("salinity_flush", traits);
         primaryRisk = `Nhiễm mặn / Muối hòa tan cao (EC ${ec.toFixed(0)} >= ${ecLimit.toFixed(0)} µS/cm) – Nguy cơ cháy rễ & giảm năng suất`;
@@ -2515,46 +2521,43 @@ const SoilAISandboxEngine = (function () {
         summary = `Chỉ số độ dẫn điện EC tăng lên ${ec.toFixed(0)} µS/cm (vượt ngưỡng an toàn ${ecLimit.toFixed(0)} µS/cm của ${cropViCtx}), tạo áp suất thẩm thấu ngược khiến rễ cây mất nước và suy giảm năng suất mạnh. TUYỆT ĐỐI KHÔNG bón thêm phân hóa học lúc này; tập trung xả nước ngọt rửa mặn trước.`;
         prereq = `⚠️ Điều kiện tiên quyết: Đất đang nhiễm mặn nghiêm trọng (EC = ${ec.toFixed(0)} µS/cm). BẮT BUỘC xả rửa mặn đưa EC về dưới ${ecWarn.toFixed(0)} µS/cm trước khi xuống giống hoặc bón phân.`;
         if (salIv) {
-          const sVars = { ec, ec_max: ecLimit, ec_warn: ecWarn, crop_vi: cropViCtx, stage_vi: stageViCtx.toLowerCase() };
-          addStep("water_salinity", "KHAN_CAP", "Khẩn cấp", formatIvTemplate(salIv.title_severe_vi, sVars), formatIvTemplate(salIv.detail_severe_vi, sVars));
+          addStep("water_salinity", "KHAN_CAP", "Khẩn cấp", formatIvTemplate(salIv.title_severe_vi, kbVarsCommon), formatIvTemplate(salIv.detail_severe_vi, kbVarsCommon));
         }
-        addStep(
-          "npk_lock", "KHAN_CAP", "Khẩn cấp", "Tạm ngưng toàn bộ phân vô cơ & khoáng tan nhanh",
-          !isFloodedPaddy
-            ? "Tuyệt đối không bón Urê, NPK hay phân chỉ số muối cao (KCl) vì sẽ làm tăng nồng độ ion muối gây cháy rễ; khi EC ổn định trở lại, ưu tiên phân chỉ số muối thấp như K2SO4 (SOP)."
-            : "Tuyệt đối ngưng bón phân vô cơ tan nhanh khi ruộng đang nhiễm mặn để tránh cháy rễ non và sốc thẩm thấu."
-        );
-        if (hasPhAcid) addStep("ph_correction", "KHAN_CAP", "Khẩn cấp", `Bón vôi nâng pH lên ${phOptMin.toFixed(1)}–${phOptMax.toFixed(1)} sau khi rửa mặn`, `Sau khi xả muối, bón vôi CaCO3/Dolomite khử chua từ pH ${ph.toFixed(2)}.`);
-        else if (hasPhAlkaline) addStep("ph_correction", "KHAN_CAP", "Khẩn cấp", "Hạ độ kiềm bằng hữu cơ & phân gốc Axit sau khi xả mặn", `pH ${ph.toFixed(2)} kiềm cao; không bón vôi, dùng hữu cơ sinh học để trung hòa.`);
+        addKbStep("npk_lock", { lock_context: "saline_solo" });
+        if (hasPhAcid) addKbStep("ph_acid_correction", { ph_context: "after_salinity" });
+        else if (hasPhAlkaline) addKbStep("ph_alkaline", { ph_context: "after_salinity" });
         if (hasHeatStress || hasColdStress) addThermalIntervention(true);
-        addStep("monitoring", "THEO_DOI", "Theo dõi", `Kiểm tra hạ chỉ số EC mục tiêu (< ${ecWarn.toFixed(0)} µS/cm)`, `Đo lại cảm biến sau các lần xả nước; chỉ bón phân trở lại khi EC ổn định dưới ${ecWarn.toFixed(0)} µS/cm.`);
-        addStep("recovery", "BOI_DUONG", "Bồi dưỡng", "Tái tạo sinh học bằng Axit Humic & Phân hữu cơ vi sinh", "Sau khi xả mặn thành công, tưới Axit Humic/Fulvic và hữu cơ vi sinh phục hồi rễ tơ.");
+        addKbStep("salinity_monitoring", { monitor_context: "salinity_solo" });
+        addKbStep("salinity_recovery");
       } else if (hasPhAcid) {
-        const acidLabel = isAcidSulfateZone ? "Đất chua phèn nặng" : "Đất chua nặng (ngộ độc Al³⁺ & cố định Lân)";
-        primaryRisk = `${acidLabel} – Cố định lân & khóa dinh dưỡng rễ cây`;
-        title = `Cảnh Báo: ${acidLabel} – Khóa Bón Phân NPK & Ưu Tiên Bón Vôi`;
-        summary = `Độ chua đất đang ở mức báo động (pH = ${ph.toFixed(2)} < ${phAcMin.toFixed(1)}), làm giải phóng độc tố nhôm/sắt tự do (Al³⁺) và ức chế rễ. Ở mức pH này, rễ cây bị nghẹt không thể hấp thụ được phân bón NPK (lân bị cố định hoàn toàn). Tạm khóa bón phân NPK vô cơ và tập trung bón vôi nông nghiệp nâng pH lên dải ${phOptMin.toFixed(1)}–${phOptMax.toFixed(1)}.`;
-        prereq = `⚠️ Điều kiện tiên quyết: ${acidLabel} (pH = ${ph.toFixed(2)}). Cần bón vôi nâng pH lên tối thiểu ${phOptMin.toFixed(1)} và KHÔNG bón thúc phân hóa học NPK trước khi cải tạo pH.`;
-        if (hasWaterlogging) addStep("water_salinity", "KHAN_CAP", "Khẩn cấp", "Ngưng tưới & khơi thông thoát nước ngập trước khi bón vôi", `Độ ẩm ${moisture.toFixed(1)}% đang ngập úng; cần tiêu thoát nước trước khi rải vôi khử chua.`);
-        addStep("ph_correction", "KHAN_CAP", "Khẩn cấp", "Bón vôi bột nông nghiệp khử chua & Tưới ẩm hòa tan vôi", `Rải đều vôi nông nghiệp CaCO3 (250–350 kg/1000m²) hoặc Dolomite rồi tưới ẩm nhẹ để vôi thẩm thấu, nâng pH từ ${ph.toFixed(2)} lên dải an toàn ${phOptMin.toFixed(1)}–${phOptMax.toFixed(1)}.`);
-        addStep("npk_lock", "KHAN_CAP", "Khẩn cấp", `Tạm khóa toàn bộ phân NPK vô cơ cho tới khi pH >= ${phOptMin.toFixed(1)}`, "Không bón thúc phân NPK hóa học lúc này vì đất chua nặng sẽ cố định Lân, gây lãng phí và càng làm chua đất hơn.");
-        addStep("recovery", "BOI_DUONG", "Bồi dưỡng", "Kiểm tra lại pH sau 7 ngày rồi mới bổ sung hữu cơ & Lân nung chảy", "Khi pH đã nâng lên ổn định, sử dụng phân hữu cơ vi sinh hoai mục kết hợp Lân nung chảy để tái tạo hệ đệm đất.");
+        const soilAcidType = isAcidSulfateZone ? "acid_sulfate" : "upland_acid";
+        const acidIv = selectIntervention("ph_acid_profile", { ...traits, soil_acid_type: soilAcidType });
+        primaryRisk = formatIvTemplate(acidIv.primary_risk_vi, kbVarsCommon);
+        title = formatIvTemplate(acidIv.overall_title_vi, kbVarsCommon);
+        summary = formatIvTemplate(acidIv.overall_summary_vi, kbVarsCommon);
+        prereq = formatIvTemplate(acidIv.crop_prerequisite_note_vi, kbVarsCommon);
+        if (hasWaterlogging) addKbStep("waterlogging_before_lime");
+        addKbStep("ph_acid_profile", { soil_acid_type: soilAcidType });
+        addKbStep("npk_lock", { lock_context: "acid_solo" });
+        addKbStep("ph_acid_recovery");
       } else if (hasPhAlkaline) {
-        primaryRisk = "Đất kiềm hóa cao – Kết tủa vi lượng & cản trở sinh trưởng";
-        title = "Cảnh Báo: Đất Kiềm Hóa Cao – Cần Hạ Độ Kiềm Thổ Nhưỡng";
-        summary = `Độ pH đất đạt ${ph.toFixed(2)} thuộc nhóm đất kiềm mạnh, gây kết tủa các khoáng vi lượng thiết yếu (Sắt, Kẽm, Mangan). Tuyệt đối không bón thêm vôi hay tro trấu. Cần sử dụng phân bón gốc axit hóa và phân hữu cơ để kéo giảm pH về dải cân bằng.`;
-        prereq = `⚠️ Điều kiện tiên quyết: pH đất kiềm cao (${ph.toFixed(2)}). Cần bổ sung vi lượng chelate và hạ độ kiềm trước khi trồng các loại cây mẫn cảm.`;
-        addStep("ph_correction", "KHAN_CAP", "Khẩn cấp", "Hạ độ kiềm bằng phân bón gốc Axit & Hữu cơ", "Sử dụng phân SA (Ammoni Sunfat) hoặc MAP kết hợp tưới phân hữu cơ sinh học để trung hòa môi trường kiềm.");
-        addStep("recovery", "BOI_DUONG", "Bồi dưỡng", "Phun bổ sung vi lượng dạng Chelate qua lá", "Vì rễ khó hút vi lượng trong đất kiềm, phun vi lượng tổng hợp dạng Chelate qua tán lá để chống vàng lá gân xanh cho cây.");
-        addStep("monitoring", "THEO_DOI", "Theo dõi", "Kiểm soát nguồn nước tưới", "Kiểm tra nguồn nước tưới giếng khoan xem có bị nhiễm vôi/nước cứng hay không để có biện pháp lắng lọc.");
+        const alkIv = selectIntervention("ph_alkaline", { ...traits, ph_context: "acute_solo" });
+        primaryRisk = formatIvTemplate(alkIv.primary_risk_vi, kbVarsCommon);
+        title = formatIvTemplate(alkIv.overall_title_vi, kbVarsCommon);
+        summary = formatIvTemplate(alkIv.overall_summary_vi, kbVarsCommon);
+        prereq = formatIvTemplate(alkIv.crop_prerequisite_note_vi, kbVarsCommon);
+        addKbStep("ph_alkaline", { ph_context: "acute_solo" });
+        addKbStep("ph_alkaline_recovery");
+        addKbStep("ph_alkaline_monitoring");
       } else if (hasWaterlogging) {
-        primaryRisk = "Ngập úng quá bão hòa – Nguy cơ ngạt rễ & nấm bệnh gốc";
-        title = "Cảnh Báo: Đất Quá Ẩm / Ngập Úng – Ưu Tiên Thoát Nước";
-        summary = `Độ ẩm đất đạt ${moisture.toFixed(1)}% vượt xa sức chứa ẩm đồng ruộng (FC ${fc.toFixed(1)}%), đẩy không khí ra khỏi mao quản đất khiến rễ bị ngạt oxy. Nguy cơ bùng phát nấm Phytophthora gây thối rễ vàng lá. Cần ngưng tưới và khơi thông thoát nước ngay.`;
-        prereq = "⚠️ Điều kiện tiên quyết: Đất đang thừa nước/úng rễ. Cần tiêu thoát nước tốt trước khi gieo trồng.";
-        addStep("water_salinity", "KHAN_CAP", "Khẩn cấp", "Ngưng tưới hoàn toàn & Khơi thông mương rãnh", "Tạm dừng toàn bộ lịch tưới. Nạo vét rãnh thoát nước giữa các luống để hạ mực nước ngầm nhanh nhất.");
-        addStep("monitoring", "THEO_DOI", "Theo dõi", "Phá váng mặt luống sau khi nước rút", "Xới nhẹ phá lớp váng bùn trên bề mặt để đất thông thoáng, cung cấp lại oxy cho bộ rễ thở.");
-        addStep("recovery", "BOI_DUONG", "Bồi dưỡng", "Tưới chế phẩm sinh học Trichoderma ngừa nấm rễ", "Bổ sung nấm đối kháng Trichoderma tưới quanh vùng rễ để phòng trừ các loại nấm gây thối cổ rễ.");
+        const wlIv = selectIntervention("waterlogging", { ...traits, scope: "diagnosis" });
+        primaryRisk = formatIvTemplate(wlIv.primary_risk_vi, kbVarsCommon);
+        title = formatIvTemplate(wlIv.overall_title_vi, kbVarsCommon);
+        summary = formatIvTemplate(wlIv.overall_summary_vi, kbVarsCommon);
+        prereq = formatIvTemplate(wlIv.crop_prerequisite_note_vi, kbVarsCommon);
+        addKbStep("waterlogging", { scope: "diagnosis" });
+        addKbStep("waterlogging_monitoring");
+        addKbStep("waterlogging_recovery");
       } else {
         if (hasHeatStress) {
           primaryRisk = `Sốc nhiệt tầng rễ (${temperature.toFixed(1)}°C > ${tMax.toFixed(0)}°C)`;
@@ -2576,47 +2579,36 @@ const SoilAISandboxEngine = (function () {
         addStep("monitoring", "THEO_DOI", "Theo dõi", "Theo dõi lại nhiệt độ đất và độ ẩm sau điều tiết", "Đo lại nhiệt độ tầng rễ ở khung giờ trưa/sáng sớm để điều chỉnh kịp thời.");
       }
       plan = queuedSteps.map((st, idx) => ({ step: idx + 1, priority: st.priority, priority_vi: st.priority_vi, title: st.title, detail: st.detail }));
-    } else if ((ec > 0 && ec < 250) && (hydraulics?.sqi_score != null && Number(hydraulics.sqi_score) >= 45.0) && healthCode !== "KEM") {
-      const sqiDisplay = Number(hydraulics.sqi_score);
-      primaryRisk = `Dung dịch đất loãng ion khoáng hòa tan (EC ${ec.toFixed(0)} µS/cm)`;
-      riskLevel = "MEDIUM";
-      title = "Nền Đất Ổn Định – Dung Dịch Loãng Khoáng Hòa Tan (EC Thấp)";
-      summary = `Nền hữu cơ và cấu trúc đất tốt (SQI ${sqiDisplay.toFixed(0)}/100, pH ${ph.toFixed(2)}, độ ẩm ${moisture.toFixed(1)}%), nhưng độ dẫn điện EC thấp (${ec.toFixed(0)} µS/cm) cho thấy nồng độ ion khoáng hòa tan hiện đang loãng. Cần bổ sung phân khoáng cân đối chia nhiều đợt nhỏ theo nhu cầu giai đoạn của cây.`;
-      plan = [
-        { step: 1, priority: "BOI_DUONG", priority_vi: "Bồi dưỡng", title: "Bổ sung phân khoáng cân đối chia nhiều đợt nhỏ", detail: `EC dung dịch đất hiện thấp (${ec.toFixed(0)} µS/cm) trong khi nền hữu cơ vẫn tốt (SQI ${sqiDisplay.toFixed(0)}/100). Bón thúc khoáng cân đối theo chu kỳ cây trồng để nâng dần EC hòa tan lên dải 500–1200 µS/cm.` },
-        { step: 2, priority: "THEO_DOI", priority_vi: "Theo dõi", title: "Kiểm tra hấp thu qua chỉ số EC & quan sát tán lá", detail: "Sau khi bón phân, theo dõi lại EC và màu sắc tán lá thực tế để tinh chỉnh liều lượng chính xác." }
-      ];
-    } else if (healthCode === "KEM" || (ec > 0 && ec < 250)) {
-      primaryRisk = "Đất nghèo ion khoáng hòa tan / Chỉ số chất lượng nền đất SQI thấp";
-      riskLevel = "MEDIUM";
-      title = "Đất Nghèo Độ Phì – Cần Cải Tạo Nền Hữu Cơ & Bổ Sung Khoáng";
-      summary = `Môi trường pH (${ph.toFixed(2)}) và độ ẩm (${moisture.toFixed(1)}%) trong ngưỡng an toàn, nhưng chất lượng nền đất SQI thấp hoặc độ dẫn điện EC thấp (${ec.toFixed(0)} µS/cm) cho thấy dung dịch đất nghèo ion khoáng hòa tan. Cần bồi bổ phân chuồng hoai mục và bón khoáng cân đối theo chu kỳ cây trồng.`;
-      prereq = "💡 Khuyến nghị: Đất đang nghèo khoáng hòa tan/mùn. Nên bón lót phân hữu cơ hoai mục trước khi xuống giống.";
-      plan = [
-        { step: 1, priority: "KHAN_CAP", priority_vi: "Khẩn cấp", title: "Bón lót phân chuồng ủ hoai & Phân vi sinh", detail: "Bón 1–2 tấn phân chuồng hoai mục/1000m² để làm giàu mùn hữu cơ (SOC) và nâng khả năng giữ dinh dưỡng (CEC)." },
-        { step: 2, priority: "BOI_DUONG", priority_vi: "Bồi dưỡng", title: "Bổ sung phân khoáng cân đối theo nhu cầu cây trồng", detail: "Bón chia nhiều đợt nhỏ kết hợp theo dõi độ dẫn điện EC hòa tan tăng dần lên dải 500–1200 µS/cm." },
-        { step: 3, priority: "THEO_DOI", priority_vi: "Theo dõi", title: "Kiểm tra hấp thu qua chỉ số EC & quan sát lá", detail: "Sau khi bón phân, theo dõi EC và màu sắc tán lá thực tế để điều chỉnh liều lượng chính xác." }
-      ];
-    } else if (healthCode === "TRUNG_BINH" || healthScore < 75) {
-      primaryRisk = "Độ phì trung bình – Cần bổ sung hữu cơ & khoáng cân đối";
-      riskLevel = "LOW";
-      title = "Thổ Nhưỡng Ổn Định – Cần Bổ Sung Cân Đối Dinh Dưỡng";
-      summary = `Chất lượng đất nhìn chung ở mức ổn định (Ẩm độ ${moisture.toFixed(1)}%, pH ${ph.toFixed(2)}, EC ${ec.toFixed(0)} µS/cm). Môi trường đất thích hợp cho cây trồng sinh trưởng, chỉ cần bổ sung hữu cơ và bón thúc nhẹ định kỳ.`;
-      plan = [
-        { step: 1, priority: "THEO_DOI", priority_vi: "Theo dõi", title: "Duy trì chế độ tưới tiêu theo nền đất (FC/WP)", detail: `Độ ẩm đất (${moisture.toFixed(1)}%) và nhiệt độ (${temperature.toFixed(1)}°C) đang trong dải thuận lợi. Tiếp tục tưới định kỳ theo nhu cầu nước của cây trồng.` },
-        { step: 2, priority: "BOI_DUONG", priority_vi: "Bồi dưỡng", title: "Bón thúc dinh dưỡng & hữu cơ bổ sung", detail: `EC hiện tại ${ec.toFixed(0)} µS/cm trong ngưỡng an toàn. Kết hợp phân hữu cơ amino acid/vi sinh và bón thúc cân đối theo giai đoạn cây.` },
-        { step: 3, priority: "THEO_DOI", priority_vi: "Theo dõi", title: "Giám sát định kỳ trạng thái đất", detail: "Theo dõi diễn biến pH, EC và độ ẩm qua các đợt đo để can thiệp kịp thời." }
-      ];
     } else {
-      primaryRisk = "Không có rủi ro (Thổ nhưỡng đạt chuẩn lý tưởng)";
-      riskLevel = "LOW";
-      title = "Thổ Nhưỡng Rất Tốt – Dải Sinh Trưởng Đạt Chuẩn Xuất Sắc";
-      summary = `Môi trường đất đạt chất lượng rất tốt với sự hài hòa giữa độ ẩm (${moisture.toFixed(1)}%), độ chua tối ưu (pH ${ph.toFixed(2)}) và độ dẫn điện an toàn (${ec.toFixed(0)} µS/cm). Nền đất phì nhiêu thuận lợi cho bộ rễ phát triển mạnh mẽ.`;
-      plan = [
-        { step: 1, priority: "THEO_DOI", priority_vi: "Theo dõi", title: "Duy trì chế độ canh tác & tưới tiêu tối ưu", detail: `Các chỉ số độ ẩm (${moisture.toFixed(1)}%) và EC (${ec.toFixed(0)} µS/cm) đều rất chuẩn. Duy trì quy trình tưới tiêu nhỏ giọt tự động hiện hành.` },
-        { step: 2, priority: "BOI_DUONG", priority_vi: "Bồi dưỡng", title: "Bổ sung định kỳ phân hữu cơ sinh học duy trì độ phì", detail: "Bón dặm phân trùn quế hoặc phân hữu cơ vi sinh định kỳ để giữ gìn tầng mùn và hệ sinh thái đất màu mỡ lâu dài." },
-        { step: 3, priority: "THEO_DOI", priority_vi: "Theo dõi", title: "Tự tin triển khai các giống cây trồng năng suất cao", detail: "Đất đã sẵn sàng cho các nhóm cây trồng khuyến nghị đạt hiệu quả kinh tế cao nhất." }
-      ];
+      const sqiDisplay = hydraulics?.sqi_score != null ? Number(hydraulics.sqi_score) : healthScore;
+      let protoIntent, protoCtx;
+      if ((ec > 0 && ec < 250) && (hydraulics?.sqi_score != null && Number(hydraulics.sqi_score) >= 45.0) && healthCode !== "KEM") {
+        protoIntent = "low_ec_rich_soc";
+        protoCtx = { ...traits, soil_fertility_state: "HIGH_SQI_LOW_EC", soil_health_code: healthCode };
+      } else if (healthCode === "KEM" || (ec > 0 && ec < 250)) {
+        protoIntent = "low_sqi_poor_soc";
+        protoCtx = { ...traits, soil_fertility_state: "LOW_SQI_POOR", soil_health_code: healthCode };
+      } else if (healthCode === "TRUNG_BINH" || healthScore < 75) {
+        protoIntent = "moderate_soil";
+        protoCtx = { ...traits, soil_fertility_state: "MODERATE", soil_health_code: healthCode };
+      } else {
+        protoIntent = "optimal_soil";
+        protoCtx = { ...traits, soil_fertility_state: "GOOD", soil_health_code: healthCode };
+      }
+      const proto = selectIntervention(protoIntent, protoCtx);
+      const protoVars = { ...kbVarsCommon, sqi_display: sqiDisplay };
+      primaryRisk = formatIvTemplate(proto.primary_risk_vi, protoVars);
+      riskLevel = String(proto.risk_level);
+      title = formatIvTemplate(proto.overall_title_vi, protoVars);
+      summary = formatIvTemplate(proto.overall_summary_vi, protoVars);
+      prereq = proto.crop_prerequisite_note_vi ? formatIvTemplate(proto.crop_prerequisite_note_vi, protoVars) : null;
+      plan = (proto.steps || []).map((st, idx) => ({
+        step: idx + 1,
+        priority: st.priority,
+        priority_vi: st.priority_vi,
+        title: formatIvTemplate(st.title_vi, protoVars),
+        detail: formatIvTemplate(st.detail_vi, protoVars)
+      }));
     }
 
     if (stageAnalysis) {
@@ -2761,10 +2753,18 @@ const SoilAISandboxEngine = (function () {
       const stTraits = stageAnalysis.crop_traits || {};
       const tPhMin = Number(stageAnalysis.target_ph_min ?? 5.5);
       const tPhMax = Number(stageAnalysis.target_ph_max ?? 7.0);
-      if (stTraits.ph_group === "acidophilic" && ph >= tPhMin && ph <= tPhMax) {
-        const phShapObj = (sq.shap_attributions || []).find((x) => x.feature === "ph_h2o");
-        const phShap = phShapObj ? Number(phShapObj.shap_value) : 0.0;
-        sqiForCrop = clip(sqiForCrop + Math.max(0.0, -phShap), 0, 100);
+      if (stTraits.ph_group === "acidophilic") {
+        let phRecoveryRatio = 0.0;
+        if (ph >= tPhMin && ph <= tPhMax) {
+          phRecoveryRatio = 1.0;
+        } else if (ph >= tPhMin - 0.5 && ph < tPhMin) {
+          phRecoveryRatio = Math.max(0.0, 1.0 - (tPhMin - ph) / 0.5);
+        }
+        if (phRecoveryRatio > 0.0) {
+          const phShapObj = (sq.shap_attributions || []).find((x) => x.feature === "ph_h2o");
+          const phShap = phShapObj ? Number(phShapObj.shap_value) : 0.0;
+          sqiForCrop = clip(sqiForCrop + Math.max(0.0, -phShap) * phRecoveryRatio, 0, 100);
+        }
       }
       baseHealthScore = round(clip(sqiForCrop, 0, 100), 1);
       healthScore = round(clip(Math.min(sqiForCrop, Number(stageAnalysis.stage_score)), 0, 100), 1);
@@ -2798,6 +2798,31 @@ const SoilAISandboxEngine = (function () {
       profile.measurement_warnings.push(`${SENSOR_GUARD_NOTES_VI[sg.status]} (mẫu=${sg.window_size}, độ tin cậy=${(sg.confidence * 100).toFixed(1)}%).`);
     }
     const diag = synthesizeDiagnosis(moisture, temperature, ec, ph, healthCode, healthScore, sq, stageAnalysis);
+    const anomNoteVi = isAnom ? SENSOR_GUARD_NOTES_VI[sg.status] : SENSOR_GUARD_NOTES_VI.VALID_SOIL;
+    if (isAnom && !sg.is_valid_soil && Number(sg.confidence) >= 0.85 && Number(sg.window_size || 1) >= 3) {
+      const sgKb = selectIntervention("sensor_guard_anomaly", {});
+      if (sgKb) {
+        const sgVars = {
+          guard_status: String(sg.status || "DRIFT_OR_STUCK_SENSOR"),
+          guard_conf_pct: round(Number(sg.confidence) * 100.0, 1),
+          guard_note: anomNoteVi
+        };
+        const sgStep = {
+          step: 1,
+          priority: sgKb.priority || "KHAN_CAP",
+          priority_vi: sgKb.priority_vi || "Khẩn cấp",
+          title: formatIvTemplate(sgKb.title_vi, sgVars),
+          detail: formatIvTemplate(sgKb.detail_vi, sgVars)
+        };
+        diag.action_plan = [sgStep, ...(diag.action_plan || []).map((st, idx) => ({ ...st, step: idx + 2 }))];
+        diag.primary_risk = formatIvTemplate(sgKb.primary_risk_vi, sgVars);
+        diag.overall_title = formatIvTemplate(sgKb.overall_title_vi, sgVars);
+        diag.overall_summary = formatIvTemplate(sgKb.summary_prefix_vi, sgVars) + diag.overall_summary;
+        if (diag.risk_level !== "HIGH" && diag.risk_level !== "CRITICAL") {
+          diag.risk_level = "HIGH";
+        }
+      }
+    }
     const diagnosticFacts = buildDiagnosticFacts(moisture, temperature, ec, ph, sq, stageAnalysis);
     const targetMatch = targetCropId ? allScoredAdj.find((c) => c.crop_id === targetCropId) : null;
     const targetEval = targetMatch ? buildTargetCropAdvisory(targetMatch, diag.risk_level, diag.crop_prerequisite_note, stageAnalysis) : null;
@@ -2811,7 +2836,7 @@ const SoilAISandboxEngine = (function () {
         is_anomaly: isAnom,
         anomaly_score: round(1 - validProb, 4),
         guard_status: sg.status,
-        note: isAnom ? SENSOR_GUARD_NOTES_VI[sg.status] : SENSOR_GUARD_NOTES_VI.VALID_SOIL
+        note: anomNoteVi
       },
       soil_health: {
         code: healthCode,
@@ -2868,7 +2893,7 @@ const SoilAISandboxEngine = (function () {
   }
 
   const PRESETS = [
-    { name: "Test 1: Sầu riêng Ra bông 22% + Lab N=95", moisture: 22, temp: 27, ec: 600, ph: 5.8, n: 95, p: 35, k: 120, labNpk: true, lat: 10.925, lon: 107.385, crop: "durian", stage: "flowering", days: "", sg: "valid_10" },
+    { name: "Test 1: Sầu riêng Ra bông 25.5% + Lab N=95", moisture: 25.5, temp: 27, ec: 600, ph: 5.8, n: 95, p: 35, k: 120, labNpk: true, lat: 10.925, lon: 107.385, crop: "durian", stage: "flowering", days: "", sg: "valid_10" },
     { name: "Test 2: Bẫy chua pH 4.4 (Khóa NPK)", moisture: 22, temp: 27, ec: 600, ph: 4.4, n: 65, p: 28, k: 90, labNpk: false, lat: 10.925, lon: 107.385, crop: "durian", stage: "vegetative", days: "", sg: "valid_10" },
     { name: "Test 3: Đất trống Xuân Lộc (Đồng Nai)", moisture: 31, temp: 27, ec: 420, ph: 5.6, n: 50, p: 20, k: 80, labNpk: false, lat: 10.925, lon: 107.385, crop: "", stage: "", days: "", sg: "valid_10" },
     { name: "Sầu riêng · Cây con (EC 1100)", moisture: 32, temp: 26.5, ec: 1100, ph: 6.0, n: 45, p: 28, k: 70, labNpk: false, lat: 12.67, lon: 108.04, crop: "durian", stage: "seedling", days: "20", sg: "valid_10" },
@@ -2881,13 +2906,13 @@ const SoilAISandboxEngine = (function () {
 
   const DEFAULT_BATCH_SUITE = [
     {
-      name: "1. Test 1 (Lab NPK): Sầu riêng ra bông ẩm 22% (trong dải siết nước) + Lab N=95 -> KHÔNG báo khô hạn, BẮT ĐÚNG dư Đạm N_max",
-      input: { moisture: 22, temperature: 27, ec: 600, ph: 5.8, nitrogen: 95, phosphorus: 35, potassium: 120, npk_is_lab_verified: true, latitude: 10.925, longitude: 107.385, target_crop_id: "durian", growth_stage: "flowering", sg_mode: "valid_10" },
+      name: "1. Test 1 (Lab NPK): Sầu riêng ra bông ẩm 25.5% (trong dải siết nước) + Lab N=95 -> KHÔNG báo khô hạn, BẮT ĐÚNG dư Đạm N_max",
+      input: { moisture: 25.5, temperature: 27, ec: 600, ph: 5.8, nitrogen: 95, phosphorus: 35, potassium: 120, npk_is_lab_verified: true, latitude: 10.925, longitude: 107.385, target_crop_id: "durian", growth_stage: "flowering", sg_mode: "valid_10" },
       expected: { is_hardware_error: false, sensor_guard_status: "VALID_SOIL", stage_status_in: ["RISK"], warning_contains: "dư đạm", title_not_contains: "khô hạn" }
     },
     {
-      name: "2. RS485 NPK (mặc định tắt Lab): Sầu riêng ra bông ẩm 22% + RS485 N=95 -> KHÔNG báo giả từ NPK nội suy EC",
-      input: { moisture: 22, temperature: 27, ec: 600, ph: 5.8, nitrogen: 95, phosphorus: 35, potassium: 120, npk_is_lab_verified: false, latitude: 10.925, longitude: 107.385, target_crop_id: "durian", growth_stage: "flowering", sg_mode: "valid_10" },
+      name: "2. RS485 NPK (mặc định tắt Lab): Sầu riêng ra bông ẩm 25.5% + RS485 N=95 -> KHÔNG báo giả từ NPK nội suy EC",
+      input: { moisture: 25.5, temperature: 27, ec: 600, ph: 5.8, nitrogen: 95, phosphorus: 35, potassium: 120, npk_is_lab_verified: false, latitude: 10.925, longitude: 107.385, target_crop_id: "durian", growth_stage: "flowering", sg_mode: "valid_10" },
       expected: { is_hardware_error: false, stage_status_in: ["OPTIMAL"], title_not_contains: "khô hạn" }
     },
     {

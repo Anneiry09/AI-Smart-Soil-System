@@ -1,0 +1,226 @@
+{
+  "suite_name": "AI_Smart_Soil_RealWorld_Validation_v6",
+  "description": "8 kịch bản thực tế mới (11 lượt chạy) kiểm chứng các cây/cơ quan thu hoạch/tính năng v2.0 chưa có trong bộ 29 case v5",
+  "test_cases": [
+    {
+      "id": "N01",
+      "group": "SpicePod_Waterlogging",
+      "name": "Hồ tiêu mùa mưa nguy cơ chết nhanh Phytophthora (Chư Sê, Gia Lai)",
+      "inputs": {
+        "moisture": 44, "temp": 25.5, "ec": 480, "ph": 5.6,
+        "n": 45, "p": 35, "k": 120, "is_lab_npk": true,
+        "lat": 13.690, "lon": 108.080,
+        "crop": "pepper", "stage": "fruiting",
+        "planting_year": 2021, "soil_texture_override": null,
+        "sensor_sim_mode": "valid_10"
+      },
+      "expected": {
+        "must_not_contain": ["nứt trái", "độ ngọt", "săn chắc, ngọt", "OM5451"],
+        "must_pass": [
+          "Ẩm 44% vượt FC trên nền đất đỏ bazan kèm waterlogging_sensitive=true -> cảnh báo dư ẩm & phác đồ khơi rãnh thoát nước phòng nấm Phytophthora",
+          "Model 1 (crop-sdm-v2.0) tại Chư Sê đánh giá cao nhóm cây công nghiệp Tây Nguyên (Cà phê Robusta / Hồ tiêu / Cao su)"
+        ]
+      }
+    },
+    {
+      "id": "N02A",
+      "group": "Acidophilic_AcidSulfate",
+      "name": "Khóm (Dứa) trên đất phèn trũng ĐBSCL — Tự động GPS (Cầu Đúc, Hậu Giang)",
+      "inputs": {
+        "moisture": 30, "temp": 29.0, "ec": 650, "ph": 4.3,
+        "n": 40, "p": 30, "k": 115, "is_lab_npk": true,
+        "lat": 9.780, "lon": 105.470,
+        "crop": "pineapple", "stage": "vegetative",
+        "planting_year": 2026, "soil_texture_override": null,
+        "sensor_sim_mode": "valid_10"
+      },
+      "expected": {
+        "must_not_contain": ["Tạm khóa NPK", "nâng pH lên 6.5"],
+        "must_pass": [
+          "soil_profile phản ánh đúng nền đất chua/phèn tại vùng trũng Hậu Giang",
+          "Vì pineapple là cây acidophilic, pH 4.3 không bị khóa NPK oan như Sầu riêng (G2) và Hero Score được gỡ phần phạt pH nền phổ thông nếu nằm trong ngưỡng chịu đựng",
+          "Model 1 giữ pineapple ở mức phù hợp khá/tốt tại Hậu Giang (waterlogging_sensitive=false)"
+        ]
+      }
+    },
+    {
+      "id": "N02B",
+      "group": "Acidophilic_AcidSulfate",
+      "name": "Khóm (Dứa) trên đất phèn trũng — Preset Đất phèn (acid_sulfate)",
+      "inputs": {
+        "moisture": 30, "temp": 29.0, "ec": 650, "ph": 4.3,
+        "n": 40, "p": 30, "k": 115, "is_lab_npk": true,
+        "lat": 9.780, "lon": 105.470,
+        "crop": "pineapple", "stage": "vegetative",
+        "planting_year": 2026, "soil_texture_override": "acid_sulfate",
+        "sensor_sim_mode": "valid_10"
+      },
+      "expected": {
+        "cross_check_with": "N02A",
+        "must_pass": [
+          "env_context.texture_source = field_override với preset acid_sulfate",
+          "Ghi nhận khác biệt FC/WP/SQI và đánh giá Tầng 3 so với N02A"
+        ]
+      }
+    },
+    {
+      "id": "N03",
+      "group": "Highland_Arabica_SDM",
+      "name": "Cà phê Arabica vùng cao đặc sản (Cầu Đất, Đà Lạt)",
+      "inputs": {
+        "moisture": 28, "temp": 19.5, "ec": 320, "ph": 5.5,
+        "n": 50, "p": 45, "k": 130, "is_lab_npk": true,
+        "lat": 11.835, "lon": 108.555,
+        "crop": "coffee_arabica", "stage": "fruiting",
+        "planting_year": 2020, "soil_texture_override": null,
+        "sensor_sim_mode": "valid_10"
+      },
+      "expected": {
+        "must_pass": [
+          "Nhiệt độ 19.5°C và pH 5.5 đều đạt OPTIMAL (không báo lạnh nhầm như Sầu riêng)",
+          "Không bật cảnh báo HIGH; Hero Score ở mức tốt (>= 80)",
+          "Model 1 (crop-sdm-v2.0): Cà phê Arabica đứng #1 dài ngày và cao hơn hẳn Cà phê Robusta"
+        ]
+      }
+    },
+    {
+      "id": "N04",
+      "group": "RootTuber_HeatStress",
+      "name": "Khoai tây vụ Đông gặp nắng nóng trái mùa 31°C (Hải Dương, ĐBSH)",
+      "inputs": {
+        "moisture": 28, "temp": 31.0, "ec": 550, "ph": 6.2,
+        "n": 55, "p": 45, "k": 150, "is_lab_npk": true,
+        "lat": 21.050, "lon": 106.250,
+        "crop": "potato", "stage": "fruiting",
+        "planting_year": 2026, "soil_texture_override": null,
+        "sensor_sim_mode": "valid_10"
+      },
+      "expected": {
+        "must_not_contain": ["nứt trái", "độ ngọt", "săn chắc, ngọt"],
+        "must_pass": [
+          "Nhiệt độ đất 31.0°C kích hoạt cảnh báo WARNING/RISK ở thẻ Nhiệt độ tầng rễ cho Khoai tây tạo củ (khác với cây nhiệt đới)",
+          "Xuất biện pháp hạ nhiệt/tủ gốc bảo vệ tầng củ; văn bản thuộc nhóm root_tuber"
+        ]
+      }
+    },
+    {
+      "id": "N05",
+      "group": "SaltTolerant_AgeConflict",
+      "name": "Dừa chịu mặn EC 2800 + Xung đột năm trồng 2024 (Ba Tri, Bến Tre)",
+      "inputs": {
+        "moisture": 34, "temp": 30.0, "ec": 2800, "ph": 6.4,
+        "n": 30, "p": 20, "k": 80, "is_lab_npk": false,
+        "lat": 10.040, "lon": 106.590,
+        "crop": "coconut", "stage": "flowering",
+        "planting_year": 2024, "soil_texture_override": null,
+        "sensor_sim_mode": "valid_10"
+      },
+      "expected": {
+        "must_pass": [
+          "Dừa trồng 2024 (2 năm tuổi nhỏ hơn ngưỡng kinh doanh 5 năm) chọn flowering -> bắt buộc bật stage_suggestion cảnh báo lệch tuổi cây",
+          "Model 1 tại EC 2800 xếp Dừa đứng #1 cây dài ngày",
+          "Đánh giá EC của Dừa phản ánh khả năng chịu mặn khá hơn nhóm cây nhạy mặn như Cam (G6A)"
+        ]
+      }
+    },
+    {
+      "id": "N06",
+      "group": "LatexBark_Acidophilic",
+      "name": "Cao su khai thác mủ trên đất chua Đông Nam Bộ (Đồng Phú, Bình Phước)",
+      "inputs": {
+        "moisture": 28, "temp": 27.5, "ec": 320, "ph": 4.8,
+        "n": 50, "p": 30, "k": 90, "is_lab_npk": true,
+        "lat": 11.460, "lon": 106.900,
+        "crop": "rubber", "stage": "pre_harvest",
+        "planting_year": 2018, "soil_texture_override": null,
+        "sensor_sim_mode": "valid_10"
+      },
+      "expected": {
+        "must_not_contain": ["nứt trái", "độ ngọt", "búp lá", "chắc hạt", "bón vôi"],
+        "must_pass": [
+          "pH 4.8 đạt OPTIMAL cho Cao su (acidophilic), soil_profile ghi Đất chua, Hero Score được gỡ phạt pH nền phổ thông",
+          "Nhóm latex_bark ở pha pre_harvest không bị rò rỉ câu chữ của cây ăn trái hay cây lấy lá",
+          "Model 1 đánh giá cao Cao su tại Đồng Phú, Bình Phước"
+        ]
+      }
+    },
+    {
+      "id": "N07A",
+      "group": "GBIF_SandyLoam_SweetFruit",
+      "name": "Thanh long đất thịt pha cát — Đủ ẩm 18% (Hàm Thuận Nam, Bình Thuận)",
+      "inputs": {
+        "moisture": 18, "temp": 30.0, "ec": 550, "ph": 6.0,
+        "n": 30, "p": 55, "k": 145, "is_lab_npk": true,
+        "lat": 10.890, "lon": 107.940,
+        "crop": "dragon_fruit", "stage": "pre_harvest",
+        "planting_year": 2021, "soil_texture_override": "sandy_loam",
+        "sensor_sim_mode": "valid_10"
+      },
+      "expected": {
+        "must_pass": [
+          "soil_texture_override=sandy_loam trả WP thấp hơn nhiều so với clay_loam; độ ẩm 18% không bị báo hạn chết cây dưới điểm héo",
+          "Ghi nhận điểm suitability của dragon_fruit (GBIF + TGB v2.0) tại thủ phủ Hàm Thuận Nam"
+        ]
+      }
+    },
+    {
+      "id": "N07B",
+      "group": "GBIF_SandyLoam_SweetFruit",
+      "name": "Thanh long đất thịt pha cát — Dư ẩm 30% trước thu hoạch (Hàm Thuận Nam)",
+      "inputs": {
+        "moisture": 30, "temp": 30.0, "ec": 550, "ph": 6.0,
+        "n": 30, "p": 55, "k": 145, "is_lab_npk": true,
+        "lat": 10.890, "lon": 107.940,
+        "crop": "dragon_fruit", "stage": "pre_harvest",
+        "planting_year": 2021, "soil_texture_override": "sandy_loam",
+        "sensor_sim_mode": "valid_10"
+      },
+      "expected": {
+        "cross_check_with": "N07A",
+        "must_pass": [
+          "Ẩm 30% vượt mục tiêu pre_harvest trên nền sandy_loam -> cảnh báo dư ẩm trước thu hoạch",
+          "Vì dragon_fruit thuộc sweet_fruit, phải xuất đúng thông điệp giảm tưới giữ độ ngọt / tránh nứt trái"
+        ]
+      }
+    },
+    {
+      "id": "N08A",
+      "group": "Model2A_Stuck_Guard",
+      "name": "Cảm biến treo cứng (Stuck) trên bộ chỉ số đẹp của N03 (Model 2A)",
+      "inputs": {
+        "moisture": 28, "temp": 19.5, "ec": 320, "ph": 5.5,
+        "n": 50, "p": 45, "k": 130, "is_lab_npk": true,
+        "lat": 11.835, "lon": 108.555,
+        "crop": "coffee_arabica", "stage": "fruiting",
+        "planting_year": 2020, "soil_texture_override": null,
+        "sensor_sim_mode": "stuck"
+      },
+      "expected": {
+        "must_pass": [
+          "sensor_guard.status phải chuyển sang DRIFT_OR_STUCK_SENSOR (is_valid_soil=false)",
+          "Hiển thị rõ cảnh báo bất thường chuỗi cảm biến dù từng giá trị đơn lẻ đều nằm trong dải tối ưu",
+          "Ghi nhận cách hệ thống xử lý điểm số/phác đồ khi Model 2A báo treo đứng"
+        ]
+      }
+    },
+    {
+      "id": "N08B",
+      "group": "Layer0_LowerUpper_Bounds",
+      "name": "Biên phi vật lý cực lạnh -2°C & cực kiềm pH 11.0 (Lớp 0)",
+      "inputs": {
+        "moisture": 35, "temp": -2.0, "ec": 500, "ph": 11.0,
+        "n": 30, "p": 20, "k": 80, "is_lab_npk": false,
+        "lat": 10.925, "lon": 107.385,
+        "crop": "durian", "stage": "fruiting",
+        "planting_year": 2020, "soil_texture_override": null,
+        "sensor_sim_mode": "valid_10"
+      },
+      "expected": {
+        "must_pass": [
+          "Lớp 0 chặn tức thì (is_hardware_error=true, ~0 ms) với đủ 2 lý do (nhiệt độ dưới 0°C và pH trên 10.5)",
+          "Ẩn bảng phân tích ảo nhưng vẫn hiển thị sạch payload JSON lỗi ở #out-json, 0 lỗi Console"
+        ]
+      }
+    }
+  ]
+}
