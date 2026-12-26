@@ -36,6 +36,11 @@ class TelemetryRecord(Base):
         nullable=True,
         index=True,
     )
+    season_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger,
+        ForeignKey("crop_seasons.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     # Các cột raw không đặt CHECK constraint dải vật lý cứng để vẫn lưu được mẫu lỗi phần cứng
     moisture: Mapped[float] = mapped_column(Float, nullable=False)        # Độ ẩm đất (%)
     temperature: Mapped[float] = mapped_column(Float, nullable=False)     # Nhiệt độ (°C)
@@ -99,6 +104,7 @@ class TelemetryRecord(Base):
             desc("created_at"),
             postgresql_where=text("is_field_soil = true AND data_quality = 'VALID'"),
         ),
+        Index("idx_telemetry_season_created", "season_id", desc("created_at")),
     )
 
 
@@ -129,6 +135,11 @@ class SoilBatch(Base):
         ForeignKey("zones.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
+    )
+    season_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger,
+        ForeignKey("crop_seasons.id", ondelete="SET NULL"),
+        nullable=True,
     )
     session_id: Mapped[Optional[int]] = mapped_column(
         Integer,
@@ -179,6 +190,7 @@ class SoilBatch(Base):
         ),
         Index("idx_soil_batch_owner_created", "owner_user_id", desc("created_at")),
         Index("uq_soil_batches_client_batch_uuid", "client_batch_uuid", unique=True),
+        Index("idx_soil_batch_season", "season_id"),
         CheckConstraint(
             "ingestion_source IN ('ONLINE_WIFI', 'OFFLINE_BLE')",
             name="ck_soil_batches_ingestion_source",

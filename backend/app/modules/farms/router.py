@@ -19,12 +19,19 @@ from app.modules.farms.models import Device, Farm, Zone
 from app.modules.farms.schemas import (
     BoundaryLockUpdate,
     BoundaryRebuildRequest,
+    CropSeasonCompleteRequest,
+    CropSeasonCreate,
+    CropSeasonDetailResponse,
+    CropSeasonStageTransition,
+    CropSeasonSummary,
+    CropSeasonUpdate,
     DeviceLocationUpdate,
     DeviceResponse,
     FarmCreate,
     FarmResponse,
     ManualBoundaryUpdate,
     QuickZoneCreate,
+    SeasonCompareResponse,
     WifiCommandAckRequest,
     WifiCommandCreate,
     WifiCommandResponse,
@@ -34,6 +41,19 @@ from app.modules.farms.schemas import (
     ZoneResponse,
     ZoneUpdate,
     ZoneWithFarmResponse,
+)
+from app.modules.farms.seasons_service import (
+    compare_zone_seasons,
+    complete_crop_season,
+    get_active_season_for_zone,
+    get_active_seasons_map,
+    list_zone_seasons_with_stats,
+    serialize_season_detail,
+    serialize_season_summary,
+    start_crop_season,
+    sync_zone_crop_change_with_season,
+    transition_season_stage,
+    update_crop_season,
 )
 from app.modules.farms.wifi_service import (
     ack_wifi_command,
@@ -111,6 +131,8 @@ def list_all_zones(
         .order_by(Farm.id.asc(), Zone.id.asc())
         .all()
     )
+    zone_ids = [z.id for z, _ in rows]
+    active_map = get_active_seasons_map(db, zone_ids, owner_user_id=current_user.id)
     return [
         ZoneWithFarmResponse(
             id=zone.id,
@@ -124,6 +146,11 @@ def list_all_zones(
             area_m2=zone.area_m2,
             boundary_source=zone.boundary_source or "auto",
             boundary_locked=bool(zone.boundary_locked),
+            active_season=(
+                CropSeasonSummary(**serialize_season_summary(active_map[zone.id]))
+                if zone.id in active_map
+                else None
+            ),
             created_at=zone.created_at,
         )
         for zone, farm_name in rows
@@ -216,12 +243,156 @@ def update_zone(
     if "name" in fields and payload.name is not None:
         zone.name = payload.name
     if "crop_type" in fields:
-        zone.crop_type = _validate_supported_crop_type(payload.crop_type)
+        validated_crop = _validate_supported_crop_type(payload.crop_type)
+        zone.crop_type = validated_crop
+        sync_zone_crop_change_with_season(db, zone, current_user, validated_crop)
     if "notes" in fields:
         zone.notes = payload.notes
     db.commit()
     db.refresh(zone)
-    return zone
+    active = get_active_season_for_zone(db, zone.id, owner_user_id=current_user.id)
+    resp = ZoneResponse.model_validate(zone)
+    resp.active_season = (
+        CropSeasonSummary(**serialize_season_summary(active)) if active is not None else None
+    )
+    return resp
+
+
+@router.get(
+    "/zones/{zone_id}/seasons",
+    response_model=List[CropSeasonDetailResponse],
+    summary="Danh sách toàn bộ vụ mùa (đang chạy & lịch sử) của một lô vườn",
+)
+def list_zone_seasons(
+    zone_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = assert_zone_owner(db, zone_id, current_user)
+    return list_zone_seasons_with_stats(db, zone, current_user)
+
+
+@router.post(
+    "/zones/{zone_id}/seasons",
+    response_model=CropSeasonDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Bắt đầu vụ mùa mới cho lô vườn (mỗi lô tối đa 1 vụ ACTIVE)",
+)
+def create_zone_season(
+    zone_id: int,
+    payload: CropSeasonCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = assert_zone_owner(db, zone_id, current_user)
+    season = start_crop_season(
+        db,
+        zone,
+        current_user,
+        crop_id=payload.crop_id,
+        season_name=payload.season_name,
+        variety=payload.variety,
+        current_stage=payload.current_stage,
+        planted_at=payload.planted_at,
+        expected_harvest_at=payload.expected_harvest_at,
+        notes=payload.notes,
+        close_existing=payload.close_existing,
+    )
+    return serialize_season_detail(season)
+
+
+@router.get(
+    "/zones/{zone_id}/seasons/compare",
+    response_model=SeasonCompareResponse,
+    summary="So sánh diễn biến chỉ số đất và năng suất qua các vụ mùa của lô vườn",
+)
+def compare_seasons_for_zone(
+    zone_id: int,
+    limit: int = Query(6, ge=2, le=20, description="Số vụ gần nhất cần so sánh"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = assert_zone_owner(db, zone_id, current_user)
+    return compare_zone_seasons(db, zone, current_user, limit=limit)
+
+
+@router.patch(
+    "/zones/{zone_id}/seasons/{season_id}",
+    response_model=CropSeasonDetailResponse,
+    summary="Cập nhật thông tin vụ mùa (tên vụ, giống, ngày xuống giống, ghi chú)",
+)
+def patch_zone_season(
+    zone_id: int,
+    season_id: int,
+    payload: CropSeasonUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = assert_zone_owner(db, zone_id, current_user)
+    season = update_crop_season(
+        db,
+        zone,
+        season_id,
+        current_user,
+        fields_set=payload.model_fields_set,
+        season_name=payload.season_name,
+        variety=payload.variety,
+        planted_at=payload.planted_at,
+        expected_harvest_at=payload.expected_harvest_at,
+        notes=payload.notes,
+    )
+    return serialize_season_detail(season)
+
+
+@router.patch(
+    "/zones/{zone_id}/seasons/{season_id}/stage",
+    response_model=CropSeasonDetailResponse,
+    summary="Chuyển giai đoạn sinh trưởng cho vụ mùa đang hoạt động (ghi nhật ký stage_history)",
+)
+def update_zone_season_stage(
+    zone_id: int,
+    season_id: int,
+    payload: CropSeasonStageTransition,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = assert_zone_owner(db, zone_id, current_user)
+    season = transition_season_stage(
+        db,
+        zone,
+        season_id,
+        current_user,
+        new_stage=payload.stage,
+        note=payload.note,
+    )
+    return serialize_season_detail(season)
+
+
+@router.post(
+    "/zones/{zone_id}/seasons/{season_id}/complete",
+    response_model=CropSeasonDetailResponse,
+    summary="Kết thúc / thu hoạch vụ mùa (lưu năng suất, tùy chọn đưa lô về Đất trống)",
+)
+def complete_zone_season_endpoint(
+    zone_id: int,
+    season_id: int,
+    payload: CropSeasonCompleteRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = assert_zone_owner(db, zone_id, current_user)
+    season = complete_crop_season(
+        db,
+        zone,
+        season_id,
+        current_user,
+        final_status=payload.status,
+        yield_kg=payload.yield_kg,
+        yield_unit=payload.yield_unit,
+        notes=payload.notes,
+        clear_zone_crop=payload.clear_zone_crop,
+    )
+    return serialize_season_detail(season)
 
 
 @router.post(
@@ -255,7 +426,15 @@ def list_zones(
     db: Session = Depends(get_db),
 ):
     assert_farm_owner(db, farm_id, current_user)
-    return db.query(Zone).filter(Zone.farm_id == farm_id).order_by(Zone.id.asc()).all()
+    zones = db.query(Zone).filter(Zone.farm_id == farm_id).order_by(Zone.id.asc()).all()
+    active_map = get_active_seasons_map(db, [z.id for z in zones], owner_user_id=current_user.id)
+    out: List[ZoneResponse] = []
+    for z in zones:
+        resp = ZoneResponse.model_validate(z)
+        if z.id in active_map:
+            resp.active_season = CropSeasonSummary(**serialize_season_summary(active_map[z.id]))
+        out.append(resp)
+    return out
 
 
 @router.get(

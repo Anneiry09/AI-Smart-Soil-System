@@ -33,6 +33,11 @@
   const SCORE_RING_CIRCUMFERENCE = 2 * Math.PI * 48;
   const completedActionSteps = new Set();
   let latestActionSteps = [];
+  let cachedZones = [];
+  let cachedStages = [];
+  let cachedCrops = [];
+  let selectedZoneId = null;
+  let seasonControlsBound = false;
 
   function formatAITime(rawTime) {
     if (!rawTime) return '--:--:--';
@@ -389,6 +394,7 @@
     if (summaryEl) summaryEl.textContent = ai.overall_summary || '';
 
     renderSoilProfile(ai.soil_profile);
+    renderStageAnalysis(ai.stage_soil_analysis, ai.active_season, ai.soil_hydraulics);
     renderPillars(ai.pillars || []);
 
     const shapFactors =
@@ -400,10 +406,411 @@
     renderActionPlan(ai.action_plan || []);
   }
 
+  function renderStageAnalysis(stage, activeSeason, hydraulics) {
+    const card = document.getElementById('ai-stage-analysis-card');
+    if (!card) return;
+    if (!stage || !stage.growth_stage) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    const subEl = document.getElementById('ai-stage-subtitle');
+    const titleEl = document.getElementById('ai-stage-title');
+    const scoreBadge = document.getElementById('ai-stage-score-badge');
+    const hydEl = document.getElementById('ai-stage-hydraulics');
+    const suggEl = document.getElementById('ai-stage-suggestion');
+    const warnEl = document.getElementById('ai-stage-warnings');
+    const checksGrid = document.getElementById('ai-stage-checks-grid');
+    const npkNoteEl = document.getElementById('ai-stage-npk-note');
+
+    const metaParts = [stage.crop_vi || ''];
+    if (activeSeason?.season_name) metaParts.push(activeSeason.season_name);
+    if (stage.days_since_planting != null) metaParts.push(`Ngày thứ ${stage.days_since_planting}`);
+    if (subEl) subEl.textContent = metaParts.filter(Boolean).join(' · ');
+    if (titleEl) titleEl.textContent = `Giai đoạn: ${stage.growth_stage_vi || stage.growth_stage}`;
+
+    if (scoreBadge) {
+      const st = String(stage.stage_status || 'OPTIMAL').toUpperCase();
+      scoreBadge.className =
+        'pillar-badge ' +
+        (st === 'RISK' ? 'badge-nguyhiem' : st === 'ATTENTION' ? 'badge-canhbao' : 'badge-tot');
+      scoreBadge.textContent = `${Math.round(Number(stage.stage_score || 0))}/100 · ${stage.stage_status_vi || ''}`;
+    }
+
+    if (hydEl) {
+      const tex = hydraulics?.usda_texture_vi || 'Nền đất canh tác';
+      const fc = hydraulics?.fc_vol_pct != null ? Number(hydraulics.fc_vol_pct).toFixed(0) : '--';
+      const wp = hydraulics?.wp_vol_pct != null ? Number(hydraulics.wp_vol_pct).toFixed(0) : '--';
+      const tMin = stage.target_moisture_min_pct != null ? Number(stage.target_moisture_min_pct).toFixed(0) : '--';
+      const tMax = stage.target_moisture_max_pct != null ? Number(stage.target_moisture_max_pct).toFixed(0) : '--';
+      hydEl.textContent = `Nền ${tex} (FC ${fc}% / WP ${wp}%) · Mục tiêu ẩm giai đoạn: ${tMin}–${tMax}% (${Math.round(Number(stage.paw_pct || 0))}% nước hữu hiệu AWC)`;
+    }
+
+    if (suggEl) {
+      const sugg = stage.stage_suggestion;
+      if (sugg && sugg.note_vi) {
+        suggEl.hidden = false;
+        suggEl.textContent = `Gợi ý theo ngày trồng: ${sugg.note_vi}`;
+      } else {
+        suggEl.hidden = true;
+      }
+    }
+
+    if (warnEl) {
+      const warns = Array.isArray(stage.stage_warnings) ? stage.stage_warnings : [];
+      if (warns.length > 0) {
+        warnEl.hidden = false;
+        warnEl.innerHTML = warns.map((w) => `<div>• ${SD.escapeHtml(w)}</div>`).join('');
+      } else {
+        warnEl.hidden = true;
+      }
+    }
+
+    if (checksGrid) {
+      const checks = Array.isArray(stage.parameter_checks) ? stage.parameter_checks : [];
+      checksGrid.innerHTML = checks
+        .map((c) => {
+          const st = String(c.status || 'OPTIMAL').toUpperCase();
+          const badgeClass =
+            st === 'RISK'
+              ? 'badge-nguyhiem'
+              : st === 'WARNING'
+                ? 'badge-canhbao'
+                : 'badge-tot';
+          return `
+            <div class="pillar-card">
+              <div class="pillar-head">
+                <span class="pillar-title">${SD.escapeHtml(c.label_vi)}</span>
+                <span class="pillar-badge ${badgeClass}">${SD.escapeHtml(c.status_vi)}</span>
+              </div>
+              <div class="pillar-value">${SD.escapeHtml(c.current_text)}</div>
+              <div class="pillar-note">Chuẩn: ${SD.escapeHtml(c.target_text)} — ${SD.escapeHtml(c.note_vi)}</div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    if (npkNoteEl) npkNoteEl.textContent = stage.npk_disclaimer_vi || '';
+  }
+
+  function showSeasonMsg(msg, isError) {
+    const el = document.getElementById('season-action-msg');
+    if (!el) return;
+    if (!msg) {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    el.hidden = false;
+    el.style.color = isError ? 'var(--status-danger-ink, #991b1b)' : 'var(--accent-botanical, #157347)';
+    el.textContent = msg;
+  }
+
+  function getSelectedZoneObj() {
+    return cachedZones.find((z) => String(z.id) === String(selectedZoneId)) || null;
+  }
+
+  function syncSeasonBarUi() {
+    const zoneSel = document.getElementById('ai-zone-select');
+    const pill = document.getElementById('ai-season-status-pill');
+    const stageSel = document.getElementById('ai-stage-select');
+    const btnApply = document.getElementById('btn-season-apply-stage');
+    const btnComplete = document.getElementById('btn-season-complete');
+    if (zoneSel && selectedZoneId != null) {
+      zoneSel.value = String(selectedZoneId);
+    }
+    const z = getSelectedZoneObj();
+    const active = z?.active_season || null;
+    if (pill) {
+      if (active) {
+        pill.className = 'metric-badge badge-optimal';
+        pill.textContent = `${active.season_name} · ${active.crop_vi} · ${active.current_stage_short_vi}`;
+      } else if (z) {
+        pill.className = 'metric-badge badge-neutral';
+        pill.textContent = z.crop_type ? `Chưa mở vụ (${z.crop_type})` : 'Đất trống';
+      } else {
+        pill.className = 'metric-badge badge-neutral';
+        pill.textContent = 'Chưa có lô vườn';
+      }
+    }
+    if (stageSel) {
+      stageSel.hidden = !active;
+      if (active) stageSel.value = active.current_stage;
+    }
+    if (btnApply) btnApply.hidden = !active;
+    if (btnComplete) btnComplete.hidden = !active;
+  }
+
+  async function loadSeasonMetadataAndZones() {
+    try {
+      const [zonesRes, stagesRes, cropsRes] = await Promise.all([
+        SD.authFetch('/api/v1/farms/zones'),
+        cachedStages.length ? Promise.resolve(null) : SD.authFetch('/api/v1/soil-ai/stages'),
+        cachedCrops.length ? Promise.resolve(null) : SD.authFetch('/api/v1/soil-ai/crops'),
+      ]);
+      if (zonesRes && zonesRes.ok) {
+        cachedZones = await zonesRes.json();
+        if (
+          selectedZoneId == null ||
+          !cachedZones.some((z) => String(z.id) === String(selectedZoneId))
+        ) {
+          selectedZoneId = cachedZones.length > 0 ? cachedZones[0].id : null;
+        }
+        const zoneSel = document.getElementById('ai-zone-select');
+        if (zoneSel) {
+          zoneSel.innerHTML =
+            cachedZones.length === 0
+              ? '<option value="">-- Chưa có lô vườn --</option>'
+              : cachedZones
+                  .map((z) => {
+                    const st = z.active_season ? ` · ${z.active_season.current_stage_short_vi}` : '';
+                    return `<option value="${SD.escapeHtml(z.id)}">${SD.escapeHtml(z.name)}${SD.escapeHtml(st)}</option>`;
+                  })
+                  .join('');
+        }
+      }
+      if (stagesRes && stagesRes.ok) {
+        const body = await stagesRes.json();
+        cachedStages = Array.isArray(body.stages) ? body.stages : [];
+        const optionsHtml = cachedStages
+          .map((s) => `<option value="${SD.escapeHtml(s.stage)}">${SD.escapeHtml(s.label_vi)}</option>`)
+          .join('');
+        const s1 = document.getElementById('ai-stage-select');
+        const s2 = document.getElementById('season-new-stage');
+        if (s1) s1.innerHTML = optionsHtml;
+        if (s2) {
+          s2.innerHTML = optionsHtml;
+          s2.value = 'seedling';
+        }
+      }
+      if (cropsRes && cropsRes.ok) {
+        const body = await cropsRes.json();
+        cachedCrops = Array.isArray(body.crops) ? body.crops : [];
+        const cSel = document.getElementById('season-new-crop');
+        if (cSel) {
+          cSel.innerHTML = cachedCrops
+            .map((c) => `<option value="${SD.escapeHtml(c.crop_id)}">${SD.escapeHtml(c.name_vi)}</option>`)
+            .join('');
+        }
+      }
+      syncSeasonBarUi();
+    } catch (err) {
+      console.warn('Không thể tải danh sách lô/vụ mùa:', err);
+    }
+  }
+
+  function bindSeasonControls() {
+    if (seasonControlsBound) return;
+    seasonControlsBound = true;
+
+    const zoneSel = document.getElementById('ai-zone-select');
+    const btnApplyStage = document.getElementById('btn-season-apply-stage');
+    const btnOpenForm = document.getElementById('btn-season-open-form');
+    const btnCreateSubmit = document.getElementById('btn-season-create-submit');
+    const btnCreateCancel = document.getElementById('btn-season-create-cancel');
+    const btnComplete = document.getElementById('btn-season-complete');
+    const btnCompare = document.getElementById('btn-season-compare');
+    const btnCompareClose = document.getElementById('btn-season-compare-close');
+
+    if (zoneSel) {
+      zoneSel.addEventListener('change', async () => {
+        selectedZoneId = zoneSel.value ? Number(zoneSel.value) : null;
+        syncSeasonBarUi();
+        const devId = SD.getActiveDeviceId && SD.getActiveDeviceId();
+        if (devId) await fetchAIDiagnostic(devId);
+      });
+    }
+
+    if (btnApplyStage) {
+      btnApplyStage.addEventListener('click', async () => {
+        const z = getSelectedZoneObj();
+        const stageSel = document.getElementById('ai-stage-select');
+        if (!z || !z.active_season || !stageSel) return;
+        try {
+          showSeasonMsg('Đang cập nhật giai đoạn...', false);
+          const res = await SD.authFetch(
+            `/api/v1/farms/zones/${z.id}/seasons/${z.active_season.id}/stage`,
+            {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ stage: stageSel.value }),
+            }
+          );
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.detail || 'Không thể chuyển giai đoạn');
+          }
+          await loadSeasonMetadataAndZones();
+          const devId = SD.getActiveDeviceId && SD.getActiveDeviceId();
+          if (devId) await fetchAIDiagnostic(devId);
+          showSeasonMsg('Đã chuyển giai đoạn và cập nhật phân tích AI.', false);
+        } catch (err) {
+          showSeasonMsg(err.message || 'Lỗi chuyển giai đoạn', true);
+        }
+      });
+    }
+
+    if (btnOpenForm) {
+      btnOpenForm.addEventListener('click', () => {
+        const panel = document.getElementById('season-create-panel');
+        if (!panel) return;
+        panel.hidden = !panel.hidden;
+        const z = getSelectedZoneObj();
+        const cropSel = document.getElementById('season-new-crop');
+        if (z?.crop_type && cropSel) cropSel.value = z.crop_type;
+      });
+    }
+
+    if (btnCreateCancel) {
+      btnCreateCancel.addEventListener('click', () => {
+        const panel = document.getElementById('season-create-panel');
+        if (panel) panel.hidden = true;
+      });
+    }
+
+    if (btnCreateSubmit) {
+      btnCreateSubmit.addEventListener('click', async () => {
+        const z = getSelectedZoneObj();
+        if (!z) {
+          showSeasonMsg('Hãy tạo ít nhất một lô vườn trước khi mở vụ.', true);
+          return;
+        }
+        const cropId = document.getElementById('season-new-crop')?.value;
+        const stage = document.getElementById('season-new-stage')?.value || 'seedling';
+        const name = document.getElementById('season-new-name')?.value?.trim() || null;
+        const variety = document.getElementById('season-new-variety')?.value?.trim() || null;
+        const plantedDate = document.getElementById('season-new-planted')?.value || '';
+        const payload = {
+          crop_id: cropId,
+          current_stage: stage,
+          season_name: name,
+          variety,
+          planted_at: plantedDate ? `${plantedDate}T00:00:00Z` : null,
+          close_existing: Boolean(z.active_season),
+        };
+        try {
+          showSeasonMsg('Đang tạo vụ mùa mới...', false);
+          const res = await SD.authFetch(`/api/v1/farms/zones/${z.id}/seasons`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.detail || 'Không thể mở vụ mới');
+          }
+          const panel = document.getElementById('season-create-panel');
+          if (panel) panel.hidden = true;
+          await loadSeasonMetadataAndZones();
+          const devId = SD.getActiveDeviceId && SD.getActiveDeviceId();
+          if (devId) await fetchAIDiagnostic(devId);
+          showSeasonMsg('Đã bắt đầu vụ mùa mới và làm mới chẩn đoán AI.', false);
+        } catch (err) {
+          showSeasonMsg(err.message || 'Lỗi tạo vụ mới', true);
+        }
+      });
+    }
+
+    if (btnComplete) {
+      btnComplete.addEventListener('click', async () => {
+        const z = getSelectedZoneObj();
+        if (!z || !z.active_season) return;
+        const rawYield = window.prompt('Nhập sản lượng thu hoạch (kg, bỏ trống nếu chưa có):', '');
+        if (rawYield === null) return;
+        const trimmed = rawYield.trim();
+        const yieldVal = trimmed ? Number(trimmed.replace(',', '.')) : null;
+        if (trimmed && (!Number.isFinite(yieldVal) || yieldVal < 0)) {
+          showSeasonMsg('Sản lượng phải là số không âm.', true);
+          return;
+        }
+        try {
+          const res = await SD.authFetch(
+            `/api/v1/farms/zones/${z.id}/seasons/${z.active_season.id}/complete`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ status: 'COMPLETED', yield_kg: yieldVal }),
+            }
+          );
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.detail || 'Không thể kết thúc vụ');
+          }
+          await loadSeasonMetadataAndZones();
+          const devId = SD.getActiveDeviceId && SD.getActiveDeviceId();
+          if (devId) await fetchAIDiagnostic(devId);
+          showSeasonMsg('Đã hoàn thành và lưu lịch sử vụ mùa.', false);
+        } catch (err) {
+          showSeasonMsg(err.message || 'Lỗi kết thúc vụ', true);
+        }
+      });
+    }
+
+    if (btnCompare) {
+      btnCompare.addEventListener('click', async () => {
+        const z = getSelectedZoneObj();
+        const panel = document.getElementById('season-compare-panel');
+        if (!z || !panel) return;
+        try {
+          const res = await SD.authFetch(`/api/v1/farms/zones/${z.id}/seasons/compare`);
+          if (!res.ok) throw new Error('Không thể tải bảng so sánh vụ mùa');
+          const data = await res.json();
+          const trendsEl = document.getElementById('season-compare-trends');
+          const tbody = document.getElementById('season-compare-tbody');
+          if (trendsEl) {
+            const notes = Array.isArray(data.trend_notes_vi) ? data.trend_notes_vi : [];
+            trendsEl.innerHTML = notes.map((n) => `<div>• ${SD.escapeHtml(n)}</div>`).join('');
+          }
+          if (tbody) {
+            const rows = Array.isArray(data.seasons) ? data.seasons : [];
+            tbody.innerHTML =
+              rows.length === 0
+                ? '<tr><td colspan="9" style="text-align:center;">Chưa có dữ liệu vụ mùa nào.</td></tr>'
+                : rows
+                    .map(
+                      (s) => `
+                  <tr>
+                    <td><strong>${SD.escapeHtml(s.season_name)}</strong></td>
+                    <td>${SD.escapeHtml(s.crop_vi)}</td>
+                    <td>${SD.escapeHtml(s.status === 'ACTIVE' ? 'Đang chạy' : 'Đã chốt')} · ${SD.escapeHtml(s.current_stage_vi)}</td>
+                    <td class="num-col">${SD.escapeHtml(s.sample_count)}</td>
+                    <td class="num-col">${s.avg_health_score != null ? Number(s.avg_health_score).toFixed(1) : '--'}</td>
+                    <td class="num-col">${s.avg_ph != null ? Number(s.avg_ph).toFixed(2) : '--'}</td>
+                    <td class="num-col">${s.avg_ec != null ? Math.round(Number(s.avg_ec)) : '--'}</td>
+                    <td class="num-col">${s.avg_moisture != null ? Number(s.avg_moisture).toFixed(1) + '%' : '--'}</td>
+                    <td class="num-col">${s.yield_kg != null ? Number(s.yield_kg).toFixed(0) + ' ' + SD.escapeHtml(s.yield_unit || 'kg') : '--'}</td>
+                  </tr>
+                `
+                    )
+                    .join('');
+          }
+          panel.hidden = false;
+        } catch (err) {
+          showSeasonMsg(err.message || 'Lỗi tải so sánh vụ mùa', true);
+        }
+      });
+    }
+
+    if (btnCompareClose) {
+      btnCompareClose.addEventListener('click', () => {
+        const panel = document.getElementById('season-compare-panel');
+        if (panel) panel.hidden = true;
+      });
+    }
+  }
+
   async function fetchAIDiagnostic(deviceId) {
     if (!deviceId) return;
+    bindSeasonControls();
+    if (cachedZones.length === 0) {
+      await loadSeasonMetadataAndZones();
+    }
     try {
-      const aiRes = await SD.authFetch(`/api/v1/recommendations/${encodeURIComponent(deviceId)}`);
+      const qs = selectedZoneId != null ? `?zone_id=${encodeURIComponent(selectedZoneId)}` : '';
+      const aiRes = await SD.authFetch(
+        `/api/v1/recommendations/${encodeURIComponent(deviceId)}${qs}`
+      );
       const aiData = await aiRes.json();
       if (aiData.status === 'NO_DATA') return;
       if (aiRes.ok && aiData) {

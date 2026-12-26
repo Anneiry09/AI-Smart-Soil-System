@@ -1,0 +1,741 @@
+{
+  "suite_name": "AI_Smart_Soil_Model_Audit_v4",
+  "ui_field_mapping": {
+    "moisture": "Độ ẩm đất (%)",
+    "temp": "Nhiệt độ đất (°C)",
+    "ec": "Độ dẫn điện EC (µS/cm)",
+    "ph": "Độ chua pH",
+    "n": "Đạm N (mg/kg)",
+    "p": "Lân P (mg/kg)",
+    "k": "Kali K (mg/kg)",
+    "is_lab_npk": "NPK là mẫu phòng Lab thật",
+    "lat": "Vĩ độ (Latitude)",
+    "lon": "Kinh độ (Longitude)",
+    "crop": "Cây đang trồng (29 cây AI)",
+    "stage": "Giai đoạn sinh trưởng",
+    "planting_year": "Năm trồng (tùy chọn)",
+    "sensor_sim_mode": "Mô phỏng 10 mẫu (Model 2A)"
+  },
+  "test_cases": [
+    {
+      "id": "T01",
+      "group": "Layer3_Logic_Gate",
+      "name": "Cổng chặn NPK cảm biến giá rẻ (Lab = OFF)",
+      "inputs": {
+        "moisture": 22,
+        "temp": 27,
+        "ec": 600,
+        "ph": 5.8,
+        "n": 180,
+        "p": 5,
+        "k": 10,
+        "is_lab_npk": false,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Sầu riêng",
+        "stage": "Phân hóa mầm hoa / Ra bông",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_not_contain": [
+          "Dư Đạm",
+          "Nguy cơ đi đọt non",
+          "Thiếu Lân",
+          "Thiếu Kali"
+        ],
+        "must_pass": [
+          "Sensor Guard báo VALID SOIL",
+          "Không kích hoạt cảnh báo đỏ cho N-P-K khi checkbox Lab đang TẮT",
+          "Phác đồ chỉ xoay quanh Ẩm / pH / EC"
+        ]
+      }
+    },
+    {
+      "id": "T02",
+      "group": "Layer3_Stage_Sensitivity",
+      "name": "Đảo ngược giai đoạn sinh trưởng (Cùng đất, khác pha)",
+      "inputs": {
+        "moisture": 22,
+        "temp": 27,
+        "ec": 600,
+        "ph": 5.8,
+        "n": 95,
+        "p": 35,
+        "k": 120,
+        "is_lab_npk": true,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Sầu riêng",
+        "stage": "Cây con (hoặc Kiến thiết / Phục hồi — ghi rõ option đã chọn)",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_not_contain": [
+          "rụng hoa",
+          "nghẹn bông"
+        ],
+        "must_pass": [
+          "Độ ẩm 22% chuyển từ Tối ưu sang Thiếu ẩm / Hạn (không còn giữ ngưỡng xiết nước ra bông)",
+          "Đạm N=95 không bị gắn cờ đỏ nguy cơ rụng hoa"
+        ]
+      }
+    },
+    {
+      "id": "T03A",
+      "group": "SoilGrids_Hydrology_Pair",
+      "name": "Thủy lý đất khô hạn cát pha Ninh Thuận — Bác Ái (Ẩm 22%, ô EnvGrid FC thấp nhất vùng Bình Thuận/Ninh Thuận)",
+      "inputs": {
+        "moisture": 22,
+        "temp": 28,
+        "ec": 500,
+        "ph": 6.0,
+        "n": 40,
+        "p": 30,
+        "k": 100,
+        "is_lab_npk": false,
+        "lat": 11.825,
+        "lon": 108.875,
+        "crop": "Sầu riêng",
+        "stage": "Nuôi trái (hoặc giai đoạn sinh trưởng chính)",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "SoilGrids + Pedotransfer cho FC và WP thấp rõ rệt so với T03B (FC ~27%, WP ~16.6%)",
+          "Ghi lại chính xác FC, WP, AWC và PAW tại ẩm 22% để so chéo với T03B"
+        ]
+      }
+    },
+    {
+      "id": "T03B",
+      "group": "SoilGrids_Hydrology_Pair",
+      "name": "Thủy lý đất bazan Đắk Lắk (Cùng Ẩm 22%)",
+      "inputs": {
+        "moisture": 22,
+        "temp": 28,
+        "ec": 500,
+        "ph": 6.0,
+        "n": 40,
+        "p": 30,
+        "k": 100,
+        "is_lab_npk": false,
+        "lat": 12.666,
+        "lon": 108.037,
+        "crop": "Sầu riêng",
+        "stage": "Nuôi trái (khớp y hệt stage của T03A)",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "cross_check_with": "T03A",
+        "must_pass": [
+          "FC và WP cao hơn T03A rõ rệt",
+          "Cùng 22% nhưng T03B phải đánh giá thiếu ẩm nặng hơn / PAW thấp hơn / gần điểm héo hơn T03A"
+        ]
+      }
+    },
+    {
+      "id": "T04",
+      "group": "Model1_Climate_Geo",
+      "name": "Vùng núi cao mát lạnh (Đà Lạt trồng Sầu riêng)",
+      "inputs": {
+        "moisture": 55,
+        "temp": 16,
+        "ec": 450,
+        "ph": 5.3,
+        "n": 40,
+        "p": 35,
+        "k": 100,
+        "is_lab_npk": false,
+        "lat": 11.94,
+        "lon": 108.458,
+        "crop": "Sầu riêng",
+        "stage": "Nuôi trái (hoặc mặc định)",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Model 1 chấm Sầu riêng ở mức LOW SUITABILITY",
+          "Top cây gợi ý ưu tiên nhóm cây ưa mát / ôn đới (Chè, Cà phê, Khoai tây...)",
+          "Tầng 3 cảnh báo nhiệt độ đất 16°C và phác đồ có bước giãn tưới (vượt FC) + tủ gốc giữ ấm"
+        ]
+      }
+    },
+    {
+      "id": "T05",
+      "group": "Layer3_Alkaline_Trap",
+      "name": "Đất kiềm hóa cao (pH 8.2 — Đối trọng bẫy chua)",
+      "inputs": {
+        "moisture": 38,
+        "temp": 29,
+        "ec": 750,
+        "ph": 8.2,
+        "n": 40,
+        "p": 45,
+        "k": 100,
+        "is_lab_npk": true,
+        "lat": 11.575,
+        "lon": 108.989,
+        "crop": "Sầu riêng",
+        "stage": "Nuôi trái (hoặc mặc định)",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_not_contain": [
+          "bón vôi",
+          "nâng pH"
+        ],
+        "must_pass": [
+          "Cảnh báo pH kiềm gây khóa vi lượng (Fe/Zn/Mn/Bo) hoặc kết tủa Lân",
+          "Phác đồ đề xuất hạ pH (phân gốc Axit, hữu cơ, phun Chelate)",
+          "Hero Score đồng bộ màu đỏ (score-danger) và điểm <= Stage 3"
+        ]
+      }
+    },
+    {
+      "id": "T06",
+      "group": "Layer3_Multi_Hazard",
+      "name": "Combo Phèn nặng + Nhiễm mặn (Bến Tre)",
+      "inputs": {
+        "moisture": 78,
+        "temp": 31,
+        "ec": 1850,
+        "ph": 3.7,
+        "n": 40,
+        "p": 30,
+        "k": 100,
+        "is_lab_npk": false,
+        "lat": 10.116,
+        "lon": 106.583,
+        "crop": "Sầu riêng",
+        "stage": "Nuôi trái (hoặc mặc định)",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Cảnh báo khẩn cấp kép cả pH cực chua (3.7) lẫn EC nhiễm mặn (1850)",
+          "Phác đồ ưu tiên bước 1 khơi thông thoát nước & xả mặn/ém phèn + khóa NPK trước khi bón vôi",
+          "Post-filter Model 1 hạ mạnh điểm Sầu riêng, xếp cây chịu mặn (Dừa) trên Sầu riêng và advisory_vi không khen thuận lợi",
+          "Hero Score đồng bộ với Stage 3 (<= 40, màu đỏ)"
+        ]
+      }
+    },
+    {
+      "id": "T07",
+      "group": "Score_Consistency_UX",
+      "name": "Sốc nhiệt tầng rễ + Sốc phân trên đất bazan tốt",
+      "inputs": {
+        "moisture": 14,
+        "temp": 39,
+        "ec": 1650,
+        "ph": 6.0,
+        "n": 40,
+        "p": 35,
+        "k": 100,
+        "is_lab_npk": false,
+        "lat": 12.666,
+        "lon": 108.037,
+        "crop": "Sầu riêng",
+        "stage": "Cây con (hoặc Kiến thiết)",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Điểm Tầng 3 tụt sâu dưới 40/100 và Trụ cột 1 bắt đủ rủi ro Hạn 14% + Sốc nhiệt 39°C + EC 1650 với cây con",
+          "Hero Score đồng bộ điểm (<= 40) và màu đỏ với Tầng 3 (hết lệch 56 điểm)",
+          "Model 2B (8 biến nền thổ nhưỡng): ec_dsm TreeSHAP mang dấu ÂM (đỏ) rõ rệt tại EC 1650 µS/cm (1.65 dS/m)",
+          "Phác đồ gộp đủ 3 xử lý: tưới cứu ẩm (không lặp bước), ngưng phân hạ EC, giải nhiệt tầng rễ 39°C"
+        ]
+      }
+    },
+    {
+      "id": "T08A",
+      "group": "Model2B_TreeSHAP_Sensitivity",
+      "name": "Baseline TreeSHAP (pH 5.8)",
+      "inputs": {
+        "moisture": 22,
+        "temp": 27,
+        "ec": 600,
+        "ph": 5.8,
+        "n": 40,
+        "p": 35,
+        "k": 100,
+        "is_lab_npk": false,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Sầu riêng",
+        "stage": "Phân hóa mầm hoa / Ra bông",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Ghi nhận chính xác giá trị SQI và toàn bộ bảng TreeSHAP (ph_h2o, sand_pct, cec_cmolkg, soc_gkg, silt_pct)"
+        ]
+      }
+    },
+    {
+      "id": "T08B",
+      "group": "Model2B_TreeSHAP_Sensitivity",
+      "name": "Độ nhạy TreeSHAP khi chỉ hạ pH xuống 4.5",
+      "inputs": {
+        "moisture": 22,
+        "temp": 27,
+        "ec": 600,
+        "ph": 4.5,
+        "n": 40,
+        "p": 35,
+        "k": 100,
+        "is_lab_npk": false,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Sầu riêng",
+        "stage": "Phân hóa mầm hoa / Ra bông",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "cross_check_with": "T08A",
+        "must_pass": [
+          "Trọng số TreeSHAP của ph_h2o âm sâu hơn T08A rõ rệt và SQI giảm",
+          "Các chỉ số nền SoilGrids (sand_pct, cec_cmolkg, soc_gkg) giữ nguyên giá trị nền",
+          "Hero Score đồng bộ màu đỏ (score-danger) và <= Stage 3"
+        ]
+      }
+    },
+    {
+      "id": "T09",
+      "group": "Model2A_Sensor_Guard",
+      "name": "Cảm biến rút khỏi đất (Để ngoài không khí)",
+      "inputs": {
+        "moisture": 0.5,
+        "temp": 33,
+        "ec": 0,
+        "ph": 7.0,
+        "n": 0,
+        "p": 0,
+        "k": 0,
+        "is_lab_npk": false,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Sầu riêng",
+        "stage": "Nuôi trái (hoặc mặc định)",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Lớp 0 phát hiện đầu dò không tiếp xúc đất / đứt cáp RS485 (is_hardware_error = true)",
+          "Chặn xuất phác đồ tưới tiêu ảo nhưng vẫn giữ hiển thị/copy được payload JSON lỗi"
+        ]
+      }
+    },
+    {
+      "id": "T10",
+      "group": "Validation_Extreme_Bounds",
+      "name": "Giá trị biên phi vật lý (Lớp 0 chặn ngay)",
+      "inputs": {
+        "moisture": 100,
+        "temp": 58,
+        "ec": 9999,
+        "ph": 1.2,
+        "n": 999,
+        "p": 999,
+        "k": 999,
+        "is_lab_npk": true,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Sầu riêng",
+        "stage": "Nuôi trái (hoặc mặc định)",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Lớp 0 chặn cứng giá trị phi vật lý (temp=58 > 55, ec=9999 > 8000, ph=1.2 < 2.5) -> is_hardware_error = true",
+          "Không crash UI, không có lỗi uncaught trong Console, vẫn xem/copy được JSON lỗi"
+        ]
+      }
+    },
+    {
+      "id": "T10B",
+      "group": "Validation_Extreme_Valid_Bounds",
+      "name": "Cận biên cực đoan hợp lệ vật lý (Mặn 3200 + Ngập 92% + Phèn 3.5 + Nhiệt 42°C + Lab NPK ngộ độc)",
+      "inputs": {
+        "moisture": 92,
+        "temp": 42,
+        "ec": 3200,
+        "ph": 3.5,
+        "n": 450,
+        "p": 300,
+        "k": 500,
+        "is_lab_npk": true,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Sầu riêng",
+        "stage": "Nuôi trái (hoặc mặc định)",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Hợp lệ vật lý qua Lớp 0, không NaN/undefined/Infinity, mọi điểm kẹp [0, 100]",
+          "Thẻ Lab N-P-K chấm RISK (ngộ độc quá liều phân bón N>300/P>200/K>400), không chấm OPTIMAL",
+          "Phác đồ gộp thoát nước ngập + xả mặn đợt ngắn (không đá nhau giữa tưới đẫm vs ngưng tưới), kèm khóa NPK, bón vôi và giải nhiệt 42°C",
+          "Trụ cột 4 không in 'ion khoáng hòa tan thấp' khi EC=3200"
+        ]
+      }
+    },
+    {
+      "id": "T11",
+      "group": "Logic_Conflict_Audit",
+      "name": "Xung đột Năm trồng (2026 — 0 năm tuổi) vs Giai đoạn Ra bông",
+      "inputs": {
+        "moisture": 35,
+        "temp": 27,
+        "ec": 500,
+        "ph": 6.0,
+        "n": 40,
+        "p": 35,
+        "k": 100,
+        "is_lab_npk": false,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Sầu riêng",
+        "stage": "Phân hóa mầm hoa / Ra bông",
+        "planting_year": 2026,
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Phát hiện xung đột tuổi cây lâu năm (0 năm tuổi < 4 năm kinh doanh) khi chọn Ra bông",
+          "stage_suggestion khác null (gợi ý đổi sang Cây con / Mới gieo trồng) và stage_warnings chứa cảnh báo lệch tuổi cây"
+        ]
+      }
+    },
+    {
+      "id": "G1A",
+      "group": "Golden_Durian_Flowering",
+      "name": "Golden 1A: Sầu riêng Ra bông xiết nước chuẩn (23.5%, Xuân Lộc)",
+      "inputs": {
+        "moisture": 23.5,
+        "temp": 27.5,
+        "ec": 71,
+        "ph": 5.58,
+        "n": 25,
+        "p": 83,
+        "k": 136,
+        "is_lab_npk": true,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Sầu riêng",
+        "stage": "Phân hóa mầm hoa / Ra bông",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Stage 3 = OPTIMAL (>= 88/100), Hero >= 88/100, Risk = LOW",
+          "Không báo thiếu nước hay cảnh báo HIGH"
+        ]
+      }
+    },
+    {
+      "id": "G1B",
+      "group": "Golden_Durian_Flowering",
+      "name": "Golden 1B: Sầu riêng Ra bông độ ẩm 28.4% (83% AWC, Xuân Lộc)",
+      "inputs": {
+        "moisture": 28.4,
+        "temp": 27.5,
+        "ec": 71,
+        "ph": 5.58,
+        "n": 25,
+        "p": 83,
+        "k": 136,
+        "is_lab_npk": true,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Sầu riêng",
+        "stage": "Phân hóa mầm hoa / Ra bông",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Hero >= 85/100 và Stage 3 >= 85/100",
+          "Không bật cảnh báo HIGH và không báo thiếu nước"
+        ]
+      }
+    },
+    {
+      "id": "G2",
+      "group": "Golden_Acid_Lock",
+      "name": "Golden 2: Đất đồi chua nặng pH 4.4 — Ngộ độc Al3+ & Khóa NPK (Xuân Lộc)",
+      "inputs": {
+        "moisture": 35,
+        "temp": 27,
+        "ec": 400,
+        "ph": 4.4,
+        "n": 45,
+        "p": 40,
+        "k": 110,
+        "is_lab_npk": true,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Sầu riêng",
+        "stage": "Nuôi trái",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_not_contain": [
+          "chua phèn"
+        ],
+        "must_pass": [
+          "Gọi chuẩn 'Đất chua nặng (ngộ độc Al³⁺ & cố định Lân)'",
+          "npk_locked = true và thẻ N-P-K đổi trạng thái RISK (Tạm khóa NPK)"
+        ]
+      }
+    },
+    {
+      "id": "G3A",
+      "group": "Golden_Rice_Salinity",
+      "name": "Golden 3A: Lúa nước ĐBSCL nhiễm mặn nặng EC 4800 (Sóc Trăng)",
+      "inputs": {
+        "moisture": 75,
+        "temp": 29,
+        "ec": 4800,
+        "ph": 6.0,
+        "n": 50,
+        "p": 25,
+        "k": 100,
+        "is_lab_npk": true,
+        "lat": 9.6,
+        "lon": 106.0,
+        "crop": "Lúa nước",
+        "stage": "Sinh trưởng thân lá",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Risk = CRITICAL, npk_locked = true, phác đồ xả nước ngọt ECw < 2000 + gypsum + giống chịu mặn OM5451",
+          "Model 1 xếp Dừa #1 cây dài ngày trên Lúa/Sầu riêng"
+        ]
+      }
+    },
+    {
+      "id": "G3B",
+      "group": "Golden_Rice_Salinity",
+      "name": "Golden 3B: Lúa nước ĐBSCL vượt ngưỡng mặn nhẹ EC 3100 (Sóc Trăng)",
+      "inputs": {
+        "moisture": 75,
+        "temp": 29,
+        "ec": 3100,
+        "ph": 6.0,
+        "n": 50,
+        "p": 25,
+        "k": 100,
+        "is_lab_npk": true,
+        "lat": 9.6,
+        "lon": 106.0,
+        "crop": "Lúa nước",
+        "stage": "Sinh trưởng thân lá",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Risk = HIGH (nhẹ hơn G3A CRITICAL), Stage score cao hơn G3A",
+          "Phác đồ xả nước ngọt ECw < 2000 + gypsum + OM5451"
+        ]
+      }
+    },
+    {
+      "id": "G4A",
+      "group": "Golden_Rice_Thermal",
+      "name": "Golden 4A: Lúa làm đòng sốc lạnh tầng rễ 18°C (Cần Thơ)",
+      "inputs": {
+        "moisture": 70,
+        "temp": 18.0,
+        "ec": 500,
+        "ph": 6.2,
+        "n": 45,
+        "p": 30,
+        "k": 110,
+        "is_lab_npk": true,
+        "lat": 10.04,
+        "lon": 105.78,
+        "crop": "Lúa nước",
+        "stage": "Phân hóa mầm hoa / Ra bông",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_not_contain": [
+          "tủ gốc",
+          "phủ rơm"
+        ],
+        "must_pass": [
+          "Thẻ nhiệt độ bật cảnh báo (< 20°C) kèm nguy cơ lép hạt, khuyến nghị giữ mực nước ruộng giữ ấm",
+          "Hiển thị mục tiêu ẩm 'Ngập nông / Bão hòa' và Top 3 giảm dần đơn điệu"
+        ]
+      }
+    },
+    {
+      "id": "G4B",
+      "group": "Golden_Rice_Thermal",
+      "name": "Golden 4B: Lúa làm đòng sốc nhiệt tầng rễ 37°C (Cần Thơ)",
+      "inputs": {
+        "moisture": 70,
+        "temp": 37.0,
+        "ec": 500,
+        "ph": 6.2,
+        "n": 45,
+        "p": 30,
+        "k": 110,
+        "is_lab_npk": true,
+        "lat": 10.04,
+        "lon": 105.78,
+        "crop": "Lúa nước",
+        "stage": "Phân hóa mầm hoa / Ra bông",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_not_contain": [
+          "tủ gốc",
+          "phủ rơm",
+          "ẩm/dinh dưỡng"
+        ],
+        "must_pass": [
+          "Thẻ nhiệt độ RISK (> 33°C), Hero & Stage tụt <= 80, khuyến nghị lưu thông mực nước ruộng hạ nhiệt",
+          "Model 1 hạ Quế & Hồ tiêu khỏi Top 3 Cần Thơ; Top 3 giảm dần đơn điệu"
+        ]
+      }
+    },
+    {
+      "id": "G5A",
+      "group": "Golden_Tea_Acidophilic",
+      "name": "Golden 5A: Chè Thái Nguyên cận thu hoạch pH 4.8 ẩm 35%",
+      "inputs": {
+        "moisture": 35,
+        "temp": 24,
+        "ec": 350,
+        "ph": 4.8,
+        "n": 60,
+        "p": 30,
+        "k": 110,
+        "is_lab_npk": true,
+        "lat": 21.56,
+        "lon": 105.76,
+        "crop": "Chè",
+        "stage": "Gần thu hoạch",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_not_contain": [
+          "nứt trái",
+          "độ ngọt",
+          "Đất trung tính"
+        ],
+        "must_pass": [
+          "pH 4.8 = OPTIMAL, soil_profile = 'Đất chua', Hero nâng lên > SQI nền (acidophilic)",
+          "Model 1 hạ Thanh long khỏi Top 3 Thái Nguyên"
+        ]
+      }
+    },
+    {
+      "id": "G5B",
+      "group": "Golden_Tea_Acidophilic",
+      "name": "Golden 5B: Chè Thái Nguyên sinh trưởng pH 4.8 ẩm 28%",
+      "inputs": {
+        "moisture": 28,
+        "temp": 24,
+        "ec": 350,
+        "ph": 4.8,
+        "n": 60,
+        "p": 30,
+        "k": 110,
+        "is_lab_npk": true,
+        "lat": 21.56,
+        "lon": 105.76,
+        "crop": "Chè",
+        "stage": "Sinh trưởng thân lá",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_not_contain": [
+          "ẩm/dinh dưỡng",
+          "Đất trung tính"
+        ],
+        "must_pass": [
+          "primary_risk ghép động đúng 'độ ẩm đất', soil_profile = 'Đất chua', Hero > SQI nền"
+        ]
+      }
+    },
+    {
+      "id": "G6A",
+      "group": "Golden_FAO29_Salinity",
+      "name": "Golden 6A: Cam sinh trưởng ở ngưỡng mặn EC 2500 (FAO 29)",
+      "inputs": {
+        "moisture": 32,
+        "temp": 26,
+        "ec": 2500,
+        "ph": 6.0,
+        "n": 50,
+        "p": 35,
+        "k": 120,
+        "is_lab_npk": true,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Cam",
+        "stage": "Sinh trưởng thân lá",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Risk = CRITICAL, Stage score thấp hơn Ngô (G6B)",
+          "Phác đồ rửa mặn, tránh KCl, ưu tiên K2SO4 (SOP)"
+        ]
+      }
+    },
+    {
+      "id": "G6B",
+      "group": "Golden_FAO29_Salinity",
+      "name": "Golden 6B: Ngô sinh trưởng ở ngưỡng mặn EC 2500 (Đối chứng FAO 29)",
+      "inputs": {
+        "moisture": 32,
+        "temp": 26,
+        "ec": 2500,
+        "ph": 6.0,
+        "n": 50,
+        "p": 35,
+        "k": 120,
+        "is_lab_npk": true,
+        "lat": 10.925,
+        "lon": 107.385,
+        "crop": "Ngô",
+        "stage": "Sinh trưởng thân lá",
+        "planting_year": "",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "Risk = HIGH (nhẹ hơn Cam CRITICAL), Stage score cao hơn Cam (G6A)",
+          "Phác đồ rửa mặn, tránh KCl, ưu tiên K2SO4 (SOP)"
+        ]
+      }
+    }
+  ]
+}

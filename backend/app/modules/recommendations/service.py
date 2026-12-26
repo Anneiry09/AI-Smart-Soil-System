@@ -5,7 +5,12 @@ import numpy as np
 from sqlalchemy import desc
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.modules.farms.models import Device, Farm, Zone
+from app.modules.farms.models import CropSeason, Device, Farm, Zone
+from app.modules.farms.seasons_service import (
+    build_season_context_dict,
+    get_active_season_for_zone,
+    resolve_season_for_timestamp,
+)
 from app.modules.soil_ai.evaluator import SoilAIEvaluator
 from app.modules.soil_ai.models import AIEvaluation
 from app.modules.soil_ai.weather_service import DEFAULT_LATITUDE, DEFAULT_LONGITUDE, get_weather_by_coords
@@ -190,10 +195,30 @@ def compute_ai_evaluation_for_device(
     }
 
     target_crop_id: Optional[str] = None
-    if latest_valid.zone_id is not None:
+    active_season: Optional[CropSeason] = None
+    if latest_valid.season_id is not None:
+        active_season = (
+            db.query(CropSeason)
+            .filter(CropSeason.id == latest_valid.season_id)
+            .first()
+        )
+    if active_season is None and latest_valid.zone_id is not None:
+        active_season = get_active_season_for_zone(
+            db, latest_valid.zone_id, owner_user_id=owner_user_id
+        )
+    if active_season is not None:
+        target_crop_id = active_season.crop_id
+    elif latest_valid.zone_id is not None:
         zone_row = db.query(Zone).filter(Zone.id == latest_valid.zone_id).first()
         if zone_row is not None:
             target_crop_id = zone_row.crop_type
+
+    growth_stage = active_season.current_stage if active_season is not None else None
+    season_context = (
+        build_season_context_dict(active_season)
+        if active_season is not None
+        else None
+    )
 
     evaluator = SoilAIEvaluator.get_instance()
     ai_result = evaluator.evaluate(
@@ -211,10 +236,14 @@ def compute_ai_evaluation_for_device(
         longitude=lon,
         raw_samples=raw_samples or None,
         target_crop_id=target_crop_id,
+        growth_stage=growth_stage,
+        season_context=season_context,
     )
 
     return {
         "telemetry_id": valid_records[0].id,
+        "season_id": active_season.id if active_season is not None else None,
+        "growth_stage": growth_stage,
         "sample_count": sample_count,
         "weather": weather,
         "telemetry": {
@@ -273,6 +302,8 @@ def run_and_persist_ai_evaluation(
                 telemetry_id=telemetry_id,
                 device_id=device_id,
                 owner_user_id=effective_owner_id,
+                season_id=computed.get("season_id"),
+                growth_stage=computed.get("growth_stage"),
                 model_a_version=soil_health.get("model_version"),
                 model_b_version=ai_res.get("model_b_version", "rf-crop-v1.0"),
                 health_code=str(soil_health.get("code", "UNKNOWN")),
@@ -343,10 +374,33 @@ def compute_ai_evaluation_for_single_record(
     raw_samples = _load_raw_batch_samples(db, record.id)
 
     target_crop_id: Optional[str] = None
-    if record.zone_id is not None:
+    matched_season: Optional[CropSeason] = None
+    if record.season_id is not None:
+        matched_season = (
+            db.query(CropSeason)
+            .filter(CropSeason.id == record.season_id)
+            .first()
+        )
+    if matched_season is None and record.zone_id is not None:
+        matched_season = resolve_season_for_timestamp(
+            db,
+            record.zone_id,
+            record.created_at,
+            owner_user_id=record.owner_user_id,
+        )
+    if matched_season is not None:
+        target_crop_id = matched_season.crop_id
+    elif record.zone_id is not None:
         zone_row = db.query(Zone).filter(Zone.id == record.zone_id).first()
         if zone_row is not None:
             target_crop_id = zone_row.crop_type
+
+    growth_stage = matched_season.current_stage if matched_season is not None else None
+    season_context = (
+        build_season_context_dict(matched_season, ref_time=record.created_at)
+        if matched_season is not None
+        else None
+    )
 
     evaluator = SoilAIEvaluator.get_instance()
     ai_result = evaluator.evaluate(
@@ -364,10 +418,14 @@ def compute_ai_evaluation_for_single_record(
         longitude=lon,
         raw_samples=raw_samples or None,
         target_crop_id=target_crop_id,
+        growth_stage=growth_stage,
+        season_context=season_context,
     )
 
     return {
         "telemetry_id": record.id,
+        "season_id": matched_season.id if matched_season is not None else None,
+        "growth_stage": growth_stage,
         "sample_count": 1,
         "weather": weather,
         "telemetry": {
@@ -427,6 +485,8 @@ def evaluate_and_persist_single_record_ai_in_session(
         telemetry_id=record.id,
         device_id=record.device_id,
         owner_user_id=record.owner_user_id,
+        season_id=computed.get("season_id"),
+        growth_stage=computed.get("growth_stage"),
         model_a_version=soil_health.get("model_version"),
         model_b_version=ai_res.get("model_b_version", "rf-crop-v1.0"),
         health_code=str(soil_health.get("code", "UNKNOWN")),

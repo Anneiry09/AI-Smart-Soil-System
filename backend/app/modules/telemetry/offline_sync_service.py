@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.modules.auth.models import User
 from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
 from app.modules.farms.models import Device, Farm, Zone
+from app.modules.farms.seasons_service import resolve_season_id_for_timestamp
 from app.modules.recommendations.service import evaluate_and_persist_single_record_ai_in_session
 from app.modules.soil_ai.models import AIEvaluation
 from app.modules.telemetry.control_service import (
@@ -280,6 +281,10 @@ def _sync_single_offline_batch(
         started_at = min(row_times)
         completed_at = max(row_times)
 
+        resolved_season_id = resolve_season_id_for_timestamp(
+            db, resolved_zone_id, measured_at_utc, owner_user_id=current_user.id
+        )
+
         # 7. Ghi SoilBatch, TelemetryRecord và toàn bộ RawTelemetryRecord
         batch = SoilBatch(
             device_id=device.device_id,
@@ -290,6 +295,7 @@ def _sync_single_offline_batch(
             ingestion_source="OFFLINE_BLE",
             mode="SINGLE_BATCH",
             zone_id=resolved_zone_id,
+            season_id=resolved_season_id,
             session_id=None,
             sample_status="READY",
             location_status=location_status,
@@ -308,6 +314,7 @@ def _sync_single_offline_batch(
             owner_user_id=current_user.id,
             session_id=None,
             zone_id=resolved_zone_id,
+            season_id=resolved_season_id,
             moisture=med_raw["moisture"],
             temperature=med_raw["temperature"],
             ec=med_raw["ec"],

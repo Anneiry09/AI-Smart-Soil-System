@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 import secrets
-from typing import Any, Dict, Optional
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, false, func, text, true
+from typing import Any, Dict, List, Optional
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, desc, false, func, text, true
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JSONVariant
 
@@ -48,6 +48,59 @@ class Zone(Base):
     boundary_source: Mapped[str] = mapped_column(String(20), nullable=False, default="auto", server_default="auto")
     boundary_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now())
+
+
+class CropSeason(Base):
+    __tablename__ = "crop_seasons"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    zone_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("zones.id", ondelete="CASCADE"), nullable=False
+    )
+    owner_user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    crop_id: Mapped[str] = mapped_column(String(60), nullable=False)
+    season_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    variety: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE", server_default="ACTIVE")
+    current_stage: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="seedling", server_default="seedling"
+    )
+    planted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    expected_harvest_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    stage_started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now()
+    )
+    ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    stage_history: Mapped[List[Dict[str, Any]]] = mapped_column(
+        JSONVariant, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    yield_kg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    yield_unit: Mapped[str] = mapped_column(String(20), nullable=False, default="kg", server_default="kg")
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("status IN ('ACTIVE', 'COMPLETED', 'CANCELLED')", name="ck_crop_seasons_status"),
+        CheckConstraint(
+            "current_stage IN ('fallow_prep', 'seedling', 'vegetative', 'flowering', 'fruiting', 'pre_harvest', 'post_harvest')",
+            name="ck_crop_seasons_stage",
+        ),
+        Index(
+            "uq_one_active_season_per_zone",
+            "zone_id",
+            unique=True,
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
+        Index("idx_crop_seasons_zone_status_created", "zone_id", "status", desc("created_at")),
+        Index("idx_crop_seasons_owner_status", "owner_user_id", "status"),
+    )
 
 
 class Device(Base):

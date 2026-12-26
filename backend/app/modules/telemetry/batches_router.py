@@ -13,6 +13,7 @@ from app.modules.auth.dependencies import (
 )
 from app.modules.auth.models import User
 from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
+from app.modules.farms.seasons_service import resolve_season_id_for_timestamp
 from app.modules.telemetry.models import SoilBatch, TelemetryRecord
 from app.modules.telemetry.schemas import (
     BatchLocationDraftRequest,
@@ -255,6 +256,13 @@ def patch_batch_location(
         batch.location_status = "CONFIRMED"
         if payload.zone_id is not None:
             batch.zone_id = payload.zone_id
+        if batch.season_id is None and batch.zone_id is not None:
+            batch.season_id = resolve_season_id_for_timestamp(
+                db,
+                batch.zone_id,
+                batch.completed_at or batch.created_at or now,
+                owner_user_id=current_user.id,
+            )
         batch.updated_at = now
 
         if batch.telemetry_record_id is not None:
@@ -276,6 +284,8 @@ def patch_batch_location(
                 rec.located_at = now
                 if batch.zone_id is not None:
                     rec.zone_id = batch.zone_id
+                if rec.season_id is None and batch.season_id is not None:
+                    rec.season_id = batch.season_id
                 if payload.point_label is not None:
                     cleaned_label = payload.point_label.strip()
                     rec.point_label = cleaned_label[:60] if cleaned_label else None

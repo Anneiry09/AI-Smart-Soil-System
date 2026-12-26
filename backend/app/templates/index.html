@@ -570,6 +570,97 @@
           </div>
         </div>
 
+        <!-- Thanh quản lý Lô vườn – Vụ mùa – Giai đoạn sinh trưởng (Tầng 3) -->
+        <section class="surface-card" id="season-stage-bar" style="padding: 14px 16px;">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+              <strong style="font-size: 0.95rem; color: var(--ink-primary);">
+                <i class="fa-solid fa-seedling" style="color: var(--accent-botanical);" aria-hidden="true"></i>
+                Vụ mùa &amp; Giai đoạn
+              </strong>
+              <select id="ai-zone-select" class="ctrl-select" aria-label="Chọn lô vườn phân tích" style="min-width: 170px;">
+                <option value="">-- Chọn lô vườn --</option>
+              </select>
+              <span id="ai-season-status-pill" class="metric-badge badge-neutral">Chưa mở vụ</span>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+              <select id="ai-stage-select" class="ctrl-select" aria-label="Chọn giai đoạn sinh trưởng" style="min-width: 195px;" hidden></select>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-season-apply-stage" hidden>
+                <i class="fa-solid fa-check" aria-hidden="true"></i>
+                <span>Đổi giai đoạn</span>
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-season-open-form">
+                <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                <span>Mở vụ mới</span>
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-season-complete" hidden>
+                <i class="fa-solid fa-flag-checkered" aria-hidden="true"></i>
+                <span>Kết thúc vụ</span>
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-season-compare">
+                <i class="fa-solid fa-chart-column" aria-hidden="true"></i>
+                <span>So sánh các vụ</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Form gọn mở vụ mùa mới -->
+          <div id="season-create-panel" hidden style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle); display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; align-items: end;">
+            <div>
+              <label class="field-label" for="season-new-crop">Loại cây trồng (29 cây AI)</label>
+              <select id="season-new-crop" class="ctrl-select" style="width: 100%;"></select>
+            </div>
+            <div>
+              <label class="field-label" for="season-new-stage">Giai đoạn hiện tại</label>
+              <select id="season-new-stage" class="ctrl-select" style="width: 100%;"></select>
+            </div>
+            <div>
+              <label class="field-label" for="season-new-name">Tên vụ mùa</label>
+              <input type="text" id="season-new-name" class="geo-input" maxlength="120" placeholder="Vd: Vụ Đông Xuân 2026" />
+            </div>
+            <div>
+              <label class="field-label" for="season-new-variety">Giống cây (tùy chọn)</label>
+              <input type="text" id="season-new-variety" class="geo-input" maxlength="100" placeholder="Vd: Ri6, ST25..." />
+            </div>
+            <div>
+              <label class="field-label" for="season-new-planted">Ngày xuống giống</label>
+              <input type="date" id="season-new-planted" class="geo-input" />
+            </div>
+            <div style="display: flex; gap: 8px;">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-season-create-submit">Lưu vụ mùa</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-season-create-cancel">Hủy</button>
+            </div>
+          </div>
+
+          <!-- Bảng so sánh diễn biến đất đa vụ -->
+          <div id="season-compare-panel" hidden style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <strong style="font-size: 0.9rem;">So sánh diễn biến đất qua các vụ mùa</strong>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-season-compare-close">Đóng</button>
+            </div>
+            <div id="season-compare-trends" style="font-size: 0.85rem; margin-bottom: 8px; color: var(--status-warning-ink);"></div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Vụ mùa</th>
+                    <th>Cây trồng</th>
+                    <th>Trạng thái / Giai đoạn</th>
+                    <th class="num-col">Mẫu đo</th>
+                    <th class="num-col">Điểm đất</th>
+                    <th class="num-col">pH TB</th>
+                    <th class="num-col">EC TB</th>
+                    <th class="num-col">Ẩm TB</th>
+                    <th class="num-col">Sản lượng</th>
+                  </tr>
+                </thead>
+                <tbody id="season-compare-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div id="season-action-msg" style="margin-top: 8px; font-size: 0.84rem; color: var(--ink-secondary);" hidden></div>
+        </section>
+
         <!-- Tầng 1: Điểm sức khỏe AI & Đặc tính đất -->
         <section id="ai-diagnostic-container">
           <div class="hero-grid" id="ai-diag-body">
@@ -640,6 +731,22 @@
               </div>
             </article>
           </div>
+
+          <!-- Tầng 3: Thẻ phân tích đất chi tiết theo Cây trồng × Giai đoạn (ghép FC/WP từ Model 2B) -->
+          <article class="surface-card" id="ai-stage-analysis-card" hidden style="margin-top: 14px; padding: 16px;">
+            <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;">
+              <div>
+                <div style="font-size: 0.82rem; font-weight: 600; color: var(--ink-secondary);" id="ai-stage-subtitle">Phân tích đất theo giai đoạn</div>
+                <h3 style="margin: 2px 0 0; font-size: 1.05rem;" id="ai-stage-title">--</h3>
+              </div>
+              <span class="pillar-badge badge-tot" id="ai-stage-score-badge">--/100</span>
+            </div>
+            <div id="ai-stage-hydraulics" style="font-size: 0.84rem; padding: 8px 10px; border-radius: 8px; background: var(--bg-subtle, #eef3f0); margin-bottom: 10px;"></div>
+            <div id="ai-stage-suggestion" hidden style="font-size: 0.84rem; padding: 8px 10px; border-radius: 8px; background: #e0f2fe; color: #075985; margin-bottom: 10px;"></div>
+            <div id="ai-stage-warnings" hidden style="font-size: 0.84rem; padding: 8px 10px; border-radius: 8px; background: #fee2e2; color: #991b1b; margin-bottom: 10px;"></div>
+            <div id="ai-stage-checks-grid" class="ai-pillars-grid"></div>
+            <p id="ai-stage-npk-note" style="margin: 10px 0 0; font-size: 0.78rem; font-style: italic; color: var(--ink-secondary);"></p>
+          </article>
         </section>
 
         <!-- Tầng 2: 7 Chỉ số thổ nhưỡng thực tế (4 thẻ chính + dải NPK 3 cột) -->

@@ -9,7 +9,11 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.modules.auth.dependencies import assert_zone_owner, get_current_user
 from app.modules.auth.models import User
-from app.modules.farms.models import Device, Zone
+from app.modules.farms.models import CropSeason, Device, Zone
+from app.modules.farms.seasons_service import (
+    build_season_context_dict,
+    get_active_season_for_zone,
+)
 from app.modules.recommendations.schemas import (
     AIEvaluationHistoryItem,
     CareActionCreate,
@@ -57,7 +61,32 @@ def create_care_action(
                 detail="Bạn không có quyền gắn nhật ký chăm sóc với đánh giá AI của tài khoản khác.",
             )
 
-    action = CareAction(**payload.model_dump())
+    resolved_season_id = payload.season_id
+    if resolved_season_id is not None:
+        season_row = (
+            db.query(CropSeason)
+            .filter(
+                CropSeason.id == resolved_season_id,
+                CropSeason.zone_id == payload.zone_id,
+                CropSeason.owner_user_id == current_user.id,
+            )
+            .first()
+        )
+        if season_row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Không tìm thấy vụ mùa hợp lệ cho lô vườn này.",
+            )
+    else:
+        active_season = get_active_season_for_zone(
+            db, payload.zone_id, owner_user_id=current_user.id
+        )
+        if active_season is not None:
+            resolved_season_id = active_season.id
+
+    action_data = payload.model_dump()
+    action_data["season_id"] = resolved_season_id
+    action = CareAction(**action_data)
     db.add(action)
     db.commit()
     db.refresh(action)
@@ -241,15 +270,48 @@ def get_recommendations_for_device(
             active_zone = db.query(Zone).filter(Zone.id == latest_record.zone_id).first()
         if active_zone is not None:
             evaluator = SoilAIEvaluator.get_instance()
+            active_season = get_active_season_for_zone(
+                db, active_zone.id, owner_user_id=current_user.id
+            )
+            effective_crop_id = (
+                active_season.crop_id if active_season is not None else active_zone.crop_type
+            )
+            snap_tel = snap.get("telemetry") or {}
+            t_moist = float(snap_tel.get("moisture", latest_record.moisture))
+            t_temp = float(snap_tel.get("temperature", latest_record.temperature))
+            t_ec = float(snap_tel.get("ec", latest_record.ec))
+            t_ph = float(snap_tel.get("ph", latest_record.ph))
+            t_n = snap_tel.get("nitrogen", latest_record.nitrogen)
+            t_p = snap_tel.get("phosphorus", latest_record.phosphorus)
+            t_k = snap_tel.get("potassium", latest_record.potassium)
+
             if evaluator.v2_engine is not None and evaluator.v2_engine.is_ready:
                 ai_eval_payload["target_crop_evaluation"] = (
                     evaluator.v2_engine.evaluate_target_crop(
-                        crop_id=active_zone.crop_type,
+                        crop_id=effective_crop_id,
                         lat=lat_for_crop,
                         lon=lon_for_crop,
-                        ph_override=float(latest_record.ph),
+                        ph_override=t_ph,
                     )
                 )
+
+            if active_season is not None:
+                evaluator.apply_stage_overlay(
+                    ai_eval_payload,
+                    moisture=t_moist,
+                    temperature=t_temp,
+                    ec=t_ec,
+                    ph=t_ph,
+                    n=float(t_n) if t_n is not None else None,
+                    p=float(t_p) if t_p is not None else None,
+                    k=float(t_k) if t_k is not None else None,
+                    target_crop_id=active_season.crop_id,
+                    growth_stage=active_season.current_stage,
+                    season_context=build_season_context_dict(active_season),
+                )
+            else:
+                ai_eval_payload["active_season"] = None
+                ai_eval_payload["stage_soil_analysis"] = None
 
         return {
             "evaluation_id": latest_eval.id,

@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.core.security import verify_device_api_key
 from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
 from app.modules.farms.models import Device, Zone
+from app.modules.farms.seasons_service import resolve_season_id_for_timestamp
 from app.modules.recommendations.service import run_and_persist_ai_evaluation
 from app.modules.telemetry.models import RawTelemetryRecord, SoilBatch, TelemetryRecord
 from app.modules.telemetry.quality import (
@@ -495,6 +496,9 @@ def apply_device_control_command(
             device.current_location = None
             loc_status = "UNLOCATED"
 
+        resolved_batch_season_id = resolve_season_id_for_timestamp(
+            db, batch_zone_id, now, owner_user_id=device.owner_user_id
+        )
         new_batch = SoilBatch(
             device_id=device_id,
             owner_user_id=device.owner_user_id,
@@ -502,6 +506,7 @@ def apply_device_control_command(
             batch_seq=0,
             mode="SINGLE_BATCH" if cmd.action == "start_batch" else "CONTINUOUS",
             zone_id=batch_zone_id,
+            season_id=resolved_batch_season_id,
             session_id=resolved_session_id,
             sample_status="COLLECTING",
             location_status=loc_status,
@@ -986,6 +991,9 @@ def ingest_raw_sample(
                         inherited_acc = batch0.accuracy_m
                         inherited_src = batch0.coord_source
 
+            inherited_season_id = resolve_season_id_for_timestamp(
+                db, inherited_zone, now, owner_user_id=device.owner_user_id
+            )
             batch = SoilBatch(
                 device_id=payload.device_id,
                 owner_user_id=device.owner_user_id,
@@ -993,6 +1001,7 @@ def ingest_raw_sample(
                 batch_seq=next_seq,
                 mode="CONTINUOUS",
                 zone_id=inherited_zone,
+                season_id=inherited_season_id,
                 session_id=inherited_session,
                 sample_status="COLLECTING",
                 location_status=inherited_loc_status,
@@ -1312,11 +1321,22 @@ def ingest_raw_sample(
             raw_start_id = min(r.id for r in batch_rows)
             raw_end_id = max(r.id for r in batch_rows)
 
+            resolved_rec_season_id = (
+                batch.season_id
+                if batch.season_id is not None
+                else resolve_season_id_for_timestamp(
+                    db, rec_zone_id, completed_at, owner_user_id=device.owner_user_id
+                )
+            )
+            if batch.season_id is None and resolved_rec_season_id is not None:
+                batch.season_id = resolved_rec_season_id
+
             median_rec = TelemetryRecord(
                 device_id=payload.device_id,
                 owner_user_id=device.owner_user_id,
                 session_id=resolved_session_id,
                 zone_id=rec_zone_id,
+                season_id=resolved_rec_season_id,
                 moisture=med_raw["moisture"],
                 temperature=med_raw["temperature"],
                 ec=med_raw["ec"],

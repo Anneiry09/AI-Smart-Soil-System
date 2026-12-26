@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class CareActionCreate(BaseModel):
     zone_id: int
+    season_id: Optional[int] = None
     evaluation_id: Optional[int] = None
     action_type: str = Field(..., min_length=1, max_length=40)
     dosage_note: str = Field(..., min_length=1)
@@ -16,6 +17,7 @@ class CareActionResponse(BaseModel):
 
     id: int
     zone_id: int
+    season_id: Optional[int] = None
     evaluation_id: Optional[int]
     action_type: str
     dosage_note: str
@@ -29,6 +31,8 @@ class AIEvaluationHistoryItem(BaseModel):
     id: int
     telemetry_id: Optional[int]
     device_id: str
+    season_id: Optional[int] = None
+    growth_stage: Optional[str] = None
     model_a_version: Optional[str]
     model_b_version: Optional[str]
     health_code: str

@@ -61,7 +61,7 @@ def test_soil_ai_health_reports_zero_pickle_v2_models(client):
     assert body["model_a_classes"] == ["KEM", "TRUNG_BINH", "TOT"]
     assert body["model_b_supported_crops_count"] == 29
     assert body["engine_version"] == "v2"
-    assert body["model_a_version"] == "soil-guard-sqi-v1.1"
+    assert body["model_a_version"] == "soil-guard-sqi-v1.2"
     assert body["model_b_version"] == "crop-sdm-v1.2"
     assert body["zero_pickle"] is True
     assert body["env_grid_cells"] > 40000
@@ -114,7 +114,7 @@ def test_evaluate_endpoint_fuses_gps_soilgrids_pedotransfer_and_29_crop_sdm(auth
         assert body["status"] == "SUCCESS"
         assert body["is_hardware_error"] is False
         assert body["model_b_version"] == "crop-sdm-v1.2"
-        assert body["soil_health"]["model_version"] == "soil-guard-sqi-v1.1"
+        assert body["soil_health"]["model_version"] == "soil-guard-sqi-v1.2"
         assert 0.0 <= body["soil_health"]["health_score"] <= 100.0
         assert len(body["shap_top_factors"]) > 0
 
@@ -281,7 +281,7 @@ def test_raw_10_sample_ingestion_persists_v2_evaluation_in_postgres(auth_client_
         .first()
     )
     assert eval_row is not None
-    assert eval_row.model_a_version == "soil-guard-sqi-v1.1"
+    assert eval_row.model_a_version == "soil-guard-sqi-v1.2"
     assert eval_row.model_b_version == "crop-sdm-v1.2"
     assert eval_row.payload_snapshot is not None
 

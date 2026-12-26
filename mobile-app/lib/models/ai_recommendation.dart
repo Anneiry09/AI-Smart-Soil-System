@@ -1,3 +1,5 @@
+import 'crop_season.dart';
+
 class SoilPillar {
   final String key;
   final String title;
@@ -171,6 +173,9 @@ class AiRecommendation {
   final String? prerequisiteNote;
   final SoilProfileSummary? soilProfile;
   final TargetCropEvaluation? targetCropEvaluation;
+  final CropSeasonSummary? activeSeason;
+  final StageSoilAnalysis? stageSoilAnalysis;
+  final SoilHydraulicsSummary? soilHydraulics;
   final List<String> faultReasons;
   final List<SoilPillar> pillars;
   final List<CropSuggestion> topCrops;
@@ -189,6 +194,9 @@ class AiRecommendation {
     this.prerequisiteNote,
     this.soilProfile,
     this.targetCropEvaluation,
+    this.activeSeason,
+    this.stageSoilAnalysis,
+    this.soilHydraulics,
     required this.faultReasons,
     required this.pillars,
     required this.topCrops,
@@ -213,6 +221,24 @@ class AiRecommendation {
             (rawTargetCrop['crop_id']?.toString().isNotEmpty ?? false))
         ? TargetCropEvaluation.fromJson(rawTargetCrop)
         : null;
+    final rawSeason = ai['active_season'] is Map
+        ? Map<String, dynamic>.from(ai['active_season'] as Map)
+        : null;
+    final parsedSeason = (rawSeason != null &&
+            (rawSeason['crop_id']?.toString().isNotEmpty ?? false))
+        ? CropSeasonSummary.fromJson(rawSeason)
+        : null;
+    final rawStage = ai['stage_soil_analysis'] is Map
+        ? Map<String, dynamic>.from(ai['stage_soil_analysis'] as Map)
+        : null;
+    final parsedStage = (rawStage != null &&
+            (rawStage['growth_stage']?.toString().isNotEmpty ?? false))
+        ? StageSoilAnalysis.fromJson(rawStage)
+        : null;
+    final rawHyd = ai['soil_hydraulics'] is Map
+        ? Map<String, dynamic>.from(ai['soil_hydraulics'] as Map)
+        : null;
+    final parsedHyd = rawHyd != null ? SoilHydraulicsSummary.fromJson(rawHyd) : null;
 
     return AiRecommendation(
       evaluationId: (json['evaluation_id'] as num?)?.toInt(),
@@ -227,6 +253,9 @@ class AiRecommendation {
       prerequisiteNote: ai['crop_prerequisite_note']?.toString(),
       soilProfile: parsedProfile,
       targetCropEvaluation: parsedTargetCrop,
+      activeSeason: parsedSeason,
+      stageSoilAnalysis: parsedStage,
+      soilHydraulics: parsedHyd,
       faultReasons: ((ai['fault_reasons'] as List?) ?? const []).map((e) => e.toString()).toList(),
       pillars: ((ai['pillars'] as List?) ?? const [])
           .map((e) => SoilPillar.fromJson(Map<String, dynamic>.from(e as Map)))

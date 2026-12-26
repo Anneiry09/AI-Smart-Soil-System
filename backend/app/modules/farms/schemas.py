@@ -85,6 +85,101 @@ class ZoneUpdate(BaseModel):
         return cleaned if cleaned else None
 
 
+class CropSeasonSummary(BaseModel):
+    id: int
+    zone_id: int
+    crop_id: str
+    crop_vi: str
+    season_name: str
+    variety: Optional[str] = None
+    status: str
+    current_stage: str
+    current_stage_vi: str
+    current_stage_short_vi: str
+    planted_at: Optional[datetime] = None
+    expected_harvest_at: Optional[datetime] = None
+    stage_started_at: datetime
+    ended_at: Optional[datetime] = None
+    days_since_planting: Optional[int] = None
+    stage_suggestion: Optional[Dict[str, Any]] = None
+
+
+class CropSeasonDetailResponse(CropSeasonSummary):
+    stage_history: List[Dict[str, Any]] = Field(default_factory=list)
+    yield_kg: Optional[float] = None
+    yield_unit: str = "kg"
+    notes: Optional[str] = None
+    sample_count: int = 0
+    avg_health_score: Optional[float] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CropSeasonCreate(BaseModel):
+    crop_id: str = Field(..., min_length=1, max_length=60)
+    season_name: Optional[str] = Field(None, max_length=120)
+    variety: Optional[str] = Field(None, max_length=100)
+    current_stage: str = Field(default="seedling", max_length=30)
+    planted_at: Optional[datetime] = None
+    expected_harvest_at: Optional[datetime] = None
+    notes: Optional[str] = None
+    close_existing: bool = False
+
+
+class CropSeasonUpdate(BaseModel):
+    season_name: Optional[str] = Field(None, min_length=1, max_length=120)
+    variety: Optional[str] = Field(None, max_length=100)
+    planted_at: Optional[datetime] = None
+    expected_harvest_at: Optional[datetime] = None
+    notes: Optional[str] = None
+
+
+class CropSeasonStageTransition(BaseModel):
+    stage: str = Field(..., min_length=1, max_length=30)
+    note: Optional[str] = Field(None, max_length=300)
+
+
+class CropSeasonCompleteRequest(BaseModel):
+    status: Literal["COMPLETED", "CANCELLED"] = "COMPLETED"
+    yield_kg: Optional[float] = Field(None, ge=0.0)
+    yield_unit: str = Field(default="kg", max_length=20)
+    notes: Optional[str] = None
+    clear_zone_crop: bool = False
+
+
+class SeasonCompareItem(BaseModel):
+    season_id: int
+    season_name: str
+    crop_id: str
+    crop_vi: str
+    variety: Optional[str] = None
+    status: str
+    current_stage: str
+    current_stage_vi: str
+    planted_at: Optional[datetime] = None
+    ended_at: Optional[datetime] = None
+    yield_kg: Optional[float] = None
+    yield_unit: str = "kg"
+    sample_count: int = 0
+    avg_moisture: Optional[float] = None
+    avg_temperature: Optional[float] = None
+    avg_ph: Optional[float] = None
+    avg_ec: Optional[float] = None
+    avg_n: Optional[float] = None
+    avg_p: Optional[float] = None
+    avg_k: Optional[float] = None
+    avg_health_score: Optional[float] = None
+
+
+class SeasonCompareResponse(BaseModel):
+    zone_id: int
+    zone_name: str
+    season_count: int
+    seasons: List[SeasonCompareItem]
+    deltas_vs_previous: Optional[Dict[str, Any]] = None
+    trend_notes_vi: List[str] = Field(default_factory=list)
+
+
 class ZoneResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -98,6 +193,7 @@ class ZoneResponse(BaseModel):
     area_m2: Optional[float] = None
     boundary_source: str = "auto"
     boundary_locked: bool = False
+    active_season: Optional[CropSeasonSummary] = None
     created_at: datetime
 
 

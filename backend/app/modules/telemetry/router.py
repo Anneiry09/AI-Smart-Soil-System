@@ -15,6 +15,7 @@ from app.modules.auth.dependencies import (
 )
 from app.modules.auth.models import User
 from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
+from app.modules.farms.seasons_service import resolve_season_id_for_timestamp
 from app.modules.recommendations.service import run_and_persist_ai_evaluation
 from app.modules.telemetry.control_service import (
     delete_raw_records_bulk,
@@ -165,11 +166,17 @@ def ingest_telemetry(
     if loc_at is not None and loc_at.tzinfo is None:
         loc_at = loc_at.replace(tzinfo=timezone.utc)
 
+    ts_for_season = payload.timestamp if payload.timestamp is not None else now
+    resolved_season_id = resolve_season_id_for_timestamp(
+        db, rec_zone_id, ts_for_season, owner_user_id=device.owner_user_id
+    )
+
     new_record = TelemetryRecord(
         device_id=payload.device_id,
         owner_user_id=device.owner_user_id,
         session_id=active_session.id if active_session else None,
         zone_id=rec_zone_id,
+        season_id=resolved_season_id,
         moisture=raw_dict["moisture"],
         temperature=raw_dict["temperature"],
         ec=raw_dict["ec"],
@@ -348,6 +355,12 @@ def pin_measurement_point(
         TelemetryRecord.location_source: "pin_point",
         TelemetryRecord.located_at: now,
     }
+    if target.season_id is None and target_zone_id is not None:
+        resolved_pin_season_id = resolve_season_id_for_timestamp(
+            db, target_zone_id, target.created_at or now, owner_user_id=current_user.id
+        )
+        if resolved_pin_season_id is not None:
+            update_values[TelemetryRecord.season_id] = resolved_pin_season_id
     if payload.environment_label is not None:
         cleaned_env_label = payload.environment_label.strip()
         if cleaned_env_label:
@@ -419,6 +432,7 @@ def get_telemetry_history(
     response: Response,
     device_id: Optional[str] = Query(None, description="Lọc theo mã thiết bị"),
     zone_id: Optional[int] = Query(None, description="Lọc theo lô/khu vực"),
+    season_id: Optional[int] = Query(None, description="Lọc theo vụ mùa"),
     limit: int = Query(50, ge=1, le=1000, description="Số lượng bản ghi tối đa"),
     offset: int = Query(0, ge=0, description="Vị trí bắt đầu (phân trang)"),
     current_user: User = Depends(get_current_user),
@@ -431,6 +445,8 @@ def get_telemetry_history(
         query = query.filter(TelemetryRecord.device_id == device_id)
     if zone_id is not None:
         query = query.filter(TelemetryRecord.zone_id == zone_id)
+    if season_id is not None:
+        query = query.filter(TelemetryRecord.season_id == season_id)
 
     total = query.count()
     response.headers["X-Total-Count"] = str(total)

@@ -5,10 +5,10 @@ import '../models/offline_models.dart';
 import '../models/soil_data.dart';
 import '../models/zone_map_summary.dart';
 import '../theme/app_theme.dart';
-import '../utils/crop_catalog.dart';
 import '../utils/farmer_labels.dart';
 import '../utils/offline_soil_preview.dart';
 import '../widgets/ai_diagnosis_card.dart';
+import '../widgets/stage_soil_analysis_card.dart';
 
 class OverviewTab extends StatelessWidget {
   final SoilData? latestData;
@@ -27,6 +27,8 @@ class OverviewTab extends StatelessWidget {
   final VoidCallback? onOpenOfflineQueue;
   final FarmZoneItem? activeZone;
   final VoidCallback? onEditZoneCrop;
+  final VoidCallback? onManageSeasons;
+  final ValueChanged<String>? onQuickTransitionStage;
 
   const OverviewTab({
     super.key,
@@ -46,6 +48,8 @@ class OverviewTab extends StatelessWidget {
     this.onOpenOfflineQueue,
     this.activeZone,
     this.onEditZoneCrop,
+    this.onManageSeasons,
+    this.onQuickTransitionStage,
   });
 
   Widget _buildOfflinePreviewCard(OfflineBatchRecord batch) {
@@ -371,7 +375,7 @@ class OverviewTab extends StatelessWidget {
                     children: [
                       Text(
                         activeZone != null
-                            ? '${activeZone!.name} · ${CropCatalog.shortLabel(activeZone!.cropType)}'
+                            ? activeZone!.pillLabel
                             : 'Đất vườn thực tế',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -393,15 +397,43 @@ class OverviewTab extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (activeZone != null && onManageSeasons != null) ...[
+                  const SizedBox(width: 6),
+                  TextButton(
+                    key: const Key('overview-manage-season-btn'),
+                    style: TextButton.styleFrom(
+                      backgroundColor: AppColors.infoBg,
+                      foregroundColor: AppColors.infoInk,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      minimumSize: const Size(0, 34),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: onManageSeasons,
+                    child: Text(
+                      activeZone!.activeSeason != null
+                          ? 'Vụ & GĐ'
+                          : 'Mở vụ',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
                 if (activeZone != null && onEditZoneCrop != null) ...[
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   TextButton(
                     key: const Key('overview-change-crop-btn'),
                     style: TextButton.styleFrom(
                       backgroundColor: AppColors.optimalBg,
                       foregroundColor: AppColors.botanical,
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
+                        horizontal: 10,
                         vertical: 6,
                       ),
                       minimumSize: const Size(0, 34),
@@ -425,6 +457,47 @@ class OverviewTab extends StatelessWidget {
           const SizedBox(height: 14),
 
           // Thẻ đánh giá AI riêng cho loại cây đang trồng của lô (nếu lô đã gắn cây)
+          if (ai != null &&
+              !ai.isHardwareError &&
+              ai.stageSoilAnalysis != null) ...[
+            StageSoilAnalysisCard(
+              analysis: ai.stageSoilAnalysis!,
+              activeSeason: ai.activeSeason ?? activeZone?.activeSeason,
+              hydraulics: ai.soilHydraulics,
+              onManageSeason: onManageSeasons,
+              onQuickTransitionStage: onQuickTransitionStage,
+            ),
+            const SizedBox(height: 14),
+          ] else if (ai != null &&
+              !ai.isHardwareError &&
+              activeZone != null &&
+              activeZone!.cropType != null &&
+              onManageSeasons != null) ...[
+            SurfaceCard(
+              padding: const EdgeInsets.all(12),
+              accentBorderLeft: AppColors.botanical,
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Thiết lập vụ mùa & giai đoạn sinh trưởng để AI chấm độ ẩm theo FC/WP và gợi ý chăm sóc sát thực tế hơn.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: AppColors.inkSecondary,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: onManageSeasons,
+                    child: const Text('Mở vụ'),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
           if (ai != null &&
               !ai.isHardwareError &&
               ai.targetCropEvaluation != null) ...[

@@ -1,5 +1,6 @@
 import 'package:latlong2/latlong.dart';
 import '../utils/crop_catalog.dart';
+import 'crop_season.dart';
 import 'survey_map.dart';
 
 class GpsSample {
@@ -67,6 +68,7 @@ class FarmZoneItem {
   final String? cropType;
   final double? areaM2;
   final Map<String, dynamic>? boundaryGeojson;
+  final CropSeasonSummary? activeSeason;
 
   const FarmZoneItem({
     required this.id,
@@ -76,13 +78,20 @@ class FarmZoneItem {
     this.cropType,
     this.areaM2,
     this.boundaryGeojson,
+    this.activeSeason,
   });
 
   String get displayLabel => '$farmName — $name (#$id)';
 
   String get cropLabelVi => CropCatalog.shortLabel(cropType);
 
-  String get pillLabel => '$name · $cropLabelVi';
+  String get pillLabel {
+    final stageShort = activeSeason?.currentStageShortVi;
+    if (stageShort != null && stageShort.isNotEmpty) {
+      return '$name · $cropLabelVi · $stageShort';
+    }
+    return '$name · $cropLabelVi';
+  }
 
   List<LatLng> get boundaryPoints {
     final polygons = parseGeoJsonPolygons(boundaryGeojson);
@@ -93,6 +102,7 @@ class FarmZoneItem {
     final farmId = (json['farm_id'] as num).toInt();
     final rawBoundary = json['boundary_geojson'];
     final rawCrop = json['crop_type']?.toString().trim();
+    final rawSeason = json['active_season'];
     return FarmZoneItem(
       id: (json['id'] as num).toInt(),
       farmId: farmId,
@@ -102,6 +112,9 @@ class FarmZoneItem {
       areaM2: (json['area_m2'] as num?)?.toDouble(),
       boundaryGeojson: rawBoundary is Map
           ? Map<String, dynamic>.from(rawBoundary)
+          : null,
+      activeSeason: rawSeason is Map
+          ? CropSeasonSummary.fromJson(Map<String, dynamic>.from(rawSeason))
           : null,
     );
   }
@@ -114,6 +127,7 @@ class FarmZoneItem {
         if (cropType != null) 'crop_type': cropType,
         if (areaM2 != null) 'area_m2': areaM2,
         if (boundaryGeojson != null) 'boundary_geojson': boundaryGeojson,
+        if (activeSeason != null) 'active_season': activeSeason!.toJson(),
       };
 }
 

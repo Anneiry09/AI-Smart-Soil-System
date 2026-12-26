@@ -32,6 +32,7 @@ class TelemetryResponse(BaseModel):
     id: int
     device_id: str
     zone_id: Optional[int] = None
+    season_id: Optional[int] = None
     moisture: float
     temperature: float
     ec: float
@@ -301,6 +302,7 @@ class SoilBatchResponse(BaseModel):
     ingestion_source: str = "ONLINE_WIFI"
     mode: str
     zone_id: Optional[int] = None
+    season_id: Optional[int] = None
     session_id: Optional[int] = None
     telemetry_record_id: Optional[int] = None
     sample_status: str

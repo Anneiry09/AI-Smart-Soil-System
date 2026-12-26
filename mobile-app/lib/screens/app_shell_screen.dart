@@ -22,6 +22,7 @@ import '../widgets/app_toast.dart';
 import '../widgets/offline_ble_sheet.dart';
 import '../widgets/offline_queue_sheet.dart';
 import '../widgets/pin_confirmation_sheet.dart';
+import '../widgets/season_manager_sheet.dart';
 import '../widgets/unified_measure_dock.dart';
 import '../widgets/zone_picker_sheet.dart';
 import 'control_tab.dart';
@@ -2121,6 +2122,52 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                   isOfflineMode: _isOfflineMode,
                   onOpenOfflineQueue: _openOfflineQueue,
                   activeZone: _activeZone,
+                  onManageSeasons: _activeZone == null || _isOfflineMode
+                      ? null
+                      : () async {
+                          final z = _activeZone;
+                          if (z == null) return;
+                          final changed = await showSeasonManagerSheet(
+                            context,
+                            zone: z,
+                          );
+                          if (changed == true && mounted) {
+                            await _loadData();
+                          }
+                        },
+                  onQuickTransitionStage:
+                      _activeZone == null ||
+                              _activeZone!.activeSeason == null ||
+                              _isOfflineMode
+                          ? null
+                          : (newStage) async {
+                              final z = _activeZone;
+                              final season = z?.activeSeason;
+                              if (z == null || season == null) return;
+                              try {
+                                await ApiService.transitionSeasonStage(
+                                  zoneId: z.id,
+                                  seasonId: season.id,
+                                  stage: newStage,
+                                );
+                                if (context.mounted) {
+                                  AppToast.show(
+                                    context,
+                                    'Đã chuyển giai đoạn và cập nhật phân tích AI.',
+                                    tone: AppToastTone.success,
+                                  );
+                                  await _loadData();
+                                }
+                              } catch (e) {
+                                if (context.mounted) {
+                                  AppToast.show(
+                                    context,
+                                    ApiService.friendlyErrorMessage(e),
+                                    tone: AppToastTone.error,
+                                  );
+                                }
+                              }
+                            },
                   onEditZoneCrop: _activeZone == null || _isOfflineMode
                       ? null
                       : () async {

@@ -21,6 +21,7 @@ import logging
 import math
 import threading
 import zipfile
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -145,6 +146,34 @@ _SOILGRIDS_ALIAS_MAP: Dict[str, str] = {
     "soil_cec_cmolkg": "cec_cmolkg",
     "soil_bdod_gcm3": "bdod_gcm3",
 }
+
+
+def round_half_up(val: float, ndigits: int = 1) -> float:
+    """Deterministic round-half-up matching JS Math.round(v * 10**d) / 10**d (eliminates D4 banker's rounding drift)."""
+    num = float(val)
+    if not math.isfinite(num):
+        return 0.0
+    quant = Decimal("1") if ndigits <= 0 else Decimal("0." + "0" * (ndigits - 1) + "1")
+    return float(Decimal(f"{num:.10f}").quantize(quant, rounding=ROUND_HALF_UP))
+
+
+def classify_sqi_tier(
+    score: float,
+    low_cutoff: float = 45.0,
+    high_cutoff: float = 70.0,
+) -> Dict[str, str]:
+    """Single source of truth for SQI / soil health tier classification [G3-3].
+
+    Rounds to 1 decimal place consistently before comparing against cutoffs [45.0, 70.0]
+    so `soil_hydraulics.sqi_tier`, `soil_health.code`, and `pillars[nutrition_npk].status`
+    never disagree around boundary values (e.g. 69.76 -> 69.8 < 70.0).
+    """
+    s = round_half_up(float(score), 1)
+    if s < low_cutoff:
+        return {"sqi_tier": "LOW", "health_code": "KEM", "pillar_status": "NGUY_HIEM", "pillar_status_vi": "Nguy hiểm"}
+    if s < high_cutoff:
+        return {"sqi_tier": "MODERATE", "health_code": "TRUNG_BINH", "pillar_status": "CANH_BAO", "pillar_status_vi": "Cảnh báo"}
+    return {"sqi_tier": "HIGH", "health_code": "TOT", "pillar_status": "TOT", "pillar_status_vi": "Ổn định"}
 
 
 def _to_finite_float(val: Any) -> Optional[float]:
@@ -390,6 +419,8 @@ class EnvGridLookup:
         with np.load(npz_path, allow_pickle=False) as data:
             self.lons: np.ndarray = np.asarray(data["lons"], dtype=np.float32)
             self.lats: np.ndarray = np.asarray(data["lats"], dtype=np.float32)
+            self._lons64: np.ndarray = self.lons.astype(np.float64)
+            self._lats64: np.ndarray = self.lats.astype(np.float64)
             self.features: np.ndarray = np.asarray(data["features"], dtype=np.float32)
             self.feature_cols: List[str] = [str(c) for c in data["feature_cols"].tolist()]
         self.n_cells: int = int(self.lats.shape[0])
@@ -413,14 +444,20 @@ class EnvGridLookup:
         ):
             return {}, {"source": "train_medians_fallback", "distance_km": None}
 
-        cos_lat = np.float32(math.cos(math.radians(lat_f)))
-        dlon = (self.lons - np.float32(lon_f)) * cos_lat
-        dlat = self.lats - np.float32(lat_f)
+        # Đồng nhất phép tính khoảng cách bằng float64 + tie-breaker (grid_lat, grid_lon) nhỏ hơn khi chênh < 1e-12
+        cos_lat = math.cos(math.radians(lat_f))
+        dlon = (self._lons64 - lon_f) * cos_lat
+        dlat = self._lats64 - lat_f
         dist2 = dlon * dlon + dlat * dlat
-        idx = int(np.argmin(dist2))
+        min_d2 = float(np.min(dist2))
+        tied = np.where(np.abs(dist2 - min_d2) < 1e-12)[0]
+        if tied.size == 1:
+            idx = int(tied[0])
+        else:
+            idx = int(min(tied.tolist(), key=lambda i: (float(self._lats64[i]), float(self._lons64[i]))))
 
-        grid_lat = float(self.lats[idx])
-        grid_lon = float(self.lons[idx])
+        grid_lat = float(self._lats64[idx])
+        grid_lon = float(self._lons64[idx])
         dist_km = _haversine_km(lat_f, lon_f, grid_lat, grid_lon)
         if dist_km > float(max_dist_km):
             return {}, {"source": "train_medians_fallback", "distance_km": None}
@@ -432,12 +469,18 @@ class EnvGridLookup:
             if math.isfinite(val):
                 env_dict[col] = val
 
-        meta = {
+        meta: Dict[str, Any] = {
             "source": "env_grid_vn_sea",
-            "grid_lat": round(grid_lat, 5),
-            "grid_lon": round(grid_lon, 5),
-            "distance_km": round(dist_km, 2),
+            "grid_lat": round_half_up(grid_lat, 5),
+            "grid_lon": round_half_up(grid_lon, 5),
+            "distance_km": round_half_up(dist_km, 2),
         }
+        if "elev_m" in env_dict:
+            meta["elev_m"] = round_half_up(env_dict["elev_m"], 1)
+        if "bio6" in env_dict:
+            meta["bio6_c"] = round_half_up(env_dict["bio6"], 1)
+        if "bio12" in env_dict:
+            meta["bio12_mm"] = round_half_up(env_dict["bio12"], 0)
         return env_dict, meta
 
 
@@ -720,24 +763,25 @@ class SoilV2Engine:
             moisture_status = "EXCESS_WET"
             moisture_status_vi = MOISTURE_STATUS_VI[moisture_status]
 
-        row_for_sqi = dict(row)
-        row_for_sqi["fc_vol_pct"] = fc_val
-        row_for_sqi["wp_vol_pct"] = wp_val
-        sqi_score = transform_data_driven_sqi_row(row_for_sqi, self.sqi_model)
-
         X_field = _row_to_matrix(row, self.sqi_field_feature_cols, self.sqi_field_train_medians)
         sqi_field_raw = float(np.asarray(self.sqi_field_booster.inplace_predict(X_field)).ravel()[0])
-        sqi_field_pred = float(
-            np.clip(sqi_field_raw if math.isfinite(sqi_field_raw) else sqi_score, 0.0, 100.0)
-        )
+        sqi_method = str(self.sqi_model.get("method", ""))
+        if sqi_method == "smaf_nonlinear_xgb_v2":
+            sqi_field_pred = float(
+                np.clip(sqi_field_raw if math.isfinite(sqi_field_raw) else 50.0, 0.0, 100.0)
+            )
+            sqi_score = sqi_field_pred
+        else:
+            row_for_sqi = dict(row)
+            row_for_sqi["fc_vol_pct"] = fc_val
+            row_for_sqi["wp_vol_pct"] = wp_val
+            sqi_score = transform_data_driven_sqi_row(row_for_sqi, self.sqi_model)
+            sqi_field_pred = float(
+                np.clip(sqi_field_raw if math.isfinite(sqi_field_raw) else sqi_score, 0.0, 100.0)
+            )
 
         low_hi, mod_hi = self.sqi_tier_cutoffs
-        if sqi_score < low_hi:
-            sqi_tier = "LOW"
-        elif sqi_score < mod_hi:
-            sqi_tier = "MODERATE"
-        else:
-            sqi_tier = "HIGH"
+        sqi_tier = classify_sqi_tier(sqi_score, low_cutoff=low_hi, high_cutoff=mod_hi)["sqi_tier"]
 
         # Native XGBoost TreeSHAP attributions (no `shap` library dependency required)
         shap_attributions: List[Dict[str, Any]] = []
@@ -776,31 +820,30 @@ class SoilV2Engine:
         return {
             "usda_texture": usda_texture,
             "usda_texture_vi": usda_texture_vi,
-            "fc_vol_pct": round(fc_val, 2),
-            "wp_vol_pct": round(wp_val, 2),
-            "awc_vol_pct": round(awc_val, 2),
-            "madp_vol_pct": round(madp_val, 2),
+            "fc_vol_pct": round_half_up(fc_val, 2),
+            "wp_vol_pct": round_half_up(wp_val, 2),
+            "awc_vol_pct": round_half_up(awc_val, 2),
+            "madp_vol_pct": round_half_up(madp_val, 2),
             "moisture_status": moisture_status,
             "moisture_status_vi": moisture_status_vi,
-            "sqi_score": round(sqi_score, 2),
-            "sqi_field_pred": round(sqi_field_pred, 2),
+            "sqi_score": round_half_up(sqi_score, 2),
+            "sqi_field_pred": round_half_up(sqi_field_pred, 2),
             "sqi_tier": sqi_tier,
-            "bdod_gcm3": round(bdod_val, 3) if bdod_val is not None else round(self.sqi_field_train_medians["bdod_gcm3"], 3),
-            "soc_gkg": round(soc_val, 2) if soc_val is not None else round(self.sqi_field_train_medians["soc_gkg"], 2),
-            "cec_cmolkg": round(cec_val, 2) if cec_val is not None else round(self.sqi_field_train_medians["cec_cmolkg"], 2),
+            "bdod_gcm3": round_half_up(bdod_val, 3) if bdod_val is not None else round_half_up(self.sqi_field_train_medians["bdod_gcm3"], 3),
+            "soc_gkg": round_half_up(soc_val, 2) if soc_val is not None else round_half_up(self.sqi_field_train_medians["soc_gkg"], 2),
+            "cec_cmolkg": round_half_up(cec_val, 2) if cec_val is not None else round_half_up(self.sqi_field_train_medians["cec_cmolkg"], 2),
             "env_context": env_meta,
             "shap_attributions": shap_attributions,
             "model_version": self.soil_model_version,
         }
 
-    def recommend_crops(
+    def _score_all_crops(
         self,
         lat: Optional[float] = None,
         lon: Optional[float] = None,
         ph_override: Optional[float] = None,
-        top_k: int = 5,
     ) -> List[Dict[str, Any]]:
-        """Run Model 1 (`crop-sdm-v1.2`) across all 29 crops and return top-K suitability rankings."""
+        """Score all 29 Model 1 crops and sort by threshold-calibrated suitability margin."""
         env_vals, _ = self.env_grid.lookup(lat, lon)
         row = dict(env_vals)
         ph_val = _to_finite_float(ph_override)
@@ -809,7 +852,7 @@ class SoilV2Engine:
 
         X_arr = _row_to_matrix(row, self.crop_feature_cols, self.crop_train_medians)
 
-        scored: List[Tuple[str, float, float, float, float]] = []
+        scored: List[Tuple[int, float, float, float, str, Dict[str, Any]]] = []
         for cid in self.crop_ids:
             meta = self.crop_meta_by_id[cid]
             booster = self.crop_boosters.get(cid)
@@ -823,14 +866,7 @@ class SoilV2Engine:
             denom = prob + prior
             suitability = (prob / denom) if denom > 0.0 else 0.0
             lift = prob / max(prior, 1e-4)
-            scored.append((cid, prob, suitability, lift, prior))
 
-        scored.sort(key=lambda t: (-t[2], -t[1], t[0]))
-        limit = max(0, min(int(top_k), len(scored)))
-
-        results: List[Dict[str, Any]] = []
-        for rank_idx, (cid, prob, suitability, lift, prior) in enumerate(scored[:limit], start=1):
-            meta = self.crop_meta_by_id[cid]
             risk_tier = get_crop_risk_tier(cid)
             suitability_threshold = float(
                 self.group_suitability_thresholds.get(
@@ -847,29 +883,69 @@ class SoilV2Engine:
             recommended = bool(suitability >= suitability_threshold)
             name_vi = str(meta.get("name_vi", cid))
             label_source = str(meta.get("label_source") or meta.get("label_strategy", "unknown"))
+            margin = suitability - suitability_threshold
 
-            results.append(
-                {
-                    # Backwards-compatible v1.0 keys (Flutter/Web)
-                    "crop_en": cid,
-                    "crop_vi": name_vi,
-                    "probability": round(prob, 6),
-                    "confidence_percent": round(suitability * 100.0, 1),
-                    # Rich Crop SDM v1.2 keys
-                    "rank": rank_idx,
-                    "crop_id": cid,
-                    "group": str(meta.get("group", "unknown")),
-                    "suitability_score": round(suitability, 6),
-                    "ecological_lift": round(lift, 4),
-                    "prior": round(prior, 6),
-                    "risk_tier": risk_tier,
-                    "suitability_threshold": round(suitability_threshold, 4),
-                    "recommended": recommended,
-                    "recommendation_tier": recommendation_tier,
-                    "label_source": label_source,
-                }
-            )
-        return results
+            item = {
+                # Backwards-compatible v1.0 keys (Flutter/Web)
+                "crop_en": cid,
+                "crop_vi": name_vi,
+                "probability": round_half_up(prob, 6),
+                "confidence_percent": round_half_up(suitability * 100.0, 1),
+                # Rich Crop SDM v1.2 keys
+                "crop_id": cid,
+                "group": str(meta.get("group", "unknown")),
+                "suitability_score": round_half_up(suitability, 6),
+                "ecological_raw_score": round_half_up(suitability, 6),
+                "ecological_lift": round_half_up(lift, 4),
+                "prior": round_half_up(prior, 6),
+                "risk_tier": risk_tier,
+                "suitability_threshold": round_half_up(suitability_threshold, 4),
+                "suitability_margin": round_half_up(margin, 4),
+                "recommended": recommended,
+                "recommendation_tier": recommendation_tier,
+                "label_source": label_source,
+            }
+            scored.append((suitability, lift, prob, cid, item))
+
+        # Sắp xếp giảm dần trực tiếp theo suitability_score (confidence_percent) để #1 >= #2 >= #3 đơn điệu
+        scored.sort(key=lambda t: (-t[0], -t[1], -t[2], t[3]))
+        return [entry[4] for entry in scored]
+
+    def recommend_crops(
+        self,
+        lat: Optional[float] = None,
+        lon: Optional[float] = None,
+        ph_override: Optional[float] = None,
+        top_k: int = 5,
+    ) -> List[Dict[str, Any]]:
+        """Run Model 1 (`crop-sdm-v1.2`) across all 29 crops and return top-K suitability rankings."""
+        all_scored = self._score_all_crops(lat=lat, lon=lon, ph_override=ph_override)
+        limit = max(0, min(int(top_k), len(all_scored)))
+        return [
+            {**item, "rank": rank_idx}
+            for rank_idx, item in enumerate(all_scored[:limit], start=1)
+        ]
+
+    def recommend_crops_grouped(
+        self,
+        lat: Optional[float] = None,
+        lon: Optional[float] = None,
+        ph_override: Optional[float] = None,
+        top_k_per_group: int = 3,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Tách gợi ý thành 2 nhóm thực tế: Top K Cây dài ngày/Chủ lực và Top K Cây ngắn–trung ngày/Luân canh."""
+        all_scored = self._score_all_crops(lat=lat, lon=lon, ph_override=ph_override)
+        perennial = [c for c in all_scored if c["risk_tier"] == "perennial_high_capex"]
+        short_mid = [c for c in all_scored if c["risk_tier"] != "perennial_high_capex"]
+        k = max(1, int(top_k_per_group))
+        return {
+            "perennial_strategic": [
+                {**item, "rank": idx} for idx, item in enumerate(perennial[:k], start=1)
+            ],
+            "short_mid_rotation": [
+                {**item, "rank": idx} for idx, item in enumerate(short_mid[:k], start=1)
+            ],
+        }
 
     def list_supported_crops(self) -> List[Dict[str, str]]:
         """Trả về danh mục 29 cây trồng chuẩn mà Model 1 (Crop SDM v1.2) hỗ trợ."""
@@ -939,7 +1015,7 @@ class SoilV2Engine:
             tier_label_vi = "Cần cải tạo đất thêm"
 
         name_vi = str(meta.get("name_vi", cid))
-        pct = round(suitability * 100.0, 1)
+        pct = round_half_up(suitability * 100.0, 1)
         if recommendation_tier == "HIGH_SUITABILITY":
             advisory_vi = (
                 f"Điều kiện thổ nhưỡng hiện tại rất thuận lợi cho cây {name_vi} ({pct}%). "
@@ -960,12 +1036,13 @@ class SoilV2Engine:
             "crop_id": cid,
             "crop_vi": name_vi,
             "group": str(meta.get("group", "unknown")),
-            "probability": round(prob, 6),
-            "suitability_score": round(suitability, 6),
+            "probability": round_half_up(prob, 6),
+            "suitability_score": round_half_up(suitability, 6),
+            "ecological_raw_score": round_half_up(suitability, 6),
             "confidence_percent": pct,
-            "ecological_lift": round(lift, 4),
+            "ecological_lift": round_half_up(lift, 4),
             "risk_tier": risk_tier,
-            "suitability_threshold": round(suitability_threshold, 4),
+            "suitability_threshold": round_half_up(suitability_threshold, 4),
             "recommended": bool(suitability >= suitability_threshold),
             "recommendation_tier": recommendation_tier,
             "tier_label_vi": tier_label_vi,

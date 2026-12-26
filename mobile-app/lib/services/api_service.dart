@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/ai_recommendation.dart';
 import '../models/auth_models.dart';
+import '../models/crop_season.dart';
 import '../models/device_control.dart';
 import '../models/measurement_session.dart';
 import '../models/soil_data.dart';
@@ -1634,5 +1635,136 @@ class ApiService {
       return Map<String, dynamic>.from(_decodeBody(res) as Map);
     }
     throw Exception(_extractError(res, 'Không thể đồng bộ dữ liệu đo ngoại tuyến'));
+  }
+
+  static Future<List<CropSeasonDetail>> fetchZoneSeasons(int zoneId) async {
+    final res = await _authorizedRequest(
+      (root, headers) => _client.get(
+        Uri.parse('$root/farms/zones/$zoneId/seasons'),
+        headers: headers,
+      ),
+    );
+    if (res.statusCode == 200) {
+      final list = _decodeBody(res) as List<dynamic>;
+      return list
+          .whereType<Map>()
+          .map((e) => CropSeasonDetail.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    }
+    throw Exception(_extractError(res, 'Không thể tải danh sách vụ mùa'));
+  }
+
+  static Future<CropSeasonDetail> startCropSeason({
+    required int zoneId,
+    required String cropId,
+    String? seasonName,
+    String? variety,
+    String currentStage = 'seedling',
+    DateTime? plantedAt,
+    String? notes,
+    bool closeExisting = false,
+  }) async {
+    final payload = <String, dynamic>{
+      'crop_id': cropId,
+      'current_stage': currentStage,
+      'close_existing': closeExisting,
+    };
+    if (seasonName != null && seasonName.trim().isNotEmpty) {
+      payload['season_name'] = seasonName.trim();
+    }
+    if (variety != null && variety.trim().isNotEmpty) {
+      payload['variety'] = variety.trim();
+    }
+    if (plantedAt != null) {
+      payload['planted_at'] = plantedAt.toUtc().toIso8601String();
+    }
+    if (notes != null && notes.trim().isNotEmpty) {
+      payload['notes'] = notes.trim();
+    }
+    final res = await _authorizedRequest(
+      (root, headers) => _client.post(
+        Uri.parse('$root/farms/zones/$zoneId/seasons'),
+        headers: headers,
+        body: json.encode(payload),
+      ),
+      jsonContent: true,
+    );
+    if (res.statusCode == 201 || res.statusCode == 200) {
+      return CropSeasonDetail.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+    }
+    throw Exception(_extractError(res, 'Không thể bắt đầu vụ mùa mới'));
+  }
+
+  static Future<CropSeasonDetail> transitionSeasonStage({
+    required int zoneId,
+    required int seasonId,
+    required String stage,
+    String? note,
+  }) async {
+    final payload = <String, dynamic>{
+      'stage': stage,
+      if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+    };
+    final res = await _authorizedRequest(
+      (root, headers) => _client.patch(
+        Uri.parse('$root/farms/zones/$zoneId/seasons/$seasonId/stage'),
+        headers: headers,
+        body: json.encode(payload),
+      ),
+      jsonContent: true,
+    );
+    if (res.statusCode == 200) {
+      return CropSeasonDetail.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+    }
+    throw Exception(_extractError(res, 'Không thể chuyển giai đoạn sinh trưởng'));
+  }
+
+  static Future<CropSeasonDetail> completeCropSeason({
+    required int zoneId,
+    required int seasonId,
+    String status = 'COMPLETED',
+    double? yieldKg,
+    String? notes,
+    bool clearZoneCrop = false,
+  }) async {
+    final payload = <String, dynamic>{
+      'status': status,
+      'clear_zone_crop': clearZoneCrop,
+      'yield_kg': ?yieldKg,
+      if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+    };
+    final res = await _authorizedRequest(
+      (root, headers) => _client.post(
+        Uri.parse('$root/farms/zones/$zoneId/seasons/$seasonId/complete'),
+        headers: headers,
+        body: json.encode(payload),
+      ),
+      jsonContent: true,
+    );
+    if (res.statusCode == 200) {
+      return CropSeasonDetail.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+    }
+    throw Exception(_extractError(res, 'Không thể kết thúc vụ mùa'));
+  }
+
+  static Future<SeasonCompareReport> fetchSeasonComparison(int zoneId) async {
+    final res = await _authorizedRequest(
+      (root, headers) => _client.get(
+        Uri.parse('$root/farms/zones/$zoneId/seasons/compare'),
+        headers: headers,
+      ),
+    );
+    if (res.statusCode == 200) {
+      return SeasonCompareReport.fromJson(
+        Map<String, dynamic>.from(_decodeBody(res) as Map),
+      );
+    }
+    throw Exception(_extractError(res, 'Không thể tải báo cáo so sánh vụ mùa'));
   }
 }

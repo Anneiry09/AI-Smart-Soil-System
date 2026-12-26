@@ -1,12 +1,17 @@
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field, FiniteFloat
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field, FiniteFloat, field_validator
 
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
 from app.modules.soil_ai.evaluator import SoilAIEvaluator
+from app.modules.soil_ai.stage_agronomy import (
+    CANONICAL_GROWTH_STAGES,
+    StageAgronomyAnalyzer,
+    normalize_growth_stage,
+)
 
 router = APIRouter(prefix="/soil-ai", tags=["Soil AI Evaluation"])
 
@@ -23,9 +28,13 @@ class SoilEvaluationRequest(BaseModel):
     temperature: FiniteFloat = Field(..., description="Nhiệt độ đất (°C)", examples=[28.5])
     ec: FiniteFloat = Field(..., description="Độ dẫn điện EC (uS/cm)", examples=[720.0])
     ph: FiniteFloat = Field(..., description="Độ chua pH (0-14)", examples=[6.5])
-    nitrogen: FiniteFloat = Field(..., description="Đạm N (ppm)", examples=[60.0])
-    phosphorus: FiniteFloat = Field(..., description="Lân P (ppm)", examples=[28.0])
-    potassium: FiniteFloat = Field(..., description="Kali K (ppm)", examples=[95.0])
+    nitrogen: Optional[FiniteFloat] = Field(None, description="Đạm N (ppm — cảm biến RS485 nội suy từ EC, không dùng chấm điểm AI trừ khi bật npk_is_lab_verified)", examples=[60.0])
+    phosphorus: Optional[FiniteFloat] = Field(None, description="Lân P (ppm — tùy chọn)", examples=[28.0])
+    potassium: Optional[FiniteFloat] = Field(None, description="Kali K (ppm — tùy chọn)", examples=[95.0])
+    npk_is_lab_verified: bool = Field(
+        False,
+        description="Bật true CHỈ khi N-P-K là kết quả phân tích phòng Lab thực tế (mặc định false cho que đo RS485 7-in-1)",
+    )
     humidity: Optional[FiniteFloat] = Field(None, description="Độ ẩm không khí (%)", examples=[75.0])
     rainfall: Optional[FiniteFloat] = Field(None, description="Lượng mưa (mm)", examples=[150.0])
     latitude: Optional[FiniteFloat] = Field(None, ge=-90.0, le=90.0, description="Vĩ độ GPS tại điểm đo", examples=[11.94])
@@ -40,6 +49,31 @@ class SoilEvaluationRequest(BaseModel):
         max_length=60,
         description="Mã cây đang trồng thuộc danh mục 29 cây chuẩn AI (để trống nếu là đất trống)",
     )
+    growth_stage: Optional[str] = Field(
+        None,
+        max_length=30,
+        description="Giai đoạn sinh trưởng hiện tại (fallow_prep | seedling | vegetative | flowering | fruiting | pre_harvest | post_harvest)",
+    )
+    planting_year: Optional[int] = Field(
+        None,
+        ge=1970,
+        description="Năm trồng cây (tùy chọn, vd: 2022; không vượt quá năm hiện tại)",
+    )
+    days_since_planting: Optional[int] = Field(
+        None,
+        ge=0,
+        le=20000,
+        description="Số ngày kể từ lúc xuống giống (tương thích ngược; ưu tiên planting_year nếu truyền cả hai)",
+    )
+
+    @field_validator("planting_year")
+    @classmethod
+    def validate_planting_year_not_in_future(cls, v: Optional[int]) -> Optional[int]:
+        if v is not None:
+            cur_year = datetime.now().year
+            if v > cur_year:
+                raise ValueError(f"Năm trồng ({v}) không được vượt quá năm hiện tại ({cur_year}).")
+        return v
 
 @router.post(
     "/evaluate",
@@ -77,6 +111,22 @@ def evaluate_soil(
         "analyzed_at": datetime.now().isoformat(),
         "aggregation": "raw_batch_input" if raw_samples_dicts else "direct_input",
     }
+    normalized_stage: Optional[str] = None
+    if payload.growth_stage is not None and payload.growth_stage.strip():
+        normalized_stage = normalize_growth_stage(payload.growth_stage)
+        if normalized_stage is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Giai đoạn '{payload.growth_stage}' không hợp lệ. Các mã chuẩn: {', '.join(CANONICAL_GROWTH_STAGES)}.",
+            )
+
+    season_context_data: dict = {}
+    if payload.planting_year is not None:
+        season_context_data["planting_year"] = payload.planting_year
+    if payload.days_since_planting is not None:
+        season_context_data["days_since_planting"] = payload.days_since_planting
+    season_context = season_context_data or None
+
     result = evaluator.evaluate(
         moisture=payload.moisture,
         temperature=payload.temperature,
@@ -92,8 +142,27 @@ def evaluate_soil(
         longitude=payload.longitude,
         raw_samples=raw_samples_dicts,
         target_crop_id=payload.target_crop_id,
+        growth_stage=normalized_stage,
+        season_context=season_context,
+        npk_is_lab_verified=payload.npk_is_lab_verified,
     )
     return result
+
+
+@router.get(
+    "/stages",
+    summary="Danh mục 7 giai đoạn sinh trưởng chuẩn (kèm cửa sổ ngày tham khảo nếu truyền crop_id)",
+)
+def list_growth_stages(
+    crop_id: Optional[str] = Query(None, description="Mã cây trồng (tùy chọn) để lấy thêm mốc ngày tham khảo"),
+    current_user: User = Depends(get_current_user),
+):
+    analyzer = StageAgronomyAnalyzer.get_instance()
+    return {
+        "version": analyzer.version,
+        "stages": analyzer.list_stages(crop_id=crop_id),
+        "npk_disclaimer_vi": analyzer.npk_disclaimer_vi,
+    }
 
 
 @router.get(

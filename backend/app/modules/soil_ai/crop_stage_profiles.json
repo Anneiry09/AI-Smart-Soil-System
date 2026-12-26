@@ -1,0 +1,1405 @@
+{
+  "version": "stage-agronomy-v1.2",
+  "npk_disclaimer_vi": "Lưu ý phần cứng: Cảm biến đất RS485 7-in-1 giá rẻ chỉ nội suy N-P-K từ độ dẫn điện EC nên KHÔNG được dùng để chấm điểm hay cảnh báo thừa/thiếu Đạm-Lân-Kali. Hệ thống chỉ kích hoạt kiểm tra trần Đạm (N_max) khi có kết quả phân tích phòng Lab thực tế.",
+  "stages": [
+    {
+      "stage": "fallow_prep",
+      "order": 1,
+      "label_vi": "Đất trống / Chuẩn bị vụ",
+      "short_label_vi": "Chuẩn bị đất",
+      "description_vi": "Cải tạo pH, xả mặn tích tụ, cày ải phơi đất và bón lót hữu cơ trước khi xuống giống.",
+      "icon": "layers"
+    },
+    {
+      "stage": "seedling",
+      "order": 2,
+      "label_vi": "Cây con / Mới gieo trồng",
+      "short_label_vi": "Cây con",
+      "description_vi": "Bộ rễ non rất nhạy với mặn (EC cao) và khô hạn; ưu tiên giữ ẩm đều và Lân (P) kích rễ.",
+      "icon": "sprout"
+    },
+    {
+      "stage": "vegetative",
+      "order": 3,
+      "label_vi": "Sinh trưởng thân lá / Kiến thiết",
+      "short_label_vi": "Thân lá",
+      "description_vi": "Phát triển rễ, thân, cành và bộ tán lá; ưu tiên Đạm (N) cân đối và giữ ẩm ổn định.",
+      "icon": "leaf"
+    },
+    {
+      "stage": "flowering",
+      "order": 4,
+      "label_vi": "Phân hóa mầm hoa / Ra bông",
+      "short_label_vi": "Ra bông",
+      "description_vi": "Tăng cường Lân (P) & Kali (K), hạn chế Đạm (N) và kiểm soát độ ẩm đất chặt để tránh đi đọt non, rụng hoa.",
+      "icon": "flower"
+    },
+    {
+      "stage": "fruiting",
+      "order": 5,
+      "label_vi": "Đậu trái / Nuôi trái – Làm hạt",
+      "short_label_vi": "Nuôi trái",
+      "description_vi": "Nhu cầu nước ổn định cao (tránh sốc ẩm gây nứt/rụng trái), tăng Kali (K) và theo dõi EC khi bón thúc.",
+      "icon": "fruit"
+    },
+    {
+      "stage": "pre_harvest",
+      "order": 6,
+      "label_vi": "Gần thu hoạch / Chín",
+      "short_label_vi": "Gần thu hoạch",
+      "description_vi": "Giảm dần lượng tưới và ngưng Đạm (N) để tăng độ ngọt, chất khô, hạn chế nứt trái và tồn dư nitrat.",
+      "icon": "harvest"
+    },
+    {
+      "stage": "post_harvest",
+      "order": 7,
+      "label_vi": "Phục hồi sau thu hoạch",
+      "short_label_vi": "Phục hồi",
+      "description_vi": "Rửa muối khoáng tích tụ, kiểm tra đất chua hóa sau vụ và bổ sung hữu cơ + N-P cân đối tái tạo rễ.",
+      "icon": "restore"
+    }
+  ],
+  "group_defaults": {
+    "perennial_fruit_tree": {
+      "ph_min": 5.5,
+      "ph_max": 6.8,
+      "temp_min": 18.0,
+      "temp_max": 33.0,
+      "stages": {
+        "fallow_prep": {
+          "paw_min_pct": 40.0,
+          "paw_max_pct": 85.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "PREP_ORGANIC",
+          "high_n_risk": false,
+          "care_focus_vi": "Cải tạo nền đất, nâng pH bằng vôi nếu chua và bón lót hữu cơ hoai mục trước khi trồng mới."
+        },
+        "seedling": {
+          "paw_min_pct": 65.0,
+          "paw_max_pct": 90.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 800.0,
+          "ec_max_us": 1200.0,
+          "npk_focus": "P_ROOT",
+          "high_n_risk": false,
+          "care_focus_vi": "Giữ ẩm đều quanh bầu rễ non, tránh tưới phân đặc làm tăng EC cháy rễ, ưu tiên Lân (P) + Humic kích rễ."
+        },
+        "vegetative": {
+          "paw_min_pct": 60.0,
+          "paw_max_pct": 85.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "N_CANOPY",
+          "high_n_risk": false,
+          "care_focus_vi": "Bón cân đối giàu Đạm (N) kết hợp hữu cơ để nuôi cơi đọt khỏe và mở rộng tán lá."
+        },
+        "flowering": {
+          "paw_min_pct": 40.0,
+          "paw_max_pct": 65.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1700.0,
+          "npk_focus": "PK_LOW_N",
+          "high_n_risk": true,
+          "n_max_mgkg": 50.0,
+          "care_focus_vi": "Giảm tưới nhẹ có kiểm soát, tăng Lân (P) & Kali (K) và hãm Đạm (N) để phân hóa mầm hoa, hạn chế đi đọt rụng bông."
+        },
+        "fruiting": {
+          "paw_min_pct": 70.0,
+          "paw_max_pct": 95.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1300.0,
+          "ec_max_us": 1900.0,
+          "npk_focus": "K_FRUIT",
+          "high_n_risk": false,
+          "care_focus_vi": "Giữ ẩm ổn định liên tục tránh sốc nước gây nứt/rụng trái, ưu tiên tăng Kali (K) và trung vi lượng nuôi trái."
+        },
+        "pre_harvest": {
+          "paw_min_pct": 45.0,
+          "paw_max_pct": 70.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "LOW_N_QUALITY",
+          "high_n_risk": true,
+          "n_max_mgkg": 45.0,
+          "care_focus_vi": "Giảm tưới dần và ngưng hoàn toàn phân Đạm (N), ưu tiên Kali sạch giúp tăng độ ngọt và chất lượng cơm trái."
+        },
+        "post_harvest": {
+          "paw_min_pct": 55.0,
+          "paw_max_pct": 85.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "RECOVERY_BALANCED",
+          "high_n_risk": false,
+          "care_focus_vi": "Tỉa cành, kiểm tra pH/EC sau mùa bón thúc, bổ sung phân hữu cơ hoai mục + Trichoderma + NPK cân đối phục hồi rễ."
+        }
+      }
+    },
+    "industrial_perennial": {
+      "ph_min": 5.0,
+      "ph_max": 6.5,
+      "temp_min": 16.0,
+      "temp_max": 32.0,
+      "stages": {
+        "fallow_prep": {
+          "paw_min_pct": 40.0,
+          "paw_max_pct": 85.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1100.0,
+          "ec_max_us": 1700.0,
+          "npk_focus": "PREP_ORGANIC",
+          "high_n_risk": false,
+          "care_focus_vi": "Xử lý độ chua, thoát nước tốt và bón lót hữu cơ + Lân làm nền trước khi xuống giống."
+        },
+        "seedling": {
+          "paw_min_pct": 65.0,
+          "paw_max_pct": 90.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 800.0,
+          "ec_max_us": 1200.0,
+          "npk_focus": "P_ROOT",
+          "high_n_risk": false,
+          "care_focus_vi": "Che nắng, giữ ẩm đều vùng rễ non và ưu tiên Lân (P) kích rễ, tránh bón phân vô cơ nồng độ cao."
+        },
+        "vegetative": {
+          "paw_min_pct": 60.0,
+          "paw_max_pct": 85.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "N_CANOPY",
+          "high_n_risk": false,
+          "care_focus_vi": "Tập trung Đạm (N) + Lân cân đối nuôi cành dự trữ và tán lá khỏe."
+        },
+        "flowering": {
+          "paw_min_pct": 35.0,
+          "paw_max_pct": 65.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1700.0,
+          "npk_focus": "PK_LOW_N",
+          "high_n_risk": true,
+          "n_max_mgkg": 50.0,
+          "care_focus_vi": "Điều tiết ẩm nhẹ để phân hóa mầm hoa đồng loạt, tăng Lân & Kali và giảm Đạm."
+        },
+        "fruiting": {
+          "paw_min_pct": 65.0,
+          "paw_max_pct": 90.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1300.0,
+          "ec_max_us": 1900.0,
+          "npk_focus": "K_FRUIT",
+          "high_n_risk": false,
+          "care_focus_vi": "Giữ ẩm ổn định nuôi nhân/hạt và tăng cường Kali (K) chống rụng quả non."
+        },
+        "pre_harvest": {
+          "paw_min_pct": 45.0,
+          "paw_max_pct": 70.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "LOW_N_QUALITY",
+          "high_n_risk": true,
+          "n_max_mgkg": 45.0,
+          "care_focus_vi": "Hạn chế tưới và ngưng bón Đạm giúp quả chín đồng đều, tăng trọng lượng hạt."
+        },
+        "post_harvest": {
+          "paw_min_pct": 55.0,
+          "paw_max_pct": 85.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "RECOVERY_BALANCED",
+          "high_n_risk": false,
+          "care_focus_vi": "Vệ sinh vườn, bón hữu cơ và cân bằng pH để cây phục hồi sức cho vụ sau."
+        }
+      }
+    },
+    "cereal_staple": {
+      "ph_min": 5.5,
+      "ph_max": 7.0,
+      "temp_min": 18.0,
+      "temp_max": 35.0,
+      "stages": {
+        "fallow_prep": {
+          "paw_min_pct": 40.0,
+          "paw_max_pct": 85.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1400.0,
+          "ec_max_us": 2000.0,
+          "npk_focus": "PREP_ORGANIC",
+          "high_n_risk": false,
+          "care_focus_vi": "Cày vùi rơm rạ, xử lý phèn/mặn và bón lót Lân trước khi gieo sạ."
+        },
+        "seedling": {
+          "paw_min_pct": 65.0,
+          "paw_max_pct": 90.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1000.0,
+          "ec_max_us": 1500.0,
+          "npk_focus": "P_ROOT",
+          "high_n_risk": false,
+          "care_focus_vi": "Giữ đất ẩm đều cho cây bén rễ, ưu tiên Lân (P) và tránh để mặn vượt ngưỡng cây con."
+        },
+        "vegetative": {
+          "paw_min_pct": 60.0,
+          "paw_max_pct": 90.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1400.0,
+          "ec_max_us": 2000.0,
+          "npk_focus": "N_CANOPY",
+          "high_n_risk": false,
+          "care_focus_vi": "Bón thúc Đạm (N) đúng đợt để đẻ nhánh/vươn lóng mạnh, giữ ẩm đều."
+        },
+        "flowering": {
+          "paw_min_pct": 70.0,
+          "paw_max_pct": 95.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1400.0,
+          "ec_max_us": 2000.0,
+          "npk_focus": "PK_LOW_N",
+          "high_n_risk": true,
+          "n_max_mgkg": 60.0,
+          "care_focus_vi": "Giai đoạn trổ bông/phun râu rất nhạy thiếu nước; giữ đủ ẩm, tăng Kali & Lân, tránh dư Đạm gây đổ ngã."
+        },
+        "fruiting": {
+          "paw_min_pct": 65.0,
+          "paw_max_pct": 90.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1400.0,
+          "ec_max_us": 2000.0,
+          "npk_focus": "K_FRUIT",
+          "high_n_risk": false,
+          "care_focus_vi": "Duy trì đủ ẩm và Kali (K) để vào chắc hạt/tích lũy tinh bột."
+        },
+        "pre_harvest": {
+          "paw_min_pct": 35.0,
+          "paw_max_pct": 65.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1400.0,
+          "ec_max_us": 2000.0,
+          "npk_focus": "LOW_N_QUALITY",
+          "high_n_risk": true,
+          "n_max_mgkg": 50.0,
+          "care_focus_vi": "Rút nước/ngưng tưới trước thu hoạch 7–14 ngày và không bón thêm Đạm."
+        },
+        "post_harvest": {
+          "paw_min_pct": 40.0,
+          "paw_max_pct": 80.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1400.0,
+          "ec_max_us": 2000.0,
+          "npk_focus": "RECOVERY_BALANCED",
+          "high_n_risk": false,
+          "care_focus_vi": "Phơi ải đất, xử lý tàn dư thực vật và bổ sung hữu cơ chuẩn bị cho vụ kế tiếp."
+        }
+      }
+    },
+    "short_cycle_veg_tuber": {
+      "ph_min": 5.8,
+      "ph_max": 7.0,
+      "temp_min": 16.0,
+      "temp_max": 32.0,
+      "stages": {
+        "fallow_prep": {
+          "paw_min_pct": 45.0,
+          "paw_max_pct": 85.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "PREP_ORGANIC",
+          "high_n_risk": false,
+          "care_focus_vi": "Lên luống thoát nước, xử lý nấm bệnh đất, cân chỉnh pH 6.0–6.8 và bón lót hữu cơ."
+        },
+        "seedling": {
+          "paw_min_pct": 70.0,
+          "paw_max_pct": 90.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 800.0,
+          "ec_max_us": 1200.0,
+          "npk_focus": "P_ROOT",
+          "high_n_risk": false,
+          "care_focus_vi": "Rễ rau màu rất nông và nhạy muối; tưới phun nhẹ giữ ẩm đều, ưu tiên Lân kích rễ."
+        },
+        "vegetative": {
+          "paw_min_pct": 65.0,
+          "paw_max_pct": 90.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "N_CANOPY",
+          "high_n_risk": false,
+          "care_focus_vi": "Bón thúc Đạm (N) kết hợp Canxi/Magie và giữ ẩm ổn định để cây phát triển thân lá nhanh."
+        },
+        "flowering": {
+          "paw_min_pct": 65.0,
+          "paw_max_pct": 85.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "PK_LOW_N",
+          "high_n_risk": true,
+          "n_max_mgkg": 60.0,
+          "care_focus_vi": "Giữ ẩm vừa đều (không úng gốc), tăng Lân & Kali giúp đậu hoa/quả, hạn chế thừa Đạm gây rụng hoa."
+        },
+        "fruiting": {
+          "paw_min_pct": 70.0,
+          "paw_max_pct": 92.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1300.0,
+          "ec_max_us": 1900.0,
+          "npk_focus": "K_FRUIT",
+          "high_n_risk": false,
+          "care_focus_vi": "Duy trì ẩm đều tránh nứt củ/quả, tăng Kali (K) để nuôi quả/củ to và chắc."
+        },
+        "pre_harvest": {
+          "paw_min_pct": 45.0,
+          "paw_max_pct": 70.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "LOW_N_QUALITY",
+          "high_n_risk": true,
+          "n_max_mgkg": 50.0,
+          "care_focus_vi": "Giảm tưới nhẹ và ngưng bón Đạm ít nhất 7–10 ngày trước thu hoạch để giảm tồn dư nitrat và giữ chất lượng nông sản."
+        },
+        "post_harvest": {
+          "paw_min_pct": 40.0,
+          "paw_max_pct": 80.0,
+          "allow_saturated_moisture": false,
+          "ec_warn_us": 1200.0,
+          "ec_max_us": 1800.0,
+          "npk_focus": "RECOVERY_BALANCED",
+          "high_n_risk": false,
+          "care_focus_vi": "Dọn tàn dư cây cũ, xả muối mặt luống nếu EC cao và luân canh để cắt mầm bệnh."
+        }
+      }
+    }
+  },
+  "crop_overrides": {
+    "durian": {
+      "name_vi": "Sầu riêng",
+      "group_default": "perennial_fruit_tree",
+      "cycle_type": "perennial",
+      "ph_min": 5.5,
+      "ph_max": 6.5,
+      "ec_scale": 0.78,
+      "temp_min": 20.0,
+      "temp_max": 32.0,
+      "stage_overrides": {
+        "flowering": {
+          "paw_min_pct": 30.0,
+          "paw_max_pct": 55.0,
+          "care_focus_vi": "Giai đoạn xiết nước tạo khô hạn nhẹ cho Sầu riêng phân hóa mầm hoa; tăng Lân–Kali và tuyệt đối hãm Đạm để tránh đi cơi đọt làm nghẹn/rụng bông."
+        },
+        "fruiting": {
+          "paw_min_pct": 70.0,
+          "paw_max_pct": 90.0,
+          "care_focus_vi": "Sầu riêng nuôi trái cực kỳ nhạy sốc nước và ngập úng Phytophthora: giữ ẩm đều trong vùng tối ưu, thoát nước tốt và tăng Kali vào cơm."
+        }
+      },
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "sweet_fruit",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "woody_perennial",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      }
+    },
+    "coffee_robusta": {
+      "name_vi": "Cà phê Robusta",
+      "group_default": "industrial_perennial",
+      "cycle_type": "perennial",
+      "ph_min": 5.0,
+      "ph_max": 6.2,
+      "ec_scale": 0.9,
+      "stage_overrides": {
+        "flowering": {
+          "paw_min_pct": 30.0,
+          "paw_max_pct": 58.0,
+          "care_focus_vi": "Cà phê Robusta cần giai đoạn khô hạn nhẹ phân hóa mầm hoa rồi mới tưới đẫm đồng loạt để bung hoa đều; tăng Lân & Kali."
+        }
+      },
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "grain_seed",
+        "ph_group": "acidophilic",
+        "plant_form": "shrub_hedge",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      }
+    },
+    "coffee_arabica": {
+      "name_vi": "Cà phê Arabica",
+      "group_default": "industrial_perennial",
+      "cycle_type": "perennial",
+      "ph_min": 5.0,
+      "ph_max": 6.0,
+      "ec_scale": 0.85,
+      "temp_min": 14.0,
+      "temp_max": 28.0,
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "grain_seed",
+        "ph_group": "acidophilic",
+        "plant_form": "shrub_hedge",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      }
+    },
+    "pepper": {
+      "name_vi": "Hồ tiêu",
+      "group_default": "industrial_perennial",
+      "cycle_type": "perennial",
+      "ph_min": 5.5,
+      "ph_max": 6.5,
+      "ec_scale": 0.8,
+      "stage_overrides": {
+        "vegetative": {
+          "paw_min_pct": 55.0,
+          "paw_max_pct": 80.0,
+          "care_focus_vi": "Hồ tiêu rất sợ úng rễ (bệnh chết nhanh Phytophthora): giữ đất ẩm tơi thoáng, thoát nước nhanh và bổ sung Trichoderma."
+        },
+        "fruiting": {
+          "paw_min_pct": 60.0,
+          "paw_max_pct": 82.0
+        }
+      },
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "spice_pod",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "woody_perennial",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      }
+    },
+    "avocado": {
+      "name_vi": "Bơ",
+      "group_default": "perennial_fruit_tree",
+      "cycle_type": "perennial",
+      "ph_min": 5.5,
+      "ph_max": 6.5,
+      "ec_scale": 0.78,
+      "stage_overrides": {
+        "fruiting": {
+          "paw_min_pct": 65.0,
+          "paw_max_pct": 85.0,
+          "care_focus_vi": "Bơ rất nhạy mặn và úng rễ; giữ đất thoát nước tốt, EC thấp và cung cấp Kali nuôi trái."
+        }
+      },
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "sweet_fruit",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "woody_perennial",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      }
+    },
+    "dragon_fruit": {
+      "name_vi": "Thanh long",
+      "group_default": "perennial_fruit_tree",
+      "cycle_type": "perennial",
+      "ph_min": 5.5,
+      "ph_max": 6.8,
+      "ec_scale": 1.0,
+      "stage_overrides": {
+        "vegetative": {
+          "paw_min_pct": 45.0,
+          "paw_max_pct": 75.0
+        },
+        "flowering": {
+          "paw_min_pct": 45.0,
+          "paw_max_pct": 70.0,
+          "care_focus_vi": "Thanh long ưa đất tơi thoáng không đọng nước; tăng Lân & Kali giúp nụ khỏe, hạn chế dư Đạm."
+        }
+      },
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "sweet_fruit",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "shrub_hedge",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": true
+      }
+    },
+    "mango": {
+      "name_vi": "Xoài",
+      "group_default": "perennial_fruit_tree",
+      "cycle_type": "perennial",
+      "ph_min": 5.5,
+      "ph_max": 7.0,
+      "ec_scale": 0.9,
+      "stage_overrides": {
+        "flowering": {
+          "paw_min_pct": 30.0,
+          "paw_max_pct": 55.0,
+          "care_focus_vi": "Xoài cần giảm ẩm gốc có kiểm soát khi kích hoa, ưu tiên Lân–Kali và hãm Đạm để tránh ra lộc non thay vì bông."
+        }
+      },
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "sweet_fruit",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "woody_perennial",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "orange": {
+      "name_vi": "Cam",
+      "group_default": "perennial_fruit_tree",
+      "cycle_type": "perennial",
+      "ph_min": 5.5,
+      "ph_max": 6.8,
+      "ec_scale": 0.85,
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "sweet_fruit",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "woody_perennial",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      }
+    },
+    "grapefruitetc": {
+      "name_vi": "Bưởi",
+      "group_default": "perennial_fruit_tree",
+      "cycle_type": "perennial",
+      "ph_min": 5.5,
+      "ph_max": 6.8,
+      "ec_scale": 0.85,
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "sweet_fruit",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "woody_perennial",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      }
+    },
+    "banana": {
+      "name_vi": "Chuối",
+      "group_default": "perennial_fruit_tree",
+      "cycle_type": "mid_cycle",
+      "typical_cycle_days": 300,
+      "ph_min": 5.5,
+      "ph_max": 7.0,
+      "ec_scale": 0.95,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 45
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 46,
+          "max_day": 180
+        },
+        {
+          "stage": "flowering",
+          "min_day": 181,
+          "max_day": 215
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 216,
+          "max_day": 275
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 276,
+          "max_day": 330
+        }
+      ],
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "sweet_fruit",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "coconut": {
+      "name_vi": "Dừa",
+      "group_default": "perennial_fruit_tree",
+      "cycle_type": "perennial",
+      "ph_min": 5.5,
+      "ph_max": 7.5,
+      "ec_scale": 1.35,
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "sweet_fruit",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "woody_perennial",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": true
+      }
+    },
+    "pineapple": {
+      "name_vi": "Dứa",
+      "group_default": "perennial_fruit_tree",
+      "cycle_type": "mid_cycle",
+      "typical_cycle_days": 420,
+      "ph_min": 4.5,
+      "ph_max": 5.8,
+      "ec_scale": 0.9,
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "sweet_fruit",
+        "ph_group": "acidophilic",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "rice": {
+      "name_vi": "Lúa nước",
+      "group_default": "cereal_staple",
+      "cycle_type": "short_cycle",
+      "typical_cycle_days": 100,
+      "ph_min": 5.2,
+      "ph_max": 6.8,
+      "ec_scale": 1.2,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 15
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 16,
+          "max_day": 45
+        },
+        {
+          "stage": "flowering",
+          "min_day": 46,
+          "max_day": 68
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 69,
+          "max_day": 88
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 89,
+          "max_day": 115
+        }
+      ],
+      "stage_overrides": {
+        "vegetative": {
+          "paw_min_pct": 70.0,
+          "paw_max_pct": 140.0,
+          "allow_saturated_moisture": true,
+          "care_focus_vi": "Lúa đẻ nhánh ưa ẩm cao/ngập nông chân ruộng (áp dụng tưới ướt khô xen kẽ cuối đẻ nhánh để hạn chế nhánh vô hiệu)."
+        },
+        "flowering": {
+          "paw_min_pct": 75.0,
+          "paw_max_pct": 140.0,
+          "allow_saturated_moisture": true,
+          "care_focus_vi": "Lúa làm đòng – trổ bông bắt buộc giữ nước nông ổn định, tăng Kali nuôi đòng và tránh bón thừa Đạm gây đạo ôn, đổ ngã.",
+          "temp_min": 20.0,
+          "temp_max": 33.0
+        },
+        "fruiting": {
+          "paw_min_pct": 70.0,
+          "paw_max_pct": 135.0,
+          "allow_saturated_moisture": true,
+          "care_focus_vi": "Giai đoạn lúa chắc xanh giữ ẩm đều giúp hạt mẩy, tăng Kali sạch và bảo vệ lá đòng."
+        },
+        "pre_harvest": {
+          "paw_min_pct": 30.0,
+          "paw_max_pct": 65.0,
+          "allow_saturated_moisture": false,
+          "care_focus_vi": "Rút cạn nước ruộng trước thu hoạch 7–10 ngày để đất khô ráo, lúa chín đều và thuận tiện gặt."
+        }
+      },
+      "traits": {
+        "water_regime": "flooded_paddy",
+        "harvest_organ": "grain_seed",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "maize": {
+      "name_vi": "Ngô",
+      "group_default": "cereal_staple",
+      "cycle_type": "short_cycle",
+      "typical_cycle_days": 100,
+      "ph_min": 5.8,
+      "ph_max": 7.0,
+      "ec_scale": 1.0,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 18
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 19,
+          "max_day": 50
+        },
+        {
+          "stage": "flowering",
+          "min_day": 51,
+          "max_day": 68
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 69,
+          "max_day": 88
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 89,
+          "max_day": 115
+        }
+      ],
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "grain_seed",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "cassava": {
+      "name_vi": "Sắn",
+      "group_default": "cereal_staple",
+      "cycle_type": "mid_cycle",
+      "typical_cycle_days": 270,
+      "ph_min": 5.0,
+      "ph_max": 6.5,
+      "ec_scale": 0.95,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 30
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 31,
+          "max_day": 110
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 111,
+          "max_day": 230
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 231,
+          "max_day": 300
+        }
+      ],
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "root_tuber",
+        "ph_group": "acidophilic",
+        "plant_form": "shrub_hedge",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      }
+    },
+    "sugarcane": {
+      "name_vi": "Mía đường",
+      "group_default": "cereal_staple",
+      "cycle_type": "mid_cycle",
+      "typical_cycle_days": 330,
+      "ph_min": 5.5,
+      "ph_max": 7.2,
+      "ec_scale": 1.1,
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "latex_bark",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "groundnut": {
+      "name_vi": "Lạc",
+      "group_default": "cereal_staple",
+      "cycle_type": "short_cycle",
+      "typical_cycle_days": 105,
+      "ph_min": 5.8,
+      "ph_max": 6.8,
+      "ec_scale": 0.95,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 18
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 19,
+          "max_day": 38
+        },
+        {
+          "stage": "flowering",
+          "min_day": 39,
+          "max_day": 60
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 61,
+          "max_day": 92
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 93,
+          "max_day": 115
+        }
+      ],
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "grain_seed",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "tea": {
+      "name_vi": "Chè",
+      "group_default": "industrial_perennial",
+      "cycle_type": "perennial",
+      "ph_min": 4.5,
+      "ph_max": 5.5,
+      "ec_scale": 0.85,
+      "temp_min": 14.0,
+      "temp_max": 28.0,
+      "stage_overrides": {
+        "vegetative": {
+          "paw_min_pct": 65.0,
+          "paw_max_pct": 90.0,
+          "care_focus_vi": "Chè ưa đất chua (pH 4.5–5.5) và ẩm đều để bật búp non liên tục; không bón vôi quá tay làm tăng pH."
+        },
+        "pre_harvest": {
+          "high_n_risk": false,
+          "care_focus_vi": "Trước lứa hái búp chè, giữ ẩm nhẹ và tuân thủ thời gian cách ly phân bón/thuốc để đảm bảo hương vị búp."
+        }
+      },
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "leaf_bud",
+        "ph_group": "acidophilic",
+        "plant_form": "shrub_hedge",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      }
+    },
+    "rubber": {
+      "name_vi": "Cao su",
+      "group_default": "industrial_perennial",
+      "cycle_type": "perennial",
+      "ph_min": 4.5,
+      "ph_max": 6.0,
+      "ec_scale": 0.95,
+      "stage_overrides": {
+        "fruiting": {
+          "care_focus_vi": "Giai đoạn khai thác mủ Cao su: giữ ẩm ổn định, bổ sung Kali & Magie cân đối giúp ổn định độ mủ DRC."
+        }
+      },
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "latex_bark",
+        "ph_group": "acidophilic",
+        "plant_form": "woody_perennial",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": true
+      }
+    },
+    "cashew": {
+      "name_vi": "Điều",
+      "group_default": "industrial_perennial",
+      "cycle_type": "perennial",
+      "ph_min": 5.0,
+      "ph_max": 6.5,
+      "ec_scale": 1.0,
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "grain_seed",
+        "ph_group": "acidophilic",
+        "plant_form": "woody_perennial",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": true
+      }
+    },
+    "cinnamon": {
+      "name_vi": "Quế",
+      "group_default": "industrial_perennial",
+      "cycle_type": "perennial",
+      "ph_min": 4.8,
+      "ph_max": 6.2,
+      "ec_scale": 0.9,
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "latex_bark",
+        "ph_group": "acidophilic",
+        "plant_form": "woody_perennial",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      }
+    },
+    "watermelon": {
+      "name_vi": "Dưa hấu",
+      "group_default": "short_cycle_veg_tuber",
+      "cycle_type": "short_cycle",
+      "typical_cycle_days": 65,
+      "ph_min": 5.8,
+      "ph_max": 6.8,
+      "ec_scale": 0.9,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 14
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 15,
+          "max_day": 30
+        },
+        {
+          "stage": "flowering",
+          "min_day": 31,
+          "max_day": 42
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 43,
+          "max_day": 56
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 57,
+          "max_day": 75
+        }
+      ],
+      "stage_overrides": {
+        "pre_harvest": {
+          "paw_min_pct": 35.0,
+          "paw_max_pct": 58.0,
+          "care_focus_vi": "Ngưng tưới dần 5–7 ngày trước cắt Dưa hấu và ngưng Đạm hoàn toàn để ruột đỏ, tăng độ ngọt Brix và chống nứt vỏ."
+        }
+      },
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "sweet_fruit",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "cucumberetc": {
+      "name_vi": "Dưa chuột",
+      "group_default": "short_cycle_veg_tuber",
+      "cycle_type": "short_cycle",
+      "typical_cycle_days": 60,
+      "ph_min": 5.8,
+      "ph_max": 6.8,
+      "ec_scale": 0.9,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 12
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 13,
+          "max_day": 25
+        },
+        {
+          "stage": "flowering",
+          "min_day": 26,
+          "max_day": 35
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 36,
+          "max_day": 55
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 56,
+          "max_day": 70
+        }
+      ],
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "spice_pod",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "pimento": {
+      "name_vi": "Ớt",
+      "group_default": "short_cycle_veg_tuber",
+      "cycle_type": "short_cycle",
+      "typical_cycle_days": 110,
+      "ph_min": 5.8,
+      "ph_max": 6.8,
+      "ec_scale": 0.9,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 25
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 26,
+          "max_day": 48
+        },
+        {
+          "stage": "flowering",
+          "min_day": 49,
+          "max_day": 68
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 69,
+          "max_day": 98
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 99,
+          "max_day": 130
+        }
+      ],
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "spice_pod",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "onion": {
+      "name_vi": "Hành",
+      "group_default": "short_cycle_veg_tuber",
+      "cycle_type": "short_cycle",
+      "typical_cycle_days": 75,
+      "ph_min": 6.0,
+      "ph_max": 7.0,
+      "ec_scale": 0.85,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 15
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 16,
+          "max_day": 40
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 41,
+          "max_day": 62
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 63,
+          "max_day": 85
+        }
+      ],
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "leaf_bud",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "cabbage": {
+      "name_vi": "Bắp cải",
+      "group_default": "short_cycle_veg_tuber",
+      "cycle_type": "short_cycle",
+      "typical_cycle_days": 85,
+      "ph_min": 6.0,
+      "ph_max": 7.0,
+      "ec_scale": 1.0,
+      "temp_min": 14.0,
+      "temp_max": 26.0,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 20
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 21,
+          "max_day": 50
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 51,
+          "max_day": 75
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 76,
+          "max_day": 95
+        }
+      ],
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "leaf_bud",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "cauliflower": {
+      "name_vi": "Súp lơ",
+      "group_default": "short_cycle_veg_tuber",
+      "cycle_type": "short_cycle",
+      "typical_cycle_days": 85,
+      "ph_min": 6.0,
+      "ph_max": 7.0,
+      "ec_scale": 0.95,
+      "temp_min": 14.0,
+      "temp_max": 26.0,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 20
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 21,
+          "max_day": 48
+        },
+        {
+          "stage": "flowering",
+          "min_day": 49,
+          "max_day": 74
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 75,
+          "max_day": 95
+        }
+      ],
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "leaf_bud",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": false,
+        "cold_sensitive": false
+      }
+    },
+    "potato": {
+      "name_vi": "Khoai tây",
+      "group_default": "short_cycle_veg_tuber",
+      "cycle_type": "short_cycle",
+      "typical_cycle_days": 95,
+      "ph_min": 5.2,
+      "ph_max": 6.5,
+      "ec_scale": 0.9,
+      "temp_min": 14.0,
+      "temp_max": 26.0,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 20
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 21,
+          "max_day": 45
+        },
+        {
+          "stage": "flowering",
+          "min_day": 46,
+          "max_day": 62
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 63,
+          "max_day": 82
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 83,
+          "max_day": 105
+        }
+      ],
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "root_tuber",
+        "ph_group": "acidophilic",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      },
+      "stage_overrides": {
+        "pre_harvest": {
+          "care_focus_vi": "Ngưng tưới dần và ngưng hoàn toàn phân bón hóa học 7–14 ngày trước thu hoạch để củ ráo vỏ, chắc tinh bột và tránh bật chồi lá non."
+        }
+      }
+    },
+    "sweetpotato": {
+      "name_vi": "Khoai lang",
+      "group_default": "short_cycle_veg_tuber",
+      "cycle_type": "short_cycle",
+      "typical_cycle_days": 110,
+      "ph_min": 5.5,
+      "ph_max": 6.8,
+      "ec_scale": 1.0,
+      "stage_day_windows": [
+        {
+          "stage": "seedling",
+          "min_day": 0,
+          "max_day": 20
+        },
+        {
+          "stage": "vegetative",
+          "min_day": 21,
+          "max_day": 55
+        },
+        {
+          "stage": "fruiting",
+          "min_day": 56,
+          "max_day": 95
+        },
+        {
+          "stage": "pre_harvest",
+          "min_day": 96,
+          "max_day": 125
+        }
+      ],
+      "traits": {
+        "water_regime": "upland_well_drained",
+        "harvest_organ": "root_tuber",
+        "ph_group": "neutral_slight_acid",
+        "plant_form": "dense_herbaceous",
+        "waterlogging_sensitive": true,
+        "cold_sensitive": false
+      },
+      "stage_overrides": {
+        "pre_harvest": {
+          "care_focus_vi": "Ngưng tưới dần và ngưng hoàn toàn phân bón hóa học 7–14 ngày trước thu hoạch để củ ráo vỏ, chắc tinh bột và tránh bật chồi lá non."
+        }
+      }
+    }
+  },
+  "interventions": {
+    "mulch_organic_base_heat": {
+      "intent": "thermal_heat",
+      "category": "thermal",
+      "requires": {},
+      "forbidden": {
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "title_severe_vi": "Giải nhiệt tầng rễ ({temp:.1f}°C > {t_max:.0f}°C) bằng tủ rơm rạ / lưới che / phun sương mát",
+      "detail_severe_vi": "Nhiệt độ đất lên tới {temp:.1f}°C gây sốc nhiệt và cháy rễ tơ. Phủ rơm rạ/cỏ khô quanh gốc, che lưới giảm bức xạ nắng và phun sương mát buổi sáng sớm/chiều mát.",
+      "title_mild_vi": "Tủ gốc hạ nhiệt tầng rễ ({temp:.1f}°C > {t_max:.0f}°C)",
+      "detail_mild_vi": "Nhiệt độ đất {temp:.1f}°C cao hơn ngưỡng tối ưu ({t_min:.0f}–{t_max:.0f}°C) của {crop_vi}. Phủ rơm rạ/cỏ khô quanh gốc và che mát giảm bức xạ mặt đất."
+    },
+    "mulch_organic_base_cold": {
+      "intent": "thermal_cold",
+      "category": "thermal",
+      "requires": {},
+      "forbidden": {
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "title_severe_vi": "Tủ gốc giữ ấm tầng rễ ({temp:.1f}°C < {t_min:.0f}°C) & ngưng tưới chiều tối",
+      "detail_severe_vi": "Nhiệt độ đất tụt xuống {temp:.1f}°C làm giảm mạnh tốc độ hút nước và khoáng của rễ. Phủ rơm rạ/mùn hữu cơ dày quanh gốc để giữ nhiệt, chỉ tưới lượng nhỏ vào buổi sáng có nắng.",
+      "title_mild_vi": "Tủ gốc giữ ấm tầng rễ ({temp:.1f}°C < {t_min:.0f}°C) & tránh tưới chiều tối",
+      "detail_mild_vi": "Nhiệt độ đất {temp:.1f}°C thấp hơn ngưỡng tối ưu ({t_min:.0f}–{t_max:.0f}°C) của {crop_vi}. Phủ rơm rạ/mùn hữu cơ giữ ấm gốc và chỉ tưới vào buổi sáng nắng."
+    },
+    "paddy_water_cool": {
+      "intent": "thermal_heat",
+      "category": "thermal",
+      "requires": {
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "forbidden": {},
+      "title_severe_vi": "Điều tiết & lưu thông mực nước ruộng để hạ nhiệt tầng rễ ({temp:.1f}°C > {t_max:.0f}°C)",
+      "detail_severe_vi": "Nhiệt độ tầng rễ {temp:.1f}°C vượt ngưỡng chịu nhiệt ({t_max:.0f}°C) dễ làm suy rễ và lép hạt ở giai đoạn {stage_vi}. Tháo bớt nước nóng buổi chiều và dẫn nước mát vào sáng sớm, duy trì lưu thông lớp nước 5–7 cm để hạ nhiệt ruộng (tránh vùi tàn dư hữu cơ tươi khi ruộng ngập để ngăn ngộ độc yếm khí).",
+      "title_mild_vi": "Lưu thông mực nước ruộng để hạ nhiệt vùng rễ ({temp:.1f}°C > {t_max:.0f}°C)",
+      "detail_mild_vi": "Thay nước mát vào sáng sớm/chiều mát và giữ lớp nước nông lưu thông 3–5 cm giúp ổn định nhiệt tầng rễ về dải {t_min:.0f}–{t_max:.0f}°C cho {crop_vi}."
+    },
+    "paddy_water_warm": {
+      "intent": "thermal_cold",
+      "category": "thermal",
+      "requires": {
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "forbidden": {},
+      "title_severe_vi": "Nâng & giữ mực nước ruộng (5–8 cm) để giữ ấm vùng rễ và đòng ({temp:.1f}°C < {t_min:.0f}°C)",
+      "detail_severe_vi": "Nhiệt độ đất {temp:.1f}°C thấp hơn ngưỡng an toàn ({t_min:.0f}°C) gây rét hại, chậm trổ và tăng tỷ lệ lép hạt. Giữ mực nước ruộng 5–8 cm làm lớp đệm giữ nhiệt ban đêm, tránh để mặt ruộng cạn trơ khi trời lạnh (không bón thúc Đạm khi trời rét).",
+      "title_mild_vi": "Điều tiết giữ mực nước ruộng (5–7 cm) để giữ ấm tầng rễ ({temp:.1f}°C < {t_min:.0f}°C)",
+      "detail_mild_vi": "Nhiệt độ tầng rễ {temp:.1f}°C thấp hơn ngưỡng tối ưu ({t_min:.0f}–{t_max:.0f}°C) cho giai đoạn {stage_vi} của {crop_vi}. Duy trì mực nước ruộng ổn định 5–7 cm để giữ ấm vùng rễ/đòng ban đêm và hạn chế nguy cơ lép hạt."
+    },
+    "paddy_salinity_flush": {
+      "intent": "salinity_flush",
+      "category": "water_salinity",
+      "requires": {
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "forbidden": {},
+      "title_severe_vi": "Xả nước ngọt rửa mặn ruộng lúa (ECw < 2000 µS/cm), bón thạch cao (gypsum) & ưu tiên giống chịu mặn (OM5451)",
+      "detail_severe_vi": "EC = {ec:.0f} µS/cm vượt ngưỡng chịu mặn ({ec_max:.0f} µS/cm theo FAO 29), gây giảm năng suất mạnh. Dẫn nước ngọt có ECw < 2000 µS/cm thau rửa mặn nhiều đợt có tháo đáy, kết hợp bón thạch cao (CaSO4 / gypsum) đẩy ion Na+ khỏi keo đất và cân nhắc giống chịu mặn (như OM5451) cho vụ kế tiếp.",
+      "title_mild_vi": "Thau rửa mặn bằng nước ngọt (ECw < 2000 µS/cm) & bổ sung thạch cao (gypsum)",
+      "detail_mild_vi": "EC = {ec:.0f} µS/cm đang tiệm cận/vượt ngưỡng mặn của {crop_vi}. Dẫn nước ngọt ECw < 2000 µS/cm rửa mặn định kỳ và bổ sung thạch cao (gypsum) giữ cân bằng Ca²⁺/Na⁺ vùng rễ."
+    },
+    "upland_salinity_flush": {
+      "intent": "salinity_flush",
+      "category": "water_salinity",
+      "requires": {},
+      "forbidden": {
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "title_severe_vi": "Rửa mặn bằng nước ngọt, tránh phân chỉ số muối cao (KCl) & ưu tiên K2SO4 (SOP)",
+      "detail_severe_vi": "Độ dẫn điện EC = {ec:.0f} µS/cm vượt trần an toàn ({ec_max:.0f} µS/cm) cho {crop_vi}. Tưới đẫm nước ngọt chia đợt kết hợp thoát đáy để đưa EC về dưới {ec_warn:.0f} µS/cm; khi bón phân trở lại, tuyệt đối tránh phân chỉ số muối cao như KCl (Kali clorua) và ưu tiên Kali sunfat K2SO4 (SOP) hoặc phân hữu cơ sinh học.",
+      "title_mild_vi": "Tưới xả loãng muối & chuyển sang nguồn phân chỉ số muối thấp (K2SO4 / SOP)",
+      "detail_mild_vi": "EC = {ec:.0f} µS/cm ở mức cao đối với {crop_vi} (ngưỡng cảnh báo {ec_warn:.0f} µS/cm). Tăng lượng nước ngọt rửa muối vùng rễ và tránh dùng KCl, ưu tiên K2SO4 (SOP) để hạn chế tích tụ Cl⁻/muối."
+    }
+  }
+}
