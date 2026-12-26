@@ -506,6 +506,9 @@ class SoilAIEvaluator:
         fc = float(hyd.get("fc_vol_pct", 36.0))
         sqi_val = hyd.get("sqi_score")
         npk_lab_ok = bool(stage_analysis and stage_analysis.get("npk_is_lab_verified"))
+        allow_sat = bool((stage_analysis or {}).get("allow_saturated_moisture", False))
+        stage_ec_max = (stage_analysis or {}).get("target_ec_max_us")
+        ec_stress_cutoff = min(1500.0, float(stage_ec_max)) if stage_ec_max is not None else 1500.0
 
         if moisture < 15.0:
             warnings_list.append(
@@ -527,10 +530,16 @@ class SoilAIEvaluator:
 
         is_saline = ec >= 2000.0
         is_high_salt = 1500.0 <= ec < 2000.0
-        is_stress_degraded = (ec >= 1500.0) or (moisture < wp)
-        is_low_nutrient = (not is_stress_degraded) and (
-            (soil_health_code == "KEM" and (sqi_val is None or float(sqi_val) < 45.0))
-            or (0 < ec < 250.0 and not (npk_lab_ok and sqi_val is not None and float(sqi_val) >= 70.0))
+        is_stress_degraded = (ec >= ec_stress_cutoff) or (moisture < wp)
+        is_low_sqi = (not is_stress_degraded) and (
+            (sqi_val is not None and float(sqi_val) < 45.0)
+            or (sqi_val is None and soil_health_code == "KEM")
+        )
+        is_low_ec_solution = (
+            (not is_stress_degraded)
+            and (not is_low_sqi)
+            and (0 < ec < 250.0)
+            and not (npk_lab_ok and sqi_val is not None and float(sqi_val) >= 70.0)
         )
 
         if is_very_acidic:
@@ -551,13 +560,15 @@ class SoilAIEvaluator:
         elif is_high_salt:
             tags.append(f"Tích tụ muối khoáng cao ({ec:.0f} µS/cm)")
 
-        if is_low_nutrient:
-            tags.append("Nghèo khoáng hòa tan / SQI thấp")
+        if is_low_sqi:
+            tags.append("Nghèo mùn / SQI thấp")
+        elif is_low_ec_solution:
+            tags.append("Dung dịch đất loãng khoáng hòa tan (EC thấp)")
         elif soil_health_code == "KEM" and is_stress_degraded:
             tags.append("Chất lượng đất suy giảm do stress mặn/hạn")
         if moisture < wp:
             tags.append(f"Khô hạn (< WP {wp:.0f}%)")
-        elif moisture > max(fc + 15.0, 80.0):
+        elif (not allow_sat and moisture > max(fc + 15.0, 80.0)) or (allow_sat and moisture > 95.0):
             tags.append("Ngập úng")
 
         # Xếp loại nhóm đất chính theo hóa tính khách quan + mức ưu tiên rủi ro
@@ -589,7 +600,7 @@ class SoilAIEvaluator:
             profile_code = "DAT_HOI_KIEM"
             profile_name = "Đất kiềm nhẹ"
             common_match = "Thường gặp ở đất phù sa giàu khoáng kiềm hoặc vùng ít mưa"
-        elif is_mild_acidic and is_low_nutrient:
+        elif is_mild_acidic and is_low_sqi:
             profile_code = "DAT_BAC_MAU_CHUA"
             profile_name = "Đất chua nhẹ – Bạc màu"
             common_match = "Thường gặp ở đất xám bạc màu, đất pha cát hoặc đất đồi nghèo mùn"
@@ -597,7 +608,7 @@ class SoilAIEvaluator:
             profile_code = "DAT_CHUA_NHE"
             profile_name = "Đất chua nhẹ"
             common_match = "Phổ biến ở đất đỏ bazan, đất phù sa cổ (thuận lợi cho đa số cây ăn trái và cây công nghiệp)"
-        elif is_low_nutrient:
+        elif is_low_sqi:
             profile_code = "DAT_BAC_MAU"
             profile_name = "Đất bạc màu / Nghèo dinh dưỡng"
             common_match = "Thường gặp ở đất pha cát, thoát nước nhanh hoặc đất canh tác lâu chưa bồi bổ"
@@ -672,7 +683,10 @@ class SoilAIEvaluator:
                 and float(elev_m) <= 15.0
                 and (bio12_mm is None or float(bio12_mm) >= 1200.0)
             ):
-                topo_factor = 0.55 + 0.45 * (max(0.0, float(elev_m)) / 15.0)
+                if traits.get("harvest_organ") != "sweet_fruit":
+                    topo_factor = 0.45 + 0.55 * (max(0.0, float(elev_m)) / 15.0)
+                else:
+                    topo_factor = 0.55 + 0.45 * (max(0.0, float(elev_m)) / 15.0)
 
             cold_factor = 1.0
             if traits.get("cold_sensitive") and bio6_c is not None and float(bio6_c) < 15.0:
@@ -735,7 +749,7 @@ class SoilAIEvaluator:
         ]
         failed_str = ", ".join(failed_labels)
 
-        if crop_prerequisite_note is not None or risk_level in ("HIGH", "CRITICAL"):
+        if risk_level in ("HIGH", "CRITICAL"):
             if raw_score >= 0.55:
                 advisory = (
                     f"Vùng khí hậu có tiềm năng sinh thái cho cây {name_vi} (nền sinh thái {raw_pct:.1f}%, "
@@ -1049,15 +1063,17 @@ class SoilAIEvaluator:
                 if has_heat_stress or has_cold_stress:
                     prereq_extras.append("nhiệt độ")
                 prereq_extra_clause = f" và ổn định {'/'.join(prereq_extras)}" if prereq_extras else ""
+                target_m_min_i = int(round_half_up(target_m_min, 0))
+                target_m_max_i = int(round_half_up(target_m_max, 0))
                 crop_prerequisite_note = (
                     f"⚠️ Điều kiện tiên quyết: Độ ẩm đất dưới điểm héo ({moisture:.1f}% < WP {wp:.1f}%). "
-                    f"Cần tưới ẩm lên tối thiểu {target_m_min:.0f}% (về dải {target_m_min:.0f}–{target_m_max:.0f}%){prereq_extra_clause} trước khi bón phân."
+                    f"Cần tưới ẩm lên tối thiểu {target_m_min_i}% (về dải {target_m_min_i}–{target_m_max_i}%){prereq_extra_clause} trước khi bón phân."
                 )
                 add_step(
                     "water_salinity",
                     "KHAN_CAP",
                     "Khẩn cấp",
-                    f"Tưới cứu ẩm chia nhiều đợt nhỏ đưa độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}%",
+                    f"Tưới cứu ẩm chia nhiều đợt nhỏ đưa độ ẩm về {target_m_min_i}–{target_m_max_i}%",
                     (
                         f"Độ ẩm hiện tại {moisture:.1f}% (< điểm héo WP {wp:.1f}%). "
                         f"Tưới nhỏ giọt / phun sương chia nhiều đợt nhỏ trong ngày để nước ngấm sâu 20–30 cm và phục hồi sức hút rễ."
@@ -1359,6 +1375,35 @@ class SoilAIEvaluator:
 
             action_plan = [{"step": idx, **{k: v for k, v in st.items() if k != "category"}} for idx, st in enumerate(queued_steps, start=1)]
 
+        elif (0 < ec < 250.0) and (hyd.get("sqi_score") is not None and float(hyd["sqi_score"]) >= 45.0) and soil_health_code != "KEM":
+            sqi_display = float(hyd["sqi_score"])
+            primary_risk = f"Dung dịch đất loãng ion khoáng hòa tan (EC {ec:.0f} µS/cm)"
+            risk_level = "MEDIUM"
+            overall_title = "Nền Đất Ổn Định – Dung Dịch Loãng Khoáng Hòa Tan (EC Thấp)"
+            overall_summary = (
+                f"Nền hữu cơ và cấu trúc đất tốt (SQI {sqi_display:.0f}/100, pH {ph:.2f}, độ ẩm {moisture:.1f}%), "
+                f"nhưng độ dẫn điện EC thấp ({ec:.0f} µS/cm) cho thấy nồng độ ion khoáng hòa tan hiện đang loãng. "
+                f"Cần bổ sung phân khoáng cân đối chia nhiều đợt nhỏ theo nhu cầu giai đoạn của cây."
+            )
+            action_plan = [
+                {
+                    "step": 1,
+                    "priority": "BOI_DUONG",
+                    "priority_vi": "Bồi dưỡng",
+                    "title": "Bổ sung phân khoáng cân đối chia nhiều đợt nhỏ",
+                    "detail": (
+                        f"EC dung dịch đất hiện thấp ({ec:.0f} µS/cm) trong khi nền hữu cơ vẫn tốt (SQI {sqi_display:.0f}/100). "
+                        "Bón thúc khoáng cân đối theo chu kỳ cây trồng để nâng dần EC hòa tan lên dải 500–1200 µS/cm."
+                    ),
+                },
+                {
+                    "step": 2,
+                    "priority": "THEO_DOI",
+                    "priority_vi": "Theo dõi",
+                    "title": "Kiểm tra hấp thu qua chỉ số EC & quan sát tán lá",
+                    "detail": "Sau khi bón phân, theo dõi lại EC và màu sắc tán lá thực tế để tinh chỉnh liều lượng chính xác.",
+                },
+            ]
         elif soil_health_code == "KEM" or (0 < ec < 250.0):
             primary_risk = "Đất nghèo ion khoáng hòa tan / Chỉ số chất lượng nền đất SQI thấp"
             risk_level = "MEDIUM"
@@ -1468,10 +1513,12 @@ class SoilAIEvaluator:
             stage_actions = list(stage_analysis.get("recommended_actions") or [])
             st_m_min = stage_analysis.get("target_moisture_min_pct")
             st_m_max = stage_analysis.get("target_moisture_max_pct")
+            st_m_min_i = int(round_half_up(float(st_m_min), 0)) if st_m_min is not None else 0
+            st_m_max_i = int(round_half_up(float(st_m_max), 0)) if st_m_max is not None else 0
             m_target_phrase = (
                 str(stage_analysis["target_moisture_label_vi"])
                 if (is_flooded_paddy and allow_sat and stage_analysis.get("target_moisture_label_vi"))
-                else f"{st_m_min:.0f}–{st_m_max:.0f}%"
+                else f"{st_m_min_i}–{st_m_max_i}%"
             )
             failed_labels = [str(m.get("label_vi")) for m in (stage_analysis.get("failed_metrics") or []) if m.get("label_vi")]
             dynamic_failed_phrase = (
@@ -1571,6 +1618,100 @@ class SoilAIEvaluator:
             "legacy_recommendations": legacy_recs
         }
 
+    @staticmethod
+    def _build_diagnostic_facts(
+        *,
+        moisture: float,
+        temperature: float,
+        ec: float,
+        ph: float,
+        soil_hydraulics: Optional[Dict[str, Any]],
+        stage_analysis: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Tầng 1 Fact Extraction tất định — dùng thẳng diagnostic_facts từ Tầng 3 hoặc tự suy xuất khi không có stage."""
+        if stage_analysis is not None and isinstance(stage_analysis.get("diagnostic_facts"), dict):
+            return dict(stage_analysis["diagnostic_facts"])
+        hyd = soil_hydraulics or {}
+        env_ctx = hyd.get("env_context") or {}
+        wp = float(hyd.get("wp_vol_pct", 18.0))
+        fc = float(hyd.get("fc_vol_pct", 36.0))
+        madp = float(hyd.get("madp_vol_pct", wp + 0.5 * max(fc - wp, 5.0)))
+        sqi_val = hyd.get("sqi_score")
+        sqi_f = float(sqi_val) if sqi_val is not None else None
+
+        if ec >= 2000.0:
+            ec_condition = "SALINE_RISK"
+        elif ec >= 1500.0:
+            ec_condition = "SALINE_WARNING"
+        elif 0 < ec < 200.0:
+            ec_condition = "LOW_MINERAL_DISSOLVED"
+        else:
+            ec_condition = "OPTIMAL"
+
+        if moisture < wp:
+            moisture_condition = "DROUGHT_BELOW_WP"
+        elif moisture < madp:
+            moisture_condition = "DEFICIT"
+        elif moisture > max(fc + 12.0, 82.0) or moisture > 85.0:
+            moisture_condition = "WATERLOGGED_RISK"
+        elif moisture > fc:
+            moisture_condition = "EXCESS_WET"
+        else:
+            moisture_condition = "OPTIMAL"
+
+        if ph < 4.5:
+            ph_condition = "ACID_RISK"
+        elif ph < 5.5:
+            ph_condition = "ACID_WARNING"
+        elif ph > 8.0:
+            ph_condition = "ALKALINE_RISK"
+        elif ph > 7.5:
+            ph_condition = "ALKALINE_WARNING"
+        else:
+            ph_condition = "OPTIMAL"
+
+        if temperature > 35.0:
+            thermal_condition = "HEAT_RISK"
+        elif temperature < 15.0:
+            thermal_condition = "COLD_RISK"
+        elif temperature > 32.0:
+            thermal_condition = "HEAT_WARNING"
+        elif temperature < 18.0:
+            thermal_condition = "COLD_WARNING"
+        else:
+            thermal_condition = "OPTIMAL"
+
+        lock_codes: List[str] = []
+        if moisture < wp:
+            lock_codes.append("DROUGHT_BELOW_WP")
+        if ph < 5.0:
+            lock_codes.append("ACID_TOXICITY")
+        if ec >= 2000.0:
+            lock_codes.append("SALINITY_EXCESS")
+
+        if ec >= 1500.0 or moisture < wp:
+            soil_fertility_state = "STRESS_DEGRADED"
+        elif sqi_f is not None and sqi_f < 45.0:
+            soil_fertility_state = "LOW_SQI_POOR"
+        elif 0 < ec < 250.0:
+            soil_fertility_state = "HIGH_SQI_LOW_EC"
+        elif sqi_f is not None and sqi_f >= 66.67:
+            soil_fertility_state = "GOOD"
+        else:
+            soil_fertility_state = "MODERATE"
+
+        return {
+            "ec_condition": ec_condition,
+            "moisture_condition": moisture_condition,
+            "ph_condition": ph_condition,
+            "thermal_condition": thermal_condition,
+            "npk_locked": bool(lock_codes),
+            "npk_lock_reason_codes": lock_codes,
+            "soil_fertility_state": soil_fertility_state,
+            "soil_texture_source": str(env_ctx.get("texture_source") or "soilgrids_0p05"),
+            "soil_texture_override": env_ctx.get("soil_texture_override"),
+        }
+
     def evaluate(
         self,
         moisture: float,
@@ -1590,6 +1731,7 @@ class SoilAIEvaluator:
         growth_stage: Optional[str] = None,
         season_context: Optional[Dict[str, Any]] = None,
         npk_is_lab_verified: bool = False,
+        soil_texture_override: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Quy trình đánh giá toàn diện:
@@ -1653,6 +1795,7 @@ class SoilAIEvaluator:
             growth_stage=growth_stage,
             season_context=season_context,
             npk_is_lab_verified=npk_is_lab_verified,
+            soil_texture_override=soil_texture_override,
         )
 
     def apply_stage_overlay(
@@ -1809,6 +1952,14 @@ class SoilAIEvaluator:
         ai_eval_payload["crop_prerequisite_note"] = diagnosis["crop_prerequisite_note"]
         ai_eval_payload["action_plan"] = diagnosis["action_plan"]
         ai_eval_payload["recommendations"] = diagnosis["legacy_recommendations"]
+        ai_eval_payload["diagnostic_facts"] = self._build_diagnostic_facts(
+            moisture=moisture,
+            temperature=temperature,
+            ec=ec,
+            ph=ph,
+            soil_hydraulics=soil_hydraulics,
+            stage_analysis=stage_analysis,
+        )
 
         # Đồng bộ target_crop_evaluation.advisory_vi động theo failed_metrics ở mọi mức (MEDIUM / HIGH / CRITICAL) [G2-3, G3-2]
         if ai_eval_payload.get("target_crop_evaluation") is not None:
@@ -1838,6 +1989,7 @@ class SoilAIEvaluator:
         growth_stage: Optional[str] = None,
         season_context: Optional[Dict[str, Any]] = None,
         npk_is_lab_verified: bool = False,
+        soil_texture_override: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Đánh giá toàn diện bằng zero-pickle SoilV2Engine (Model 1 v1.2 + Model 2 v1.1 + Tầng 3 Giai đoạn)."""
         assert self.v2_engine is not None
@@ -1887,7 +2039,7 @@ class SoilAIEvaluator:
             ),
         }
 
-        # 3. Model 2B: Soil Quality & Pedotransfer (SoilGrids fusion + live ESP32)
+        # 3. Model 2B: Soil Quality & Pedotransfer (SoilGrids fusion + optional field texture override + live ESP32)
         sq = self.v2_engine.predict_soil_quality(
             moisture=moisture,
             temperature=temperature,
@@ -1895,6 +2047,7 @@ class SoilAIEvaluator:
             ph=ph,
             lat=latitude,
             lon=longitude,
+            soil_texture_override=soil_texture_override,
         )
 
         # SMAF sqi_score (v1.2) đã phản ánh trực tiếp phạt pH & EC -> không trừ kép ở đây;

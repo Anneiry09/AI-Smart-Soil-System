@@ -195,6 +195,15 @@ def compute_ai_evaluation_for_device(
     }
 
     target_crop_id: Optional[str] = None
+    soil_texture_override: Optional[str] = None
+    zone_row: Optional[Zone] = (
+        db.query(Zone).filter(Zone.id == latest_valid.zone_id).first()
+        if latest_valid.zone_id is not None
+        else None
+    )
+    if zone_row is not None and zone_row.soil_type:
+        soil_texture_override = zone_row.soil_type
+
     active_season: Optional[CropSeason] = None
     if latest_valid.season_id is not None:
         active_season = (
@@ -208,10 +217,8 @@ def compute_ai_evaluation_for_device(
         )
     if active_season is not None:
         target_crop_id = active_season.crop_id
-    elif latest_valid.zone_id is not None:
-        zone_row = db.query(Zone).filter(Zone.id == latest_valid.zone_id).first()
-        if zone_row is not None:
-            target_crop_id = zone_row.crop_type
+    elif zone_row is not None:
+        target_crop_id = zone_row.crop_type
 
     growth_stage = active_season.current_stage if active_season is not None else None
     season_context = (
@@ -238,6 +245,7 @@ def compute_ai_evaluation_for_device(
         target_crop_id=target_crop_id,
         growth_stage=growth_stage,
         season_context=season_context,
+        soil_texture_override=soil_texture_override,
     )
 
     return {
@@ -374,6 +382,15 @@ def compute_ai_evaluation_for_single_record(
     raw_samples = _load_raw_batch_samples(db, record.id)
 
     target_crop_id: Optional[str] = None
+    soil_texture_override: Optional[str] = None
+    zone_row: Optional[Zone] = (
+        db.query(Zone).filter(Zone.id == record.zone_id).first()
+        if record.zone_id is not None
+        else None
+    )
+    if zone_row is not None and zone_row.soil_type:
+        soil_texture_override = zone_row.soil_type
+
     matched_season: Optional[CropSeason] = None
     if record.season_id is not None:
         matched_season = (
@@ -390,10 +407,8 @@ def compute_ai_evaluation_for_single_record(
         )
     if matched_season is not None:
         target_crop_id = matched_season.crop_id
-    elif record.zone_id is not None:
-        zone_row = db.query(Zone).filter(Zone.id == record.zone_id).first()
-        if zone_row is not None:
-            target_crop_id = zone_row.crop_type
+    elif zone_row is not None:
+        target_crop_id = zone_row.crop_type
 
     growth_stage = matched_season.current_stage if matched_season is not None else None
     season_context = (
@@ -420,6 +435,7 @@ def compute_ai_evaluation_for_single_record(
         target_crop_id=target_crop_id,
         growth_stage=growth_stage,
         season_context=season_context,
+        soil_texture_override=soil_texture_override,
     )
 
     return {

@@ -65,6 +65,11 @@ class SoilEvaluationRequest(BaseModel):
         le=20000,
         description="Số ngày kể từ lúc xuống giống (tương thích ngược; ưu tiên planting_year nếu truyền cả hai)",
     )
+    soil_texture_override: Optional[str] = Field(
+        None,
+        max_length=60,
+        description="Ghi đè loại đất thực địa tùy chọn (vd: sand, loamy_sand, sandy_loam, loam, red_basalt, alluvial_clay, acid_sulfate hoặc tiếng Việt tương đương)",
+    )
 
     @field_validator("planting_year")
     @classmethod
@@ -145,6 +150,7 @@ def evaluate_soil(
         growth_stage=normalized_stage,
         season_context=season_context,
         npk_is_lab_verified=payload.npk_is_lab_verified,
+        soil_texture_override=payload.soil_texture_override,
     )
     return result
 

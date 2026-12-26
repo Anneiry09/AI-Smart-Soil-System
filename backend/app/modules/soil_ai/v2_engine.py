@@ -19,7 +19,9 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import threading
+import unicodedata
 import zipfile
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -31,6 +33,54 @@ import xgboost as xgb
 logger = logging.getLogger("soil_ai.v2_engine")
 
 DEFAULT_V2_DIR = Path(__file__).resolve().parent / "artifacts" / "v2"
+DEFAULT_STAGE_PROFILES_PATH = Path(__file__).resolve().parent / "crop_stage_profiles.json"
+
+_SOIL_TEXTURE_PRESETS_LOCK = threading.Lock()
+_SOIL_TEXTURE_PRESETS_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
+_SOIL_TEXTURE_ALIAS_INDEX: Optional[Dict[str, str]] = None
+
+
+def _normalize_texture_token(raw: str) -> str:
+    txt = str(raw).strip().replace("đ", "d").replace("Đ", "d")
+    txt = unicodedata.normalize("NFD", txt)
+    txt = "".join(ch for ch in txt if unicodedata.category(ch) != "Mn")
+    txt = re.sub(r"[^a-zA-Z0-9]+", " ", txt.lower()).strip()
+    return txt
+
+
+def load_soil_texture_presets() -> Dict[str, Dict[str, Any]]:
+    global _SOIL_TEXTURE_PRESETS_CACHE, _SOIL_TEXTURE_ALIAS_INDEX
+    if _SOIL_TEXTURE_PRESETS_CACHE is not None:
+        return _SOIL_TEXTURE_PRESETS_CACHE
+    with _SOIL_TEXTURE_PRESETS_LOCK:
+        if _SOIL_TEXTURE_PRESETS_CACHE is None:
+            raw = json.loads(DEFAULT_STAGE_PROFILES_PATH.read_text(encoding="utf-8"))
+            presets = dict(raw.get("soil_texture_presets") or {})
+            alias_idx: Dict[str, str] = {}
+            for pid, pdata in presets.items():
+                alias_idx[_normalize_texture_token(pid)] = pid
+                if pdata.get("label_vi"):
+                    alias_idx[_normalize_texture_token(str(pdata["label_vi"]))] = pid
+                for alias in pdata.get("aliases") or []:
+                    alias_idx[_normalize_texture_token(str(alias))] = pid
+            _SOIL_TEXTURE_PRESETS_CACHE = presets
+            _SOIL_TEXTURE_ALIAS_INDEX = alias_idx
+    return _SOIL_TEXTURE_PRESETS_CACHE
+
+
+def resolve_soil_texture_preset(override: Optional[str]) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """Chuẩn hóa mã hoặc tên tiếng Việt loại đất thực địa về (preset_id, preset_dict); trả None nếu không khớp."""
+    if override is None:
+        return None
+    token = _normalize_texture_token(str(override))
+    if not token:
+        return None
+    presets = load_soil_texture_presets()
+    assert _SOIL_TEXTURE_ALIAS_INDEX is not None
+    pid = _SOIL_TEXTURE_ALIAS_INDEX.get(token)
+    if pid is None:
+        return None
+    return pid, presets[pid]
 
 BATCH_FEATURE_COLS: Tuple[str, ...] = (
     "moisture_med",
@@ -484,6 +534,57 @@ class EnvGridLookup:
         return env_dict, meta
 
 
+def saxton_rawls_2006_fc_wp_scalar(
+    sand_pct: float,
+    clay_pct: float,
+    silt_pct: float,
+    soc_gkg: float,
+) -> Tuple[float, float]:
+    """Saxton & Rawls (2006) volumetric FC (33 kPa) & WP (1500 kPa) in %.
+
+    Enforces physical guardrails:
+      - Normalizes sand + clay + silt -> 100%
+      - Clamps OM% = min(8.0, 0.1724 * soc_gkg) to avoid polynomial blowup on high-SOC Delta/peat soils.
+    """
+    sand = max(0.0, min(100.0, float(sand_pct)))
+    clay = max(0.0, min(100.0, float(clay_pct)))
+    silt = max(0.0, min(100.0, float(silt_pct)))
+    total = sand + clay + silt
+    if total > 1e-6:
+        S = sand / total
+        C = clay / total
+    else:
+        S, C = 0.40, 0.25
+    om = max(0.0, min(8.0, 0.1724 * float(soc_gkg)))
+
+    t1500t = (
+        -0.024 * S
+        + 0.487 * C
+        + 0.006 * om
+        + 0.005 * (S * om)
+        - 0.013 * (C * om)
+        + 0.068 * (S * C)
+        + 0.031
+    )
+    t1500 = t1500t + (0.14 * t1500t - 0.02)
+    wp = max(1.0, min(65.0, 100.0 * t1500))
+
+    t33t = (
+        -0.251 * S
+        + 0.195 * C
+        + 0.011 * om
+        + 0.006 * (S * om)
+        - 0.027 * (C * om)
+        + 0.452 * (S * C)
+        + 0.299
+    )
+    t33 = t33t + (1.283 * t33t * t33t - 0.374 * t33t - 0.015)
+    fc = max(2.0, min(72.0, 100.0 * t33))
+    if fc < wp + 1.0:
+        fc = wp + 1.0
+    return fc, wp
+
+
 def _load_ubj_booster(path: Path) -> xgb.Booster:
     if not path.is_file():
         raise FileNotFoundError(f"Missing XGBoost UBJ model artifact: {path}")
@@ -525,6 +626,7 @@ class SoilV2Engine:
         crop_dir = self.v2_dir / "crop_sdm"
         crop_meta = json.loads((crop_dir / "metadata_crop_sdm.json").read_text(encoding="utf-8"))
         self.crop_model_version: str = str(crop_meta.get("model_version", "crop-sdm-v1.2"))
+        self.crop_suitability_formula: str = str(crop_meta.get("suitability_formula", "legacy_ratio"))
         self.crop_feature_cols: List[str] = list(crop_meta["feature_cols"])
         self.crop_train_medians: Dict[str, float] = {
             str(k): float(v) for k, v in crop_meta["train_medians"].items()
@@ -577,6 +679,7 @@ class SoilV2Engine:
             soil_dir / str(artifacts.get("sensor_guard_xgb", "model_sensor_guard_xgb.ubj"))
         )
 
+        self.pedotransfer_mode: str = str(sq_meta.get("pedotransfer_mode", "direct_7f"))
         self.pedotransfer_feature_cols: List[str] = list(sq_meta["pedotransfer_feature_cols"])
         self.pedotransfer_fc_train_medians: Dict[str, float] = {
             str(k): float(v) for k, v in sq_meta["pedotransfer_fc_train_medians"].items()
@@ -625,7 +728,10 @@ class SoilV2Engine:
         sg_x = np.zeros((1, len(self.sensor_guard_feature_cols)), dtype=np.float32)
         self.sensor_guard_booster.inplace_predict(sg_x)
 
-        pt_x = np.zeros((1, len(self.pedotransfer_feature_cols)), dtype=np.float32)
+        pt_ncols = len(self.pedotransfer_feature_cols) + (
+            1 if self.pedotransfer_mode == "sr06_prior_monotonic_8f" else 0
+        )
+        pt_x = np.zeros((1, pt_ncols), dtype=np.float32)
         self.pedotransfer_fc_booster.inplace_predict(pt_x)
         self.pedotransfer_wp_booster.inplace_predict(pt_x)
 
@@ -705,9 +811,11 @@ class SoilV2Engine:
         ph: float,
         lat: Optional[float] = None,
         lon: Optional[float] = None,
+        soil_texture_override: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Run Model 2B (SoilGrids fusion + Pedotransfer FC/WP + PCA SQI + TreeSHAP)."""
-        env_vals, env_meta = self.env_grid.lookup(lat, lon)
+        """Run Model 2B (SoilGrids fusion + optional field texture override + Pedotransfer FC/WP + SMAF SQI + TreeSHAP)."""
+        env_vals, env_meta_raw = self.env_grid.lookup(lat, lon)
+        env_meta = dict(env_meta_raw)
 
         row: Dict[str, float] = {}
         for k, v in env_vals.items():
@@ -715,6 +823,28 @@ class SoilV2Engine:
             canonical = _SOILGRIDS_ALIAS_MAP.get(k)
             if canonical is not None:
                 row[canonical] = v
+
+        resolved_preset = resolve_soil_texture_preset(soil_texture_override)
+        if resolved_preset is not None:
+            preset_id, preset = resolved_preset
+            row["sand_pct"] = float(preset["sand_pct"])
+            row["clay_pct"] = float(preset["clay_pct"])
+            row["silt_pct"] = float(preset["silt_pct"])
+            row["bdod_gcm3"] = float(preset["bdod_gcm3"])
+            cur_soc = _to_finite_float(row.get("soc_gkg"))
+            soc_cap = _to_finite_float(preset.get("soc_max_gkg"))
+            if cur_soc is not None and soc_cap is not None:
+                row["soc_gkg"] = min(cur_soc, soc_cap)
+            elif preset.get("soc_gkg") is not None:
+                row["soc_gkg"] = float(preset["soc_gkg"])
+            cur_cec = _to_finite_float(row.get("cec_cmolkg"))
+            cec_cap = _to_finite_float(preset.get("cec_max_cmolkg"))
+            if cur_cec is not None and cec_cap is not None:
+                row["cec_cmolkg"] = min(cur_cec, cec_cap)
+            elif preset.get("cec_cmolkg") is not None:
+                row["cec_cmolkg"] = float(preset["cec_cmolkg"])
+            env_meta["texture_source"] = "field_override"
+            env_meta["soil_texture_override"] = preset_id
 
         # Live ESP32 overrides (pH and EC converted uS/cm -> dS/m)
         row["ph_h2o"] = float(ph)
@@ -728,10 +858,22 @@ class SoilV2Engine:
         )
         usda_texture_vi = USDA_TEXTURE_VI.get(usda_texture, USDA_TEXTURE_VI["unknown"])
 
-        X_fc = _row_to_matrix(row, self.pedotransfer_feature_cols, self.pedotransfer_fc_train_medians)
-        fc_raw = float(np.asarray(self.pedotransfer_fc_booster.inplace_predict(X_fc)).ravel()[0])
+        X_fc_base = _row_to_matrix(row, self.pedotransfer_feature_cols, self.pedotransfer_fc_train_medians)
+        X_wp_base = _row_to_matrix(row, self.pedotransfer_feature_cols, self.pedotransfer_wp_train_medians)
+        if self.pedotransfer_mode == "sr06_prior_monotonic_8f":
+            sr_fc, _ = saxton_rawls_2006_fc_wp_scalar(
+                float(X_fc_base[0, 1]), float(X_fc_base[0, 0]), float(X_fc_base[0, 2]), float(X_fc_base[0, 3])
+            )
+            _, sr_wp = saxton_rawls_2006_fc_wp_scalar(
+                float(X_wp_base[0, 1]), float(X_wp_base[0, 0]), float(X_wp_base[0, 2]), float(X_wp_base[0, 3])
+            )
+            X_fc = np.concatenate([X_fc_base, np.array([[sr_fc]], dtype=np.float32)], axis=1)
+            X_wp = np.concatenate([X_wp_base, np.array([[sr_wp]], dtype=np.float32)], axis=1)
+        else:
+            X_fc = X_fc_base
+            X_wp = X_wp_base
 
-        X_wp = _row_to_matrix(row, self.pedotransfer_feature_cols, self.pedotransfer_wp_train_medians)
+        fc_raw = float(np.asarray(self.pedotransfer_fc_booster.inplace_predict(X_fc)).ravel()[0])
         wp_raw = float(np.asarray(self.pedotransfer_wp_booster.inplace_predict(X_wp)).ravel()[0])
 
         wp_val = float(np.clip(wp_raw if math.isfinite(wp_raw) else 15.0, 1.0, 74.0))
@@ -863,8 +1005,15 @@ class SoilV2Engine:
                 prob = float(np.clip(raw_pred if math.isfinite(raw_pred) else 0.0, 0.0, 1.0))
 
             prior = float(meta.get("train_prior", meta.get("fallback_prob", 0.0)))
-            denom = prob + prior
-            suitability = (prob / denom) if denom > 0.0 else 0.0
+            if self.crop_suitability_formula == "exact_bayes_clamped":
+                p_c = max(1e-4, min(0.999, prob))
+                pi_c = max(0.01, min(0.95, prior))
+                num = p_c * (1.0 - pi_c)
+                denom = num + (1.0 - p_c) * pi_c
+                suitability = (num / denom) if denom > 0.0 else 0.0
+            else:
+                denom = prob + prior
+                suitability = (prob / denom) if denom > 0.0 else 0.0
             lift = prob / max(prior, 1e-4)
 
             risk_tier = get_crop_risk_tier(cid)

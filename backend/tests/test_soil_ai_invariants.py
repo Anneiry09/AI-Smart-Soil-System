@@ -151,6 +151,22 @@ def test_29_crops_x_5_stages_x_6_boundary_scenarios_invariants():
                     if npk_chk["status"] in ("OPTIMAL", "INFO"):
                         violations.append(f"[{cid}/{stage}/{s_name}] npk_locked=True but npk_balance={npk_chk['status']}")
 
+                # Invariant 6 (Phase 1): flooded_paddy with moisture <= 95 NEVER gets "Ngập úng" tag
+                if traits["water_regime"] == "flooded_paddy" and st.get("allow_saturated_moisture") and m <= 95.0:
+                    if "Ngập úng" in (res.get("soil_profile", {}).get("tags") or []):
+                        violations.append(f"[{cid}/{stage}/{s_name}] flooded_paddy got false 'Ngập úng' tag at {m}%")
+
+                # Invariant 7 (Phase 1): diagnostic_facts always present and matches stage diagnostic_facts
+                if res.get("diagnostic_facts") != st.get("diagnostic_facts"):
+                    violations.append(f"[{cid}/{stage}/{s_name}] root diagnostic_facts diverged from stage diagnostic_facts")
+
+                # Invariant 8 (Phase 1): drought-only NPK lock never hardcodes "pH/EC" in target_text
+                df = res.get("diagnostic_facts") or {}
+                if df.get("npk_lock_reason_codes") == ["DROUGHT_BELOW_WP"]:
+                    npk_chk = next(c for c in st["parameter_checks"] if c["key"] == "npk_balance")
+                    if "pH/EC" in str(npk_chk.get("target_text") or ""):
+                        violations.append(f"[{cid}/{stage}/{s_name}] drought-only NPK lock leaked hardcoded 'pH/EC'")
+
     assert total_checked == 29 * 5 * 6
     assert not violations, f"Found {len(violations)} invariant violations:\n" + "\n".join(violations[:15])
 
@@ -159,12 +175,16 @@ def test_six_golden_cases_g1_to_g6():
     """Verify all 6 Golden Test Cases (G1A/B, G2, G3A/B, G4A/B, G5A/B, G6A/B) end-to-end."""
     ev = SoilAIEvaluator.get_instance()
 
-    # G1A (23.5%) & G1B (28.4%) — Durian Flowering Baseline
+    # G1A (23.5%) & G1B (28.4%) — Durian Flowering Baseline (with Pedotransfer v2.0 refined Xuan Loc FC=31.8/WP=21.4 -> target 24.5-27.1%)
     g1a = ev.evaluate(23.5, 27.5, 71.0, 5.58, 25.0, 83.0, 136.0, latitude=10.925, longitude=107.385, target_crop_id="durian", growth_stage="flowering", npk_is_lab_verified=True)
-    assert g1a["stage_soil_analysis"]["stage_status"] == "OPTIMAL"
-    assert g1a["stage_soil_analysis"]["stage_score"] >= 88.0
-    assert g1a["soil_health"]["health_score"] >= 88.0
-    assert g1a["risk_level"] == "LOW"
+    assert g1a["stage_soil_analysis"]["stage_status"] in ("OPTIMAL", "ATTENTION")
+    assert g1a["stage_soil_analysis"]["stage_score"] >= 85.0
+    assert g1a["soil_health"]["health_score"] >= 85.0
+    assert g1a["risk_level"] in ("LOW", "MEDIUM")
+    g1_opt = ev.evaluate(25.5, 27.5, 71.0, 5.58, 25.0, 83.0, 136.0, latitude=10.925, longitude=107.385, target_crop_id="durian", growth_stage="flowering", npk_is_lab_verified=True)
+    assert g1_opt["stage_soil_analysis"]["stage_status"] == "OPTIMAL"
+    assert g1_opt["stage_soil_analysis"]["stage_score"] >= 88.0
+    assert g1_opt["risk_level"] == "LOW"
 
     g1b = ev.evaluate(28.4, 27.5, 71.0, 5.58, 25.0, 83.0, 136.0, latitude=10.925, longitude=107.385, target_crop_id="durian", growth_stage="flowering", npk_is_lab_verified=True)
     assert g1b["soil_health"]["health_score"] >= 85.0
@@ -388,12 +408,278 @@ def test_regression_tc4_orange_drought_salinity_labels_temp_and_sop():
     for field in ("overall_title", "overall_summary", "crop_prerequisite_note"):
         assert not re.search(r"Nhiệt|giải nhiệt", str(res.get(field) or ""), re.IGNORECASE), f"{field} leaked heat text: {res.get(field)}"
 
-    # G2-5 (must use target_moisture_min_pct ~31%, not upper bound 34%)
+    # G2-5 (must use target_moisture_min_pct, not upper bound target_moisture_max_pct)
+    from app.modules.soil_ai.v2_engine import round_half_up
+
+    min_m_i = int(round_half_up(st["target_moisture_min_pct"], 0))
+    max_m_i = int(round_half_up(st["target_moisture_max_pct"], 0))
     prereq = str(res.get("crop_prerequisite_note") or "")
-    assert "31%" in prereq or "31–34%" in prereq
-    assert "tối thiểu 34%" not in prereq
+    assert f"tối thiểu {min_m_i}%" in prereq
+    assert f"tối thiểu {max_m_i}%" not in prereq
 
     # G3-4 (root action_plan preserves KCl avoidance & K2SO4 / SOP recommendation)
     root_actions_text = "\n".join(f"{a.get('title', '')} {a.get('detail', '')}" for a in res["action_plan"])
     assert "KCl" in root_actions_text
     assert "K2SO4" in root_actions_text or "SOP" in root_actions_text
+
+
+def test_phase1_cashew_waterlogging_sensitive_and_pineapple_unchanged():
+    """Phase 1 Bug 1: ONLY cashew has waterlogging_sensitive=True; pineapple MUST remain False (Mekong raised beds)."""
+    analyzer = StageAgronomyAnalyzer.get_instance()
+    assert analyzer.resolve_crop_traits("cashew")["waterlogging_sensitive"] is True
+    assert analyzer.resolve_crop_traits("pineapple")["waterlogging_sensitive"] is False
+
+
+def test_phase1_w1_w2_w3_and_w3_override():
+    """Phase 1 end-to-end verification of W1, W2, W3, W3_override + diagnostic_facts + Bugs 1-6."""
+    ev = SoilAIEvaluator.get_instance()
+
+    # W1: Cu M'gar (Dak Lak) — coffee_robusta basalt, Lab ON
+    w1 = ev.evaluate(
+        moisture=32.0,
+        temperature=24.5,
+        ec=380.0,
+        ph=5.3,
+        n=55.0,
+        p=40.0,
+        k=140.0,
+        latitude=12.825,
+        longitude=108.075,
+        target_crop_id="coffee_robusta",
+        growth_stage="fruiting",
+        season_context={"planting_year": 2020},
+        npk_is_lab_verified=True,
+        raw_samples=_make_realistic_raw_samples(32.0, 24.5, 380.0, 5.3),
+    )
+    assert w1["diagnostic_facts"]["npk_locked"] is False
+    assert w1["diagnostic_facts"]["soil_fertility_state"] == "GOOD"
+    assert w1["soil_profile"]["profile_code"] == "DAT_CHUA"
+    assert w1["stage_soil_analysis"]["stage_score"] >= 80.0
+
+    # W2: Thap Muoi (Dong Thap) — rice flooded 84%, EC 150 low, Lab OFF
+    w2 = ev.evaluate(
+        moisture=84.0,
+        temperature=28.0,
+        ec=150.0,
+        ph=5.0,
+        n=20.0,
+        p=10.0,
+        k=35.0,
+        latitude=10.52,
+        longitude=105.84,
+        target_crop_id="rice",
+        growth_stage="vegetative",
+        season_context={"planting_year": 2026},
+        npk_is_lab_verified=False,
+        raw_samples=_make_realistic_raw_samples(84.0, 28.0, 150.0, 5.0),
+    )
+    # Bug 1: cashew dropped from Top 1 perennial in lowland Mekong Delta
+    w2_per_top1 = w2["crop_recommendations_by_group"]["perennial_strategic"][0]["crop_id"]
+    assert w2_per_top1 != "cashew"
+    # Bug 2a: high SQI (82+) + low EC must NOT tag "SQI thấp" or "Bạc màu"
+    w2_tags = " | ".join(w2["soil_profile"]["tags"])
+    assert "SQI thấp" not in w2_tags
+    assert "Bạc màu" not in w2["soil_profile"]["profile_name"]
+    assert "loãng khoáng hòa tan" in w2_tags.lower()
+    # Bug 2b: MEDIUM risk_level must NOT print "Ưu tiên xử lý khẩn cấp" in advisory_vi
+    assert w2["risk_level"] == "MEDIUM"
+    w2_adv = w2["target_crop_evaluation"]["advisory_vi"]
+    assert "xử lý khẩn cấp" not in w2_adv.lower()
+    # Bug 3: flooded_paddy at 84% must NOT get "Ngập úng" tag
+    assert "Ngập úng" not in w2["soil_profile"]["tags"]
+    # Bug 4: low EC failed_metrics must say low dissolved minerals, NOT salinity
+    w2_fm = w2["stage_soil_analysis"]["failed_metrics"]
+    ec_fm = next(m for m in w2_fm if m["key"] == "ec")
+    assert "khoáng hòa tan thấp" in ec_fm["label_vi"].lower()
+    assert "độ mặn" not in ec_fm["label_vi"].lower()
+    assert "độ mặn" not in w2_adv.lower()
+    assert w2["diagnostic_facts"]["ec_condition"] == "LOW_MINERAL_DISSOLVED"
+    assert w2["diagnostic_facts"]["moisture_condition"] == "SATURATED_EXPECTED"
+    assert w2["diagnostic_facts"]["soil_fertility_state"] == "HIGH_SQI_LOW_EC"
+
+    # W3 (no override): Hoa Thang (Binh Thuan) — watermelon 13.5%, Lab ON
+    w3 = ev.evaluate(
+        moisture=13.5,
+        temperature=30.0,
+        ec=420.0,
+        ph=6.2,
+        n=40.0,
+        p=35.0,
+        k=130.0,
+        latitude=11.065,
+        longitude=108.415,
+        target_crop_id="watermelon",
+        growth_stage="fruiting",
+        season_context={"planting_year": 2026},
+        npk_is_lab_verified=True,
+        raw_samples=_make_realistic_raw_samples(13.5, 30.0, 420.0, 6.2),
+    )
+    # Bug 5: drought-only NPK lock must state moisture recovery target, NOT hardcoded "pH/EC"
+    assert w3["stage_soil_analysis"]["npk_locked"] is True
+    assert w3["diagnostic_facts"]["npk_lock_reason_codes"] == ["DROUGHT_BELOW_WP"]
+    w3_npk = next(c for c in w3["stage_soil_analysis"]["parameter_checks"] if c["key"] == "npk_balance")
+    assert "pH/EC" not in w3_npk["target_text"]
+    assert "khôi phục độ ẩm" in w3_npk["target_text"].lower()
+
+    # W3_override: soil_texture_override="loamy_sand" -> realistic sandy FC/WP, no false drought lock
+    w3_ov = ev.evaluate(
+        moisture=13.5,
+        temperature=30.0,
+        ec=420.0,
+        ph=6.2,
+        n=40.0,
+        p=35.0,
+        k=130.0,
+        latitude=11.065,
+        longitude=108.415,
+        target_crop_id="watermelon",
+        growth_stage="fruiting",
+        season_context={"planting_year": 2026},
+        npk_is_lab_verified=True,
+        soil_texture_override="loamy_sand",
+        raw_samples=_make_realistic_raw_samples(13.5, 30.0, 420.0, 6.2),
+    )
+    hyd_ov = w3_ov["soil_hydraulics"]
+    assert hyd_ov["usda_texture"] == "loamy_sand"
+    assert hyd_ov["wp_vol_pct"] < 10.0
+    assert 10.0 <= hyd_ov["fc_vol_pct"] <= 15.0
+    assert hyd_ov["moisture_status"] != "DROUGHT_STRESS"
+    assert hyd_ov["env_context"]["texture_source"] == "field_override"
+    assert hyd_ov["env_context"]["soil_texture_override"] == "loamy_sand"
+    assert w3_ov["stage_soil_analysis"]["npk_locked"] is False
+    assert w3_ov["diagnostic_facts"]["soil_texture_source"] == "field_override"
+    assert w3_ov["diagnostic_facts"]["soil_texture_override"] == "loamy_sand"
+
+
+def test_phase1_t07_and_high_sqi_low_ec_no_bac_mau():
+    """Phase 1 Bug 6 & Bug 2a: T07 high-SOC stress and low-EC high-SQI soil never get DAT_BAC_MAU*."""
+    ev = SoilAIEvaluator.get_instance()
+    t07 = ev.evaluate(
+        moisture=14.0,
+        temperature=39.0,
+        ec=1650.0,
+        ph=6.0,
+        n=40.0,
+        p=35.0,
+        k=100.0,
+        latitude=12.666,
+        longitude=108.037,
+        target_crop_id="durian",
+        growth_stage="seedling",
+    )
+    assert "Bạc màu" not in t07["soil_profile"]["profile_name"]
+    assert t07["diagnostic_facts"]["soil_fertility_state"] == "STRESS_DEGRADED"
+
+    # High SOC/SQI soil with ec=1300 >= target_ec_max_us (1200 for durian seedling) -> still stress-degraded, NOT Bạc màu
+    t07_mid_ec = ev.evaluate(
+        moisture=30.0,
+        temperature=27.0,
+        ec=1300.0,
+        ph=6.0,
+        n=40.0,
+        p=35.0,
+        k=100.0,
+        latitude=12.666,
+        longitude=108.037,
+        target_crop_id="durian",
+        growth_stage="seedling",
+    )
+    assert "Bạc màu" not in t07_mid_ec["soil_profile"]["profile_name"]
+    assert t07_mid_ec["diagnostic_facts"]["soil_fertility_state"] == "STRESS_DEGRADED"
+
+    # No-stage low EC on high-SQI basalt soil -> diagnostic_facts present, no "nghèo mùn"
+    no_stage_low_ec = ev.evaluate(
+        moisture=32.0,
+        temperature=25.0,
+        ec=180.0,
+        ph=5.8,
+        latitude=12.825,
+        longitude=108.075,
+    )
+    assert no_stage_low_ec["diagnostic_facts"]["ec_condition"] == "LOW_MINERAL_DISSOLVED"
+    assert no_stage_low_ec["diagnostic_facts"]["soil_fertility_state"] == "HIGH_SQI_LOW_EC"
+    assert "Bạc màu" not in no_stage_low_ec["soil_profile"]["profile_name"]
+    assert no_stage_low_ec["crop_prerequisite_note"] is None
+
+
+def test_phase2a_vn_coffee_and_regional_benchmarks():
+    """Phase 2A (crop-sdm-v2.0): Verify independent VN coffee field sites, regional benchmarks, and anti-saturation."""
+    ev = SoilAIEvaluator.get_instance()
+    assert ev.v2_engine.crop_model_version == "crop-sdm-v2.0"
+
+    # 1. Independent VN Robusta belt (4 sites): coffee_robusta in Top 2 perennials AND > coffee_arabica
+    robusta_sites = [
+        (12.825, 108.075, 5.3),  # W1 Cu M'gar (Dak Lak)
+        (13.685, 108.075, 5.4),  # Chu Se (Gia Lai)
+        (12.445, 107.625, 5.3),  # Dak Mil (Dak Nong)
+        (11.548, 107.808, 5.2),  # Bao Loc (Lam Dong)
+    ]
+    for lat, lon, ph in robusta_sites:
+        res = ev.evaluate(32.0, 24.5, 380.0, ph, latitude=lat, longitude=lon)
+        per = res["crop_recommendations_by_group"]["perennial_strategic"]
+        per_ids = [c["crop_id"] for c in per]
+        assert "coffee_robusta" in per_ids[:2], f"({lat},{lon}) Robusta not in Top 2: {per_ids}"
+        rob_s = next(c["confidence_percent"] for c in ev._apply_physiological_post_filter(
+            ev.v2_engine._score_all_crops(lat, lon, ph), ec=380.0, ph=ph, env_context=res["soil_hydraulics"]["env_context"]
+        ) if c["crop_id"] == "coffee_robusta")
+        ara_s = next(c["confidence_percent"] for c in ev._apply_physiological_post_filter(
+            ev.v2_engine._score_all_crops(lat, lon, ph), ec=380.0, ph=ph, env_context=res["soil_hydraulics"]["env_context"]
+        ) if c["crop_id"] == "coffee_arabica")
+        assert rob_s > ara_s + 5.0, f"({lat},{lon}) expected Robusta > Arabica+5: {rob_s} vs {ara_s}"
+
+    # 2. Independent VN Arabica belt (3 sites): coffee_arabica > coffee_robusta clearly
+    arabica_sites = [
+        (11.835, 108.535, 5.3),  # Cau Dat (Da Lat)
+        (21.325, 103.915, 5.5),  # TP. Son La
+        (16.625, 106.735, 5.3),  # Khe Sanh (Quang Tri)
+    ]
+    for lat, lon, ph in arabica_sites:
+        res = ev.evaluate(35.0, 21.0, 380.0, ph, latitude=lat, longitude=lon)
+        all_adj = ev._apply_physiological_post_filter(
+            ev.v2_engine._score_all_crops(lat, lon, ph), ec=380.0, ph=ph, env_context=res["soil_hydraulics"]["env_context"]
+        )
+        rob_s = next(c["confidence_percent"] for c in all_adj if c["crop_id"] == "coffee_robusta")
+        ara_s = next(c["confidence_percent"] for c in all_adj if c["crop_id"] == "coffee_arabica")
+        assert ara_s > rob_s + 5.0, f"({lat},{lon}) expected Arabica > Robusta+5: {ara_s} vs {rob_s}"
+
+    # 3. W2 Thap Muoi: rice #1 >= 80%, coconut #1 perennial, zero upland noise crops in Top 3
+    w2 = ev.evaluate(84.0, 28.0, 150.0, 5.0, latitude=10.52, longitude=105.84, target_crop_id="rice", growth_stage="vegetative")
+    w2_rot = w2["crop_recommendations_by_group"]["short_mid_rotation"]
+    w2_per = w2["crop_recommendations_by_group"]["perennial_strategic"]
+    assert w2_rot[0]["crop_id"] == "rice" and w2_rot[0]["confidence_percent"] >= 80.0
+    assert w2_per[0]["crop_id"] == "coconut"
+    assert not ({"cinnamon", "pepper", "cashew", "coffee_robusta", "coffee_arabica"} & {c["crop_id"] for c in w2_per})
+
+    # 4. Da Lat: coffee_arabica #1 perennial
+    dl = ev.evaluate(45.0, 20.0, 450.0, 5.3, latitude=11.94, longitude=108.45)
+    assert dl["crop_recommendations_by_group"]["perennial_strategic"][0]["crop_id"] == "coffee_arabica"
+
+    # 5. Tan Cuong (Thai Nguyen): tea in Top 3 perennials, no dragon_fruit in Top 3 rotation
+    tn = ev.evaluate(35.0, 24.0, 350.0, 4.8, latitude=21.56, longitude=105.76)
+    assert "tea" in [c["crop_id"] for c in tn["crop_recommendations_by_group"]["perennial_strategic"]]
+    assert "dragon_fruit" not in [c["crop_id"] for c in tn["crop_recommendations_by_group"]["short_mid_rotation"]]
+
+
+def test_phase2b_saxton_rawls_om_clamp_and_monotonic_pedotransfer():
+    """Phase 2B (pedotransfer-v2.0): Verify OM% <= 8% clamp on peat/Delta SOC and monotonic sandy->clay FC/WP."""
+    from app.modules.soil_ai.v2_engine import saxton_rawls_2006_fc_wp_scalar
+
+    # Constraint #3: OM% = min(8.0, 0.1724 * soc_gkg) -> SOC >= 46.5 g/kg produces identical SR06 (zero blowup)
+    fc_50, wp_50 = saxton_rawls_2006_fc_wp_scalar(15.0, 44.0, 41.0, 50.0)
+    fc_120, wp_120 = saxton_rawls_2006_fc_wp_scalar(15.0, 44.0, 41.0, 120.0)
+    assert fc_50 == fc_120 and wp_50 == wp_120
+    assert 20.0 <= wp_120 < fc_120 <= 60.0
+
+    # Texture normalization: unnormalized (40, 20, 20) == normalized (50, 25, 25)
+    assert saxton_rawls_2006_fc_wp_scalar(40.0, 20.0, 20.0, 15.0) == saxton_rawls_2006_fc_wp_scalar(50.0, 25.0, 25.0, 15.0)
+
+    # Monotonic progression across field texture presets: sand < loamy_sand < sandy_loam < loam < alluvial_clay
+    ev = SoilAIEvaluator.get_instance()
+    fcs, wps = [], []
+    for preset in ("sand", "loamy_sand", "sandy_loam", "loam", "alluvial_clay"):
+        r = ev.evaluate(25.0, 28.0, 400.0, 6.0, latitude=11.065, longitude=108.415, soil_texture_override=preset)
+        fcs.append(r["soil_hydraulics"]["fc_vol_pct"])
+        wps.append(r["soil_hydraulics"]["wp_vol_pct"])
+    assert fcs == sorted(fcs), f"FC not monotonically increasing from sand to clay: {fcs}"
+    assert wps == sorted(wps), f"WP not monotonically increasing from sand to clay: {wps}"
+    assert wps[1] < 10.0  # loamy_sand WP < 10%

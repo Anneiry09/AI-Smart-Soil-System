@@ -940,7 +940,7 @@
         "harvest_organ": "grain_seed",
         "ph_group": "acidophilic",
         "plant_form": "woody_perennial",
-        "waterlogging_sensitive": false,
+        "waterlogging_sensitive": true,
         "cold_sensitive": true
       }
     },
@@ -1400,6 +1400,138 @@
       "detail_severe_vi": "Độ dẫn điện EC = {ec:.0f} µS/cm vượt trần an toàn ({ec_max:.0f} µS/cm) cho {crop_vi}. Tưới đẫm nước ngọt chia đợt kết hợp thoát đáy để đưa EC về dưới {ec_warn:.0f} µS/cm; khi bón phân trở lại, tuyệt đối tránh phân chỉ số muối cao như KCl (Kali clorua) và ưu tiên Kali sunfat K2SO4 (SOP) hoặc phân hữu cơ sinh học.",
       "title_mild_vi": "Tưới xả loãng muối & chuyển sang nguồn phân chỉ số muối thấp (K2SO4 / SOP)",
       "detail_mild_vi": "EC = {ec:.0f} µS/cm ở mức cao đối với {crop_vi} (ngưỡng cảnh báo {ec_warn:.0f} µS/cm). Tăng lượng nước ngọt rửa muối vùng rễ và tránh dùng KCl, ưu tiên K2SO4 (SOP) để hạn chế tích tụ Cl⁻/muối."
+    }
+  },
+  "soil_texture_presets": {
+    "sand": {
+      "label_vi": "Đất cát / Cát ven biển",
+      "aliases": [
+        "sand",
+        "cat",
+        "dat cat",
+        "dat cat ven bien",
+        "cat trang"
+      ],
+      "sand_pct": 90.0,
+      "clay_pct": 4.0,
+      "silt_pct": 6.0,
+      "bdod_gcm3": 1.55,
+      "soc_gkg": 4.0,
+      "soc_max_gkg": 5.0,
+      "cec_cmolkg": 4.0,
+      "cec_max_cmolkg": 5.0
+    },
+    "loamy_sand": {
+      "label_vi": "Đất cát pha thịt",
+      "aliases": [
+        "loamy_sand",
+        "loamy sand",
+        "cat pha",
+        "dat cat pha",
+        "dat cat pha thit"
+      ],
+      "sand_pct": 82.0,
+      "clay_pct": 8.0,
+      "silt_pct": 10.0,
+      "bdod_gcm3": 1.5,
+      "soc_gkg": 6.5,
+      "soc_max_gkg": 8.0,
+      "cec_cmolkg": 5.5,
+      "cec_max_cmolkg": 6.5
+    },
+    "sandy_loam": {
+      "label_vi": "Đất thịt pha cát / Đất xám nhẹ",
+      "aliases": [
+        "sandy_loam",
+        "sandy loam",
+        "thit pha cat",
+        "dat thit pha cat",
+        "dat xam",
+        "dat xam bac mau"
+      ],
+      "sand_pct": 66.0,
+      "clay_pct": 14.0,
+      "silt_pct": 20.0,
+      "bdod_gcm3": 1.42,
+      "soc_gkg": 10.0,
+      "soc_max_gkg": 12.0,
+      "cec_cmolkg": 8.5,
+      "cec_max_cmolkg": 10.0
+    },
+    "loam": {
+      "label_vi": "Đất thịt trung bình",
+      "aliases": [
+        "loam",
+        "dat thit",
+        "thit trung binh",
+        "dat thit trung binh"
+      ],
+      "sand_pct": 40.0,
+      "clay_pct": 20.0,
+      "silt_pct": 40.0,
+      "bdod_gcm3": 1.32,
+      "soc_gkg": 18.0,
+      "soc_max_gkg": 25.0,
+      "cec_cmolkg": 15.0,
+      "cec_max_cmolkg": 18.0
+    },
+    "red_basalt": {
+      "label_vi": "Đất đỏ bazan",
+      "aliases": [
+        "red_basalt",
+        "red basalt",
+        "basalt",
+        "bazan",
+        "dat do",
+        "dat do bazan",
+        "ferralitic"
+      ],
+      "sand_pct": 22.0,
+      "clay_pct": 48.0,
+      "silt_pct": 30.0,
+      "bdod_gcm3": 1.12,
+      "soc_gkg": 24.0,
+      "soc_max_gkg": 40.0,
+      "cec_cmolkg": 18.0,
+      "cec_max_cmolkg": 24.0
+    },
+    "alluvial_clay": {
+      "label_vi": "Đất phù sa thịt sét",
+      "aliases": [
+        "alluvial_clay",
+        "alluvial",
+        "phu sa",
+        "dat phu sa",
+        "dat phu sa thit set",
+        "silty_clay",
+        "clay"
+      ],
+      "sand_pct": 15.0,
+      "clay_pct": 44.0,
+      "silt_pct": 41.0,
+      "bdod_gcm3": 1.24,
+      "soc_gkg": 22.0,
+      "soc_max_gkg": 45.0,
+      "cec_cmolkg": 20.0,
+      "cec_max_cmolkg": 28.0
+    },
+    "acid_sulfate": {
+      "label_vi": "Đất phèn / Phèn trũng",
+      "aliases": [
+        "acid_sulfate",
+        "acid sulfate",
+        "dat phen",
+        "phen",
+        "dat phen trung"
+      ],
+      "sand_pct": 12.0,
+      "clay_pct": 50.0,
+      "silt_pct": 38.0,
+      "bdod_gcm3": 1.18,
+      "soc_gkg": 30.0,
+      "soc_max_gkg": 55.0,
+      "cec_cmolkg": 20.0,
+      "cec_max_cmolkg": 26.0
     }
   }
 }

@@ -62,7 +62,7 @@ def test_soil_ai_health_reports_zero_pickle_v2_models(client):
     assert body["model_b_supported_crops_count"] == 29
     assert body["engine_version"] == "v2"
     assert body["model_a_version"] == "soil-guard-sqi-v1.2"
-    assert body["model_b_version"] == "crop-sdm-v1.2"
+    assert body["model_b_version"] == "crop-sdm-v2.0"
     assert body["zero_pickle"] is True
     assert body["env_grid_cells"] > 40000
 
@@ -113,7 +113,7 @@ def test_evaluate_endpoint_fuses_gps_soilgrids_pedotransfer_and_29_crop_sdm(auth
     for body in (body_dl, body_mk):
         assert body["status"] == "SUCCESS"
         assert body["is_hardware_error"] is False
-        assert body["model_b_version"] == "crop-sdm-v1.2"
+        assert body["model_b_version"] == "crop-sdm-v2.0"
         assert body["soil_health"]["model_version"] == "soil-guard-sqi-v1.2"
         assert 0.0 <= body["soil_health"]["health_score"] <= 100.0
         assert len(body["shap_top_factors"]) > 0
@@ -282,7 +282,7 @@ def test_raw_10_sample_ingestion_persists_v2_evaluation_in_postgres(auth_client_
     )
     assert eval_row is not None
     assert eval_row.model_a_version == "soil-guard-sqi-v1.2"
-    assert eval_row.model_b_version == "crop-sdm-v1.2"
+    assert eval_row.model_b_version == "crop-sdm-v2.0"
     assert eval_row.payload_snapshot is not None
 
     ai_eval = eval_row.payload_snapshot["ai_evaluation"]
@@ -341,3 +341,117 @@ def test_gps_fallback_and_nan_inf_rejection(auth_client_and_device):
         moisture=45.0, temperature=float("inf"), ec=650.0, ph=6.4, n=70.0, p=30.0, k=110.0
     )
     assert err_inf is not None and err_inf["is_hardware_error"] is True
+
+
+def test_soil_texture_override_endpoint_and_zone_propagation(auth_client_and_device):
+    """Phase 1: Verify soil_texture_override on /evaluate (EN + VI + unknown) and auto Zone.soil_type propagation."""
+    client, db_session, _user, dev = auth_client_and_device
+
+    base_payload = {
+        "moisture": 13.5,
+        "temperature": 30.0,
+        "ec": 420.0,
+        "ph": 6.2,
+        "nitrogen": 40.0,
+        "phosphorus": 35.0,
+        "potassium": 130.0,
+        "npk_is_lab_verified": True,
+        "latitude": 11.065,
+        "longitude": 108.415,
+        "target_crop_id": "watermelon",
+        "growth_stage": "fruiting",
+        "planting_year": 2026,
+    }
+
+    # 1. English preset ID -> loamy_sand with WP < 10% and no drought lock
+    r_en = client.post(
+        "/api/v1/soil-ai/evaluate",
+        json={**base_payload, "soil_texture_override": "loamy_sand"},
+    )
+    assert r_en.status_code == 200, r_en.text
+    b_en = r_en.json()
+    assert b_en["soil_hydraulics"]["usda_texture"] == "loamy_sand"
+    assert b_en["soil_hydraulics"]["wp_vol_pct"] < 10.0
+    assert b_en["soil_hydraulics"]["env_context"]["texture_source"] == "field_override"
+    assert b_en["diagnostic_facts"]["soil_texture_override"] == "loamy_sand"
+    assert b_en["stage_soil_analysis"]["npk_locked"] is False
+
+    # 2. Vietnamese alias ("Đất cát pha") resolves identically to loamy_sand
+    r_vi = client.post(
+        "/api/v1/soil-ai/evaluate",
+        json={**base_payload, "soil_texture_override": "Đất cát pha"},
+    )
+    assert r_vi.status_code == 200, r_vi.text
+    b_vi = r_vi.json()
+    assert b_vi["soil_hydraulics"]["usda_texture"] == "loamy_sand"
+    assert b_vi["soil_hydraulics"]["wp_vol_pct"] == b_en["soil_hydraulics"]["wp_vol_pct"]
+    assert b_vi["diagnostic_facts"]["soil_texture_override"] == "loamy_sand"
+
+    # 3. Unknown legacy string is safely ignored (falls back to SoilGrids 0.05)
+    r_unk = client.post(
+        "/api/v1/soil-ai/evaluate",
+        json={**base_payload, "soil_texture_override": "Loại đất không xác định XYZ"},
+    )
+    assert r_unk.status_code == 200, r_unk.text
+    b_unk = r_unk.json()
+    assert "texture_source" not in b_unk["soil_hydraulics"]["env_context"]
+    assert b_unk["diagnostic_facts"]["soil_texture_source"] == "soilgrids_0p05"
+    assert b_unk["diagnostic_facts"]["soil_texture_override"] is None
+
+    # 4. Zone.soil_type auto-propagates into telemetry batch -> AIEvaluation
+    farm = client.post(
+        "/api/v1/farms/",
+        json={"name": "Vuon Hoa Thang Cat", "latitude": 11.065, "longitude": 108.415},
+    ).json()
+    zone = client.post(
+        f"/api/v1/farms/{farm['id']}/zones",
+        json={"name": "Lo Dua Hau Cat Pha", "crop_type": "watermelon", "soil_type": "Đất cát pha"},
+    ).json()
+    db_dev = db_session.query(Device).filter(Device.device_id == dev.device_id).first()
+    db_dev.zone_id = zone["id"]
+    db_session.commit()
+
+    ctrl = client.post(
+        f"/api/v1/farms/devices/{dev.device_id}/control",
+        json={"action": "start_batch", "target_sample_count": 10, "client_has_gps": False},
+    )
+    assert ctrl.status_code == 200
+    epoch = ctrl.json()["control_epoch"]
+
+    samples = _make_valid_soil_batch(
+        base_moisture=13.5, base_temp=30.0, base_ec=420.0, base_ph=6.2, count=10
+    )
+    median_id = None
+    for idx, sample in enumerate(samples, start=1):
+        r = client.post(
+            "/api/v1/telemetry/raw",
+            json={
+                "device_id": dev.device_id,
+                "control_epoch": epoch,
+                "sample_seq": idx,
+                "moisture": sample["moisture"],
+                "temperature": sample["temperature"],
+                "ec": sample["ec"],
+                "ph": sample["ph"],
+                "nitrogen": 40.0,
+                "phosphorus": 35.0,
+                "potassium": 130.0,
+            },
+        )
+        assert r.status_code in (200, 201), r.text
+        if r.json().get("median_record_id") is not None:
+            median_id = r.json()["median_record_id"]
+
+    assert median_id is not None
+    db_session.expire_all()
+    eval_row = (
+        db_session.query(AIEvaluation)
+        .filter(AIEvaluation.telemetry_id == median_id)
+        .first()
+    )
+    assert eval_row is not None
+    ai_eval = eval_row.payload_snapshot["ai_evaluation"]
+    assert ai_eval["soil_hydraulics"]["usda_texture"] == "loamy_sand"
+    assert ai_eval["soil_hydraulics"]["wp_vol_pct"] < 10.0
+    assert ai_eval["soil_hydraulics"]["env_context"]["texture_source"] == "field_override"
+    assert ai_eval["diagnostic_facts"]["soil_texture_override"] == "loamy_sand"

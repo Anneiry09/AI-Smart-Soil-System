@@ -145,6 +145,7 @@ def build_payloads() -> Tuple[Dict[str, Any], str, str]:
     # Keep only runtime-needed metadata to keep HTML lean
     slim_crop_meta = {
         "model_version": crop_meta.get("model_version", "crop-sdm-v1.2"),
+        "suitability_formula": crop_meta.get("suitability_formula", "legacy_ratio"),
         "feature_cols": crop_meta["feature_cols"],
         "train_medians": crop_meta["train_medians"],
         "group_suitability_thresholds": crop_meta.get("group_suitability_thresholds", {}),
@@ -166,6 +167,9 @@ def build_payloads() -> Tuple[Dict[str, Any], str, str]:
         "model_version": soil_meta.get("model_version", "soil-guard-sqi-v1.1"),
         "sensor_guard": soil_meta["sensor_guard"],
         "soil_quality": {
+            "pedotransfer_mode": soil_meta["soil_quality"].get("pedotransfer_mode", "direct_7f"),
+            "pedotransfer_version": soil_meta["soil_quality"].get("pedotransfer_version", "pedotransfer-v1.2"),
+            "pedotransfer_sr06_om_cap_pct": soil_meta["soil_quality"].get("pedotransfer_sr06_om_cap_pct", 8.0),
             "pedotransfer_feature_cols": soil_meta["soil_quality"]["pedotransfer_feature_cols"],
             "pedotransfer_fc_train_medians": soil_meta["soil_quality"]["pedotransfer_fc_train_medians"],
             "pedotransfer_wp_train_medians": soil_meta["soil_quality"]["pedotransfer_wp_train_medians"],
@@ -513,6 +517,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
               <label for="in-lon">Kinh độ (Longitude)</label>
               <input type="number" step="0.001" id="in-lon" value="108.04" />
             </div>
+          </div>
+          <div class="field" style="margin-top:8px;">
+            <label for="in-soil-texture">Loại đất thực địa (Tùy chọn / Tự động theo GPS)</label>
+            <select id="in-soil-texture"></select>
           </div>
         </div>
 
@@ -1263,13 +1271,85 @@ const SoilAISandboxEngine = (function () {
     };
   }
 
-  function predictSoilQuality(moisture, temperature, ecUs, ph, lat, lon) {
+  function normalizeTextureToken(raw) {
+    return String(raw ?? "")
+      .trim()
+      .replace(/đ/g, "d")
+      .replace(/Đ/g, "d")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  }
+
+  let textureAliasIndex = null;
+  function resolveSoilTexturePreset(override) {
+    if (override === null || override === undefined) return null;
+    const token = normalizeTextureToken(override);
+    if (!token) return null;
+    const presets = (MANIFEST.stage_profiles && MANIFEST.stage_profiles.soil_texture_presets) || {};
+    if (!textureAliasIndex) {
+      textureAliasIndex = {};
+      for (const [pid, pdata] of Object.entries(presets)) {
+        textureAliasIndex[normalizeTextureToken(pid)] = pid;
+        if (pdata.label_vi) textureAliasIndex[normalizeTextureToken(pdata.label_vi)] = pid;
+        for (const al of (pdata.aliases || [])) {
+          textureAliasIndex[normalizeTextureToken(al)] = pid;
+        }
+      }
+    }
+    const matchedId = textureAliasIndex[token];
+    if (!matchedId || !presets[matchedId]) return null;
+    return [matchedId, presets[matchedId]];
+  }
+
+  function saxtonRawls2006FcWp(sandPct, clayPct, siltPct, socGkg) {
+    const sand = clip(Number(sandPct), 0.0, 100.0);
+    const clay = clip(Number(clayPct), 0.0, 100.0);
+    const silt = clip(Number(siltPct), 0.0, 100.0);
+    const total = sand + clay + silt;
+    const S = total > 1e-6 ? sand / total : 0.40;
+    const C = total > 1e-6 ? clay / total : 0.25;
+    const om = clip(0.1724 * Number(socGkg), 0.0, 8.0);
+
+    const t1500t = -0.024 * S + 0.487 * C + 0.006 * om + 0.005 * (S * om) - 0.013 * (C * om) + 0.068 * (S * C) + 0.031;
+    const t1500 = t1500t + (0.14 * t1500t - 0.02);
+    const wp = clip(100.0 * t1500, 1.0, 65.0);
+
+    const t33t = -0.251 * S + 0.195 * C + 0.011 * om + 0.006 * (S * om) - 0.027 * (C * om) + 0.452 * (S * C) + 0.299;
+    const t33 = t33t + (1.283 * t33t * t33t - 0.374 * t33t - 0.015);
+    let fc = clip(100.0 * t33, 2.0, 72.0);
+    if (fc < wp + 1.0) fc = wp + 1.0;
+    return [fc, wp];
+  }
+
+  function predictSoilQuality(moisture, temperature, ecUs, ph, lat, lon, soilTextureOverride = null) {
     const sqMeta = MANIFEST.soil_meta.soil_quality;
-    const [envVals, envMeta] = lookupEnvGrid(lat, lon);
+    const [envVals, envMetaRaw] = lookupEnvGrid(lat, lon);
+    const envMeta = { ...envMetaRaw };
     const row = {};
     for (const [k, v] of Object.entries(envVals)) {
       row[k] = v;
       if (SOILGRIDS_ALIAS_MAP[k]) row[SOILGRIDS_ALIAS_MAP[k]] = v;
+    }
+    const resolvedPreset = resolveSoilTexturePreset(soilTextureOverride);
+    if (resolvedPreset) {
+      const [presetId, preset] = resolvedPreset;
+      row.sand_pct = Number(preset.sand_pct);
+      row.clay_pct = Number(preset.clay_pct);
+      row.silt_pct = Number(preset.silt_pct);
+      row.bdod_gcm3 = Number(preset.bdod_gcm3);
+      const curSoc = toFinite(row.soc_gkg);
+      const socCap = toFinite(preset.soc_max_gkg);
+      if (curSoc !== null && socCap !== null) row.soc_gkg = Math.min(curSoc, socCap);
+      else if (preset.soc_gkg != null) row.soc_gkg = Number(preset.soc_gkg);
+      const curCec = toFinite(row.cec_cmolkg);
+      const cecCap = toFinite(preset.cec_max_cmolkg);
+      if (curCec !== null && cecCap !== null) row.cec_cmolkg = Math.min(curCec, cecCap);
+      else if (preset.cec_cmolkg != null) row.cec_cmolkg = Number(preset.cec_cmolkg);
+      envMeta.texture_source = "field_override";
+      envMeta.soil_texture_override = presetId;
     }
     row.ph_h2o = ph;
     row.ec_dsm = ecUs / 1000.0;
@@ -1278,8 +1358,17 @@ const SoilAISandboxEngine = (function () {
     const usda = classifyUsdaTexture(row.clay_pct, row.sand_pct, row.silt_pct);
     const usdaVi = USDA_TEXTURE_VI[usda] || USDA_TEXTURE_VI.unknown;
 
-    const xFc = rowToFloat32(row, sqMeta.pedotransfer_feature_cols, sqMeta.pedotransfer_fc_train_medians);
-    const xWp = rowToFloat32(row, sqMeta.pedotransfer_feature_cols, sqMeta.pedotransfer_wp_train_medians);
+    const xFcBase = rowToFloat32(row, sqMeta.pedotransfer_feature_cols, sqMeta.pedotransfer_fc_train_medians);
+    const xWpBase = rowToFloat32(row, sqMeta.pedotransfer_feature_cols, sqMeta.pedotransfer_wp_train_medians);
+    let xFc = xFcBase, xWp = xWpBase;
+    if (sqMeta.pedotransfer_mode === "sr06_prior_monotonic_8f") {
+      const [srFc] = saxtonRawls2006FcWp(xFcBase[1], xFcBase[0], xFcBase[2], xFcBase[3]);
+      const [, srWp] = saxtonRawls2006FcWp(xWpBase[1], xWpBase[0], xWpBase[2], xWpBase[3]);
+      xFc = new Float32Array(xFcBase.length + 1);
+      xFc.set(xFcBase, 0); xFc[xFcBase.length] = srFc;
+      xWp = new Float32Array(xWpBase.length + 1);
+      xWp.set(xWpBase, 0); xWp[xWpBase.length] = srWp;
+    }
     const fcRaw = predictBooster(boosters.pedotransfer_fc, xFc)[0];
     const wpRaw = predictBooster(boosters.pedotransfer_wp, xWp)[0];
 
@@ -1341,8 +1430,17 @@ const SoilAISandboxEngine = (function () {
     const b = cropBoosters[cid];
     const prob = b ? clip(predictBooster(b, xArr)[0], 0, 1) : Number(meta.fallback_prob || 0);
     const prior = Number(meta.train_prior || meta.fallback_prob || 0);
-    const denom = prob + prior;
-    const suitability = denom > 0 ? prob / denom : 0;
+    let suitability;
+    if (MANIFEST.crop_meta.suitability_formula === "exact_bayes_clamped") {
+      const pC = clip(prob, 1e-4, 0.999);
+      const piC = clip(prior, 0.01, 0.95);
+      const num = pC * (1.0 - piC);
+      const denom = num + (1.0 - pC) * piC;
+      suitability = denom > 0 ? num / denom : 0;
+    } else {
+      const denom = prob + prior;
+      suitability = denom > 0 ? prob / denom : 0;
+    }
     const lift = prob / Math.max(prior, 1e-4);
     const riskTier = meta.risk_tier || "staple_mid_cycle";
     const thr = Number((MANIFEST.crop_meta.group_suitability_thresholds || {})[riskTier] ?? 0.65);
@@ -1455,7 +1553,9 @@ const SoilAISandboxEngine = (function () {
 
       let topoFactor = 1.0;
       if (traits.waterlogging_sensitive && elevM !== null && elevM <= 15.0 && (bio12Mm === null || bio12Mm >= 1200.0)) {
-        topoFactor = 0.55 + 0.45 * (Math.max(0.0, elevM) / 15.0);
+        topoFactor = traits.harvest_organ !== "sweet_fruit"
+          ? (0.45 + 0.55 * (Math.max(0.0, elevM) / 15.0))
+          : (0.55 + 0.45 * (Math.max(0.0, elevM) / 15.0));
       }
       let coldFactor = 1.0;
       if (traits.cold_sensitive && bio6C !== null && bio6C < 15.0) {
@@ -1503,7 +1603,7 @@ const SoilAISandboxEngine = (function () {
     const failedLabels = ((stageAnalysis?.failed_metrics) || []).map((m) => m.label_vi).filter(Boolean);
     const failedStr = failedLabels.join(", ");
     let advisory;
-    if ((cropPrerequisiteNote !== null && cropPrerequisiteNote !== undefined) || riskLevel === "HIGH" || riskLevel === "CRITICAL") {
+    if (riskLevel === "HIGH" || riskLevel === "CRITICAL") {
       advisory = rawScore >= 0.55
         ? `Vùng khí hậu có tiềm năng sinh thái cho cây ${nameVi} (nền sinh thái ${rawPct}%, sau điều chỉnh đất thực đo còn ${pct}%), NHƯNG hiện đang có sự cố đất mức ${riskLevel}. Ưu tiên xử lý khẩn cấp theo phác đồ bên dưới trước khi bón phân hay chăm sóc tiếp.`
         : `Vùng khí hậu hiện có mức phù hợp nền thấp cho cây ${nameVi} (nền sinh thái ${rawPct}%, sau điều chỉnh đất thực đo còn ${pct}%), đồng thời đang có sự cố đất mức ${riskLevel}. Ưu tiên xử lý khẩn cấp theo phác đồ bên dưới trước khi bón phân hay chăm sóc tiếp.`;
@@ -1638,18 +1738,24 @@ const SoilAISandboxEngine = (function () {
     const isSalinityNpkLock = (ec >= prof.ec_max_us) || (!isFloodedPaddy && ec >= 2000) || (isFloodedPaddy && ec >= 3000);
     const isDroughtNpkLock = moisture < wp;
     const npkLocked = Boolean(isAcidNpkLock || isSalinityNpkLock || isDroughtNpkLock);
-    const lockCauses = [], lockTargets = [];
+    const lockCauses = [], lockTargets = [], npkLockReasonCodes = [], lockTargetShort = [];
     if (isDroughtNpkLock) {
+      npkLockReasonCodes.push("DROUGHT_BELOW_WP");
       lockCauses.push(`độ ẩm dưới điểm héo (${moisture.toFixed(1)}% < WP ${wp.toFixed(1)}%) khiến rễ không hút được dinh dưỡng và dễ cháy rễ`);
       lockTargets.push(`tưới phục hồi độ ẩm lên tối thiểu ${targetMMin.toFixed(0)}%`);
+      lockTargetShort.push(`khôi phục độ ẩm >= ${targetMMin.toFixed(0)}%`);
     }
     if (isAcidNpkLock) {
+      npkLockReasonCodes.push("ACID_TOXICITY");
       lockCauses.push(`đất chua nặng (pH ${ph.toFixed(2)} < ${phAcuteMin.toFixed(1)}) gây ngộ độc Al³⁺ và cố định Lân`);
       lockTargets.push(`bón vôi nâng pH >= ${prof.ph_min.toFixed(1)}`);
+      lockTargetShort.push(`xử lý pH >= ${prof.ph_min.toFixed(1)}`);
     }
     if (isSalinityNpkLock) {
+      npkLockReasonCodes.push("SALINITY_EXCESS");
       lockCauses.push(`đất nhiễm mặn / muối hòa tan cao (EC ${ec.toFixed(0)} >= ${prof.ec_max_us.toFixed(0)} µS/cm)`);
       lockTargets.push(`rửa mặn đưa EC < ${prof.ec_warn_us.toFixed(0)} µS/cm`);
+      lockTargetShort.push(`rửa mặn EC < ${prof.ec_warn_us.toFixed(0)} µS/cm`);
     }
     let npkLockReasonVi = null;
     if (lockCauses.length) {
@@ -1768,6 +1874,11 @@ const SoilAISandboxEngine = (function () {
     const mCurrentText = (isFloodedPaddy && allowSat && moisture >= fc)
       ? `${moisture.toFixed(1)}% (Ngập nông / Bão hòa)`
       : `${moisture.toFixed(1)}% (${pawPct.toFixed(0)}% AWC)`;
+    let moistureCondition = "OPTIMAL";
+    if (moisture < wp) moistureCondition = "DROUGHT_BELOW_WP";
+    else if (moisture < targetMMin) moistureCondition = "DEFICIT";
+    else if (isFloodedPaddy && allowSat && moisture >= fc && moisture <= 95.0) moistureCondition = "SATURATED_EXPECTED";
+    else if (moisture > targetMMax) moistureCondition = mStatus === "RISK" ? "WATERLOGGED_RISK" : "EXCESS_WET";
     checks.push({
       key: "moisture_paw", label_vi: "Độ ẩm theo nền đất (FC/WP)", status: mStatus, status_vi: PARAM_STATUS_LABELS_VI[mStatus],
       current_text: mCurrentText,
@@ -1776,13 +1887,13 @@ const SoilAISandboxEngine = (function () {
     });
 
     // 2. pH
-    let phStatus = "OPTIMAL", phNote = `pH ${ph.toFixed(2)} tối ưu cho bộ rễ ${cropVi} hấp thu khoáng chất.`;
+    let phStatus = "OPTIMAL", phCondition = "OPTIMAL", phNote = `pH ${ph.toFixed(2)} tối ưu cho bộ rễ ${cropVi} hấp thu khoáng chất.`;
     if (ph < prof.ph_min - 0.6 || ph > prof.ph_max + 0.6) {
-      phStatus = "RISK"; penalties += 22;
+      phStatus = "RISK"; phCondition = ph < prof.ph_min ? "ACID_RISK" : "ALKALINE_RISK"; penalties += 22;
       phNote = `pH ${ph.toFixed(2)} lệch sâu khỏi dải thích hợp của ${cropVi} (${prof.ph_min.toFixed(1)}–${prof.ph_max.toFixed(1)}), làm khóa dinh dưỡng rễ.`;
       warnings.push(`pH ${ph.toFixed(2)} ngoài ngưỡng chịu đựng của ${cropVi} (${prof.ph_min.toFixed(1)}–${prof.ph_max.toFixed(1)}).`);
     } else if (ph < prof.ph_min || ph > prof.ph_max) {
-      phStatus = "WARNING"; penalties += 10;
+      phStatus = "WARNING"; phCondition = ph < prof.ph_min ? "ACID_WARNING" : "ALKALINE_WARNING"; penalties += 10;
       phNote = `pH ${ph.toFixed(2)} hơi ${ph < prof.ph_min ? "chua hơn" : "kiềm hơn"} dải lý tưởng (${prof.ph_min.toFixed(1)}–${prof.ph_max.toFixed(1)}) của ${cropVi}.`;
       if (ph < prof.ph_min) {
         actions.push({
@@ -1798,9 +1909,10 @@ const SoilAISandboxEngine = (function () {
     });
 
     // 3. EC (tỉ lệ phạt theo FAO 29 + chọn phác đồ theo Crop Traits)
-    let ecStatus = "OPTIMAL", ecNote = `EC = ${ec.toFixed(0)} µS/cm nằm trong dải an toàn (< ${prof.ec_warn_us.toFixed(0)} µS/cm) cho giai đoạn ${stageVi.toLowerCase()}.`;
+    let ecStatus = "OPTIMAL", ecCondition = (ec > 0 && ec < 200) ? "LOW_MINERAL_DISSOLVED" : "OPTIMAL";
+    let ecNote = `EC = ${ec.toFixed(0)} µS/cm nằm trong dải an toàn (< ${prof.ec_warn_us.toFixed(0)} µS/cm) cho giai đoạn ${stageVi.toLowerCase()}.`;
     if (ec >= prof.ec_max_us) {
-      ecStatus = "RISK";
+      ecStatus = "RISK"; ecCondition = "SALINE_RISK";
       const ecRatio = ec / Math.max(prof.ec_max_us, 500.0);
       penalties += Math.min(44.0, round(26.0 + Math.max(0.0, ecRatio - 1.0) * 18.0, 1));
       const salIv = selectIntervention("salinity_flush", traits);
@@ -1815,7 +1927,7 @@ const SoilAISandboxEngine = (function () {
         });
       }
     } else if (ec >= prof.ec_warn_us || (!isFloodedPaddy && ec > 1700.0)) {
-      ecStatus = "WARNING"; penalties += 12;
+      ecStatus = "WARNING"; ecCondition = "SALINE_WARNING"; penalties += 12;
       const salIv = selectIntervention("salinity_flush", traits);
       ecNote = !isFloodedPaddy
         ? `EC = ${ec.toFixed(0)} µS/cm đang tiệm cận giới hạn (${prof.ec_max_us.toFixed(0)} µS/cm); nên rửa loãng muối và tránh phân chỉ số muối cao (KCl), ưu tiên K2SO4 (SOP).`
@@ -1829,7 +1941,7 @@ const SoilAISandboxEngine = (function () {
         });
       }
     } else if (ec > 0 && ec < 200 && (stage === "vegetative" || stage === "fruiting")) {
-      ecStatus = "WARNING"; penalties += 8;
+      ecStatus = "WARNING"; ecCondition = "LOW_MINERAL_DISSOLVED"; penalties += 8;
       ecNote = `EC thấp (${ec.toFixed(0)} µS/cm) cho thấy dung dịch đất nghèo ion dinh dưỡng trong giai đoạn cần lực.`;
     }
     checks.push({
@@ -1838,7 +1950,7 @@ const SoilAISandboxEngine = (function () {
     });
 
     // 4. Temp (chọn biện pháp qua bảng Intervention có requires/forbidden)
-    let tStatus = "OPTIMAL", tNote = `Nhiệt độ đất ${temperature.toFixed(1)}°C thuận lợi cho rễ ${cropVi} hô hấp và hút khoáng.`;
+    let tStatus = "OPTIMAL", thermalCondition = "OPTIMAL", tNote = `Nhiệt độ đất ${temperature.toFixed(1)}°C thuận lợi cho rễ ${cropVi} hô hấp và hút khoáng.`;
     const tDev = temperature < prof.temp_min ? (prof.temp_min - temperature) : (temperature > prof.temp_max ? (temperature - prof.temp_max) : 0.0);
     const grainBootingNote = (harvestOrgan === "grain_seed" && stage === "flowering")
       ? " — nguy cơ cao gây lép hạt và suy giảm thụ phấn"
@@ -1846,6 +1958,7 @@ const SoilAISandboxEngine = (function () {
     if (tDev >= 4.0) {
       tStatus = "RISK"; penalties += 22;
       const isHot = temperature > prof.temp_max;
+      thermalCondition = isHot ? "HEAT_RISK" : "COLD_RISK";
       const thIv = selectIntervention(isHot ? "thermal_heat" : "thermal_cold", traits);
       tNote = `Nhiệt độ đất ${temperature.toFixed(1)}°C vượt ngưỡng chịu đựng (${prof.temp_min.toFixed(0)}–${prof.temp_max.toFixed(0)}°C) của ${cropVi}${grainBootingNote}.`;
       if (isHot) {
@@ -1864,6 +1977,7 @@ const SoilAISandboxEngine = (function () {
     } else if (tDev > 0.0) {
       tStatus = "WARNING"; penalties += 12;
       const isHot = temperature > prof.temp_max;
+      thermalCondition = isHot ? "HEAT_WARNING" : "COLD_WARNING";
       const thIv = selectIntervention(isHot ? "thermal_heat" : "thermal_cold", traits);
       const dirVi = isHot ? "cao hơn" : "thấp hơn";
       tNote = `Nhiệt độ đất ${temperature.toFixed(1)}°C ${dirVi} dải tối ưu (${prof.temp_min.toFixed(0)}–${prof.temp_max.toFixed(0)}°C) của ${cropVi}${grainBootingNote}.`;
@@ -1922,10 +2036,13 @@ const SoilAISandboxEngine = (function () {
         npkNote = String(npkLockReasonVi);
         npkLabelVi = "Định hướng dinh dưỡng (EC & nền hữu cơ)";
       }
+      const lockedTargetText = lockTargetShort.length
+        ? `Tạm khóa bón phân NPK vô cơ cho tới khi ${lockTargetShort.join(" và ")}`
+        : "Tạm khóa bón phân NPK vô cơ cho tới khi khắc phục sự cố đất";
       checks.push({
         key: "npk_balance", label_vi: npkLabelVi,
         status: "RISK", status_vi: "Tạm khóa NPK",
-        current_text: npkCur, target_text: "Tạm khóa bón phân NPK vô cơ cho tới khi xử lý xong pH/EC", note_vi: npkNote
+        current_text: npkCur, target_text: lockedTargetText, note_vi: npkNote
       });
     } else if (!hasLabNpk) {
       const socV = toFinite(hydraulics?.soc_gkg), cecV = toFinite(hydraulics?.cec_cmolkg);
@@ -2035,7 +2152,34 @@ const SoilAISandboxEngine = (function () {
 
     const failedMetrics = checks
       .filter((c) => c.status === "WARNING" || c.status === "RISK")
-      .map((c) => ({ key: c.key, label_vi: FAILED_METRIC_LABELS_VI[c.key] || c.label_vi, status: c.status }));
+      .map((c) => ({
+        key: c.key,
+        label_vi: (c.key === "ec" && ecCondition === "LOW_MINERAL_DISSOLVED")
+          ? "dinh dưỡng khoáng hòa tan thấp"
+          : (FAILED_METRIC_LABELS_VI[c.key] || c.label_vi),
+        status: c.status
+      }));
+
+    const sqiF = toFinite(hydraulics?.sqi_score);
+    const envCtxSt = hydraulics?.env_context || {};
+    const ecStressCutoff = Math.min(1500.0, prof.ec_max_us);
+    let soilFertilityState = "MODERATE";
+    if (ec >= ecStressCutoff || moisture < wp) soilFertilityState = "STRESS_DEGRADED";
+    else if (sqiF !== null && sqiF < 45.0) soilFertilityState = "LOW_SQI_POOR";
+    else if (ec > 0 && ec < 250.0) soilFertilityState = "HIGH_SQI_LOW_EC";
+    else if (sqiF !== null && sqiF >= 66.67) soilFertilityState = "GOOD";
+
+    const diagnosticFacts = {
+      ec_condition: ecCondition,
+      moisture_condition: moistureCondition,
+      ph_condition: phCondition,
+      thermal_condition: thermalCondition,
+      npk_locked: npkLocked,
+      npk_lock_reason_codes: npkLockReasonCodes,
+      soil_fertility_state: soilFertilityState,
+      soil_texture_source: String(envCtxSt.texture_source || "soilgrids_0p05"),
+      soil_texture_override: envCtxSt.soil_texture_override ?? null
+    };
 
     return {
       analyzer_version: MANIFEST.stage_profiles.version,
@@ -2051,6 +2195,7 @@ const SoilAISandboxEngine = (function () {
       n_max_mgkg: prof.n_max_mgkg, npk_is_lab_verified: hasLabNpk,
       npk_locked: npkLocked, npk_lock_reason_vi: npkLockReasonVi,
       failed_metrics: failedMetrics,
+      diagnostic_facts: diagnosticFacts,
       planting_year: plantingYear != null ? Number(plantingYear) : null,
       plant_age_years: plantAgeYears,
       days_since_planting: days ?? null,
@@ -2148,6 +2293,9 @@ const SoilAISandboxEngine = (function () {
     const wp = Number(hydraulics?.wp_vol_pct ?? 18), fc = Number(hydraulics?.fc_vol_pct ?? 36);
     const sqiVal = hydraulics?.sqi_score;
     const npkLabOk = Boolean(stageAnalysis && stageAnalysis.npk_is_lab_verified);
+    const allowSat = Boolean(stageAnalysis && stageAnalysis.allow_saturated_moisture);
+    const stageEcMax = stageAnalysis ? stageAnalysis.target_ec_max_us : null;
+    const ecStressCutoff = stageEcMax != null ? Math.min(1500.0, Number(stageEcMax)) : 1500.0;
 
     if (moisture < 15) {
       warnings.push(`Đất quá khô (${moisture.toFixed(1)}% < 15%), chỉ số EC dễ bị tụt ảo. Nên tưới ẩm nhẹ và chờ 5–10 phút rồi đo lại.`);
@@ -2159,11 +2307,12 @@ const SoilAISandboxEngine = (function () {
     const veryAcid = ph < 4.5, acidic = ph >= 4.5 && ph < 5.5, mildAcid = ph >= 5.5 && ph < 6.5;
     const neutral = ph >= 6.5 && ph <= 7.5, alkMild = ph > 7.5 && ph <= 8.0, alkHigh = ph > 8.0;
     const saline = ec >= 2000, highSalt = ec >= 1500 && ec < 2000;
-    const isStressDegraded = (ec >= 1500) || (moisture < wp);
-    const lowNutr = !isStressDegraded && (
-      (healthCode === "KEM" && (sqiVal == null || Number(sqiVal) < 45.0)) ||
-      (ec > 0 && ec < 250 && !(npkLabOk && sqiVal != null && Number(sqiVal) >= 70.0))
+    const isStressDegraded = (ec >= ecStressCutoff) || (moisture < wp);
+    const isLowSqi = !isStressDegraded && (
+      (sqiVal != null && Number(sqiVal) < 45.0) ||
+      (sqiVal == null && healthCode === "KEM")
     );
+    const isLowEcSolution = !isStressDegraded && !isLowSqi && (ec > 0 && ec < 250.0) && !(npkLabOk && sqiVal != null && Number(sqiVal) >= 70.0);
 
     if (veryAcid) tags.push(isAcidSulfateZone ? `Chua phèn nặng (pH ${ph.toFixed(2)})` : `Chua nặng — Al³⁺ (pH ${ph.toFixed(2)})`);
     else if (acidic) tags.push(`Đất chua (pH ${ph.toFixed(2)})`);
@@ -2172,10 +2321,11 @@ const SoilAISandboxEngine = (function () {
     else if (alkMild) tags.push(`Kiềm nhẹ (pH ${ph.toFixed(2)})`);
     if (saline) tags.push(`Nhiễm mặn / Dư muối (${ec.toFixed(0)} µS/cm)`);
     else if (highSalt) tags.push(`Tích tụ muối khoáng cao (${ec.toFixed(0)} µS/cm)`);
-    if (lowNutr) tags.push("Nghèo khoáng hòa tan / SQI thấp");
+    if (isLowSqi) tags.push("Nghèo mùn / SQI thấp");
+    else if (isLowEcSolution) tags.push("Dung dịch đất loãng khoáng hòa tan (EC thấp)");
     else if (healthCode === "KEM" && isStressDegraded) tags.push("Chất lượng đất suy giảm do stress mặn/hạn");
     if (moisture < wp) tags.push(`Khô hạn (< WP ${wp.toFixed(0)}%)`);
-    else if (moisture > Math.max(fc + 15, 80)) tags.push("Ngập úng");
+    else if ((!allowSat && moisture > Math.max(fc + 15, 80)) || (allowSat && moisture > 95)) tags.push("Ngập úng");
 
     let code = "DAT_TRUNG_TINH_ON_DINH", name = "Đất trung tính – Dinh dưỡng trung bình", match = "Đất canh tác phổ thông, chưa ghi nhận dấu hiệu chua mạnh hay nhiễm mặn";
     if (veryAcid && saline) {
@@ -2194,11 +2344,11 @@ const SoilAISandboxEngine = (function () {
       code = "DAT_CHUA"; name = "Đất chua"; match = "Phổ biến ở đất đồi trung du và đất đỏ bazan (phù hợp cây ưa chua như Chè, Dứa, Cao su; cần vôi hóa với cây ưa trung tính)";
     } else if (alkMild) {
       code = "DAT_HOI_KIEM"; name = "Đất kiềm nhẹ"; match = "Thường gặp ở đất phù sa giàu khoáng kiềm hoặc vùng ít mưa";
-    } else if (mildAcid && lowNutr) {
+    } else if (mildAcid && isLowSqi) {
       code = "DAT_BAC_MAU_CHUA"; name = "Đất chua nhẹ – Bạc màu"; match = "Thường gặp ở đất xám bạc màu, đất pha cát hoặc đất đồi nghèo mùn";
     } else if (mildAcid) {
       code = "DAT_CHUA_NHE"; name = "Đất chua nhẹ"; match = "Phổ biến ở đất đỏ bazan, đất phù sa cổ (thuận lợi cho đa số cây ăn trái và cây công nghiệp)";
-    } else if (lowNutr) {
+    } else if (isLowSqi) {
       code = "DAT_BAC_MAU"; name = "Đất bạc màu / Nghèo dinh dưỡng"; match = "Thường gặp ở đất pha cát, thoát nước nhanh hoặc đất canh tác lâu chưa bồi bổ";
     } else if (neutral && ec >= 300 && ec < 1500 && healthCode === "TOT") {
       code = "DAT_TRUNG_TINH_TOT"; name = "Đất trung tính – Giàu dinh dưỡng"; match = "Tương đương nhóm đất thịt / đất phù sa màu mỡ, phù hợp đa số cây trồng";
@@ -2426,6 +2576,16 @@ const SoilAISandboxEngine = (function () {
         addStep("monitoring", "THEO_DOI", "Theo dõi", "Theo dõi lại nhiệt độ đất và độ ẩm sau điều tiết", "Đo lại nhiệt độ tầng rễ ở khung giờ trưa/sáng sớm để điều chỉnh kịp thời.");
       }
       plan = queuedSteps.map((st, idx) => ({ step: idx + 1, priority: st.priority, priority_vi: st.priority_vi, title: st.title, detail: st.detail }));
+    } else if ((ec > 0 && ec < 250) && (hydraulics?.sqi_score != null && Number(hydraulics.sqi_score) >= 45.0) && healthCode !== "KEM") {
+      const sqiDisplay = Number(hydraulics.sqi_score);
+      primaryRisk = `Dung dịch đất loãng ion khoáng hòa tan (EC ${ec.toFixed(0)} µS/cm)`;
+      riskLevel = "MEDIUM";
+      title = "Nền Đất Ổn Định – Dung Dịch Loãng Khoáng Hòa Tan (EC Thấp)";
+      summary = `Nền hữu cơ và cấu trúc đất tốt (SQI ${sqiDisplay.toFixed(0)}/100, pH ${ph.toFixed(2)}, độ ẩm ${moisture.toFixed(1)}%), nhưng độ dẫn điện EC thấp (${ec.toFixed(0)} µS/cm) cho thấy nồng độ ion khoáng hòa tan hiện đang loãng. Cần bổ sung phân khoáng cân đối chia nhiều đợt nhỏ theo nhu cầu giai đoạn của cây.`;
+      plan = [
+        { step: 1, priority: "BOI_DUONG", priority_vi: "Bồi dưỡng", title: "Bổ sung phân khoáng cân đối chia nhiều đợt nhỏ", detail: `EC dung dịch đất hiện thấp (${ec.toFixed(0)} µS/cm) trong khi nền hữu cơ vẫn tốt (SQI ${sqiDisplay.toFixed(0)}/100). Bón thúc khoáng cân đối theo chu kỳ cây trồng để nâng dần EC hòa tan lên dải 500–1200 µS/cm.` },
+        { step: 2, priority: "THEO_DOI", priority_vi: "Theo dõi", title: "Kiểm tra hấp thu qua chỉ số EC & quan sát tán lá", detail: "Sau khi bón phân, theo dõi lại EC và màu sắc tán lá thực tế để tinh chỉnh liều lượng chính xác." }
+      ];
     } else if (healthCode === "KEM" || (ec > 0 && ec < 250)) {
       primaryRisk = "Đất nghèo ion khoáng hòa tan / Chỉ số chất lượng nền đất SQI thấp";
       riskLevel = "MEDIUM";
@@ -2515,6 +2675,43 @@ const SoilAISandboxEngine = (function () {
     return { primary_risk: primaryRisk, risk_level: riskLevel, overall_title: title, overall_summary: summary, crop_prerequisite_note: prereq, action_plan: plan };
   }
 
+  function buildDiagnosticFacts(moisture, temperature, ec, ph, hydraulics, stageAnalysis) {
+    if (stageAnalysis && stageAnalysis.diagnostic_facts) {
+      return { ...stageAnalysis.diagnostic_facts };
+    }
+    const envCtx = hydraulics?.env_context || {};
+    const wp = Number(hydraulics?.wp_vol_pct ?? 18.0);
+    const fc = Number(hydraulics?.fc_vol_pct ?? 36.0);
+    const madp = Number(hydraulics?.madp_vol_pct ?? (wp + 0.5 * Math.max(fc - wp, 5.0)));
+    const sqiF = toFinite(hydraulics?.sqi_score);
+
+    const ecCondition = ec >= 2000 ? "SALINE_RISK" : (ec >= 1500 ? "SALINE_WARNING" : ((ec > 0 && ec < 200) ? "LOW_MINERAL_DISSOLVED" : "OPTIMAL"));
+    const moistureCondition = moisture < wp ? "DROUGHT_BELOW_WP" : (moisture < madp ? "DEFICIT" : ((moisture > Math.max(fc + 12, 82) || moisture > 85) ? "WATERLOGGED_RISK" : (moisture > fc ? "EXCESS_WET" : "OPTIMAL")));
+    const phCondition = ph < 4.5 ? "ACID_RISK" : (ph < 5.5 ? "ACID_WARNING" : (ph > 8.0 ? "ALKALINE_RISK" : (ph > 7.5 ? "ALKALINE_WARNING" : "OPTIMAL")));
+    const thermalCondition = temperature > 35 ? "HEAT_RISK" : (temperature < 15 ? "COLD_RISK" : (temperature > 32 ? "HEAT_WARNING" : (temperature < 18 ? "COLD_WARNING" : "OPTIMAL")));
+    const lockCodes = [];
+    if (moisture < wp) lockCodes.push("DROUGHT_BELOW_WP");
+    if (ph < 5.0) lockCodes.push("ACID_TOXICITY");
+    if (ec >= 2000) lockCodes.push("SALINITY_EXCESS");
+    let soilFertilityState = "MODERATE";
+    if (ec >= 1500 || moisture < wp) soilFertilityState = "STRESS_DEGRADED";
+    else if (sqiF !== null && sqiF < 45.0) soilFertilityState = "LOW_SQI_POOR";
+    else if (ec > 0 && ec < 250.0) soilFertilityState = "HIGH_SQI_LOW_EC";
+    else if (sqiF !== null && sqiF >= 66.67) soilFertilityState = "GOOD";
+
+    return {
+      ec_condition: ecCondition,
+      moisture_condition: moistureCondition,
+      ph_condition: phCondition,
+      thermal_condition: thermalCondition,
+      npk_locked: lockCodes.length > 0,
+      npk_lock_reason_codes: lockCodes,
+      soil_fertility_state: soilFertilityState,
+      soil_texture_source: String(envCtx.texture_source || "soilgrids_0p05"),
+      soil_texture_override: envCtx.soil_texture_override ?? null
+    };
+  }
+
   function evaluate(input) {
     if (!ready) throw new Error("Engine chưa giải nén xong.");
     const moisture = Number(input.moisture), temperature = Number(input.temperature);
@@ -2528,6 +2725,7 @@ const SoilAISandboxEngine = (function () {
     const plantingYear = toFinite(input.planting_year);
     const currentYear = toFinite(input.current_year);
     const days = toFinite(input.days_since_planting);
+    const soilTextureOverride = input.soil_texture_override ? String(input.soil_texture_override).trim() : null;
 
     const hwErr = checkHardwareError(moisture, temperature, ec, ph, n, p, k);
     if (hwErr) return hwErr;
@@ -2544,7 +2742,7 @@ const SoilAISandboxEngine = (function () {
       else isAnom = (sg.status === "IN_AIR" || sg.status === "WATER_OR_FAULT") && sg.confidence >= 0.80;
     }
 
-    const sq = predictSoilQuality(moisture, temperature, ec, ph, lat, lon);
+    const sq = predictSoilQuality(moisture, temperature, ec, ph, lat, lon, soilTextureOverride);
     const npkIsLab = Boolean(input.npk_is_lab_verified);
     const stageAnalysis = (growthStage && (targetCropId || growthStage === "fallow_prep"))
       ? analyzeStage(
@@ -2600,6 +2798,7 @@ const SoilAISandboxEngine = (function () {
       profile.measurement_warnings.push(`${SENSOR_GUARD_NOTES_VI[sg.status]} (mẫu=${sg.window_size}, độ tin cậy=${(sg.confidence * 100).toFixed(1)}%).`);
     }
     const diag = synthesizeDiagnosis(moisture, temperature, ec, ph, healthCode, healthScore, sq, stageAnalysis);
+    const diagnosticFacts = buildDiagnosticFacts(moisture, temperature, ec, ph, sq, stageAnalysis);
     const targetMatch = targetCropId ? allScoredAdj.find((c) => c.crop_id === targetCropId) : null;
     const targetEval = targetMatch ? buildTargetCropAdvisory(targetMatch, diag.risk_level, diag.crop_prerequisite_note, stageAnalysis) : null;
 
@@ -2627,6 +2826,7 @@ const SoilAISandboxEngine = (function () {
       crop_recommendations_by_group: groupedCrops,
       target_crop_evaluation: targetEval,
       stage_soil_analysis: stageAnalysis,
+      diagnostic_facts: diagnosticFacts,
       model_b_version: MANIFEST.crop_meta.model_version,
       pillars,
       soil_profile: profile,
@@ -2804,6 +3004,7 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
     const k = parseFloat(document.getElementById("in-k").value);
     const latRaw = document.getElementById("in-lat").value.trim();
     const lonRaw = document.getElementById("in-lon").value.trim();
+    const soilTexture = (document.getElementById("in-soil-texture")?.value || "").trim() || null;
     const crop = document.getElementById("in-crop").value || null;
     const stage = document.getElementById("in-stage").value || null;
     const yearRaw = (document.getElementById("in-planting-year")?.value || "").trim();
@@ -2825,6 +3026,7 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
       npk_is_lab_verified: Boolean(document.getElementById("in-npk-lab")?.checked),
       latitude: latRaw === "" ? null : parseFloat(latRaw),
       longitude: lonRaw === "" ? null : parseFloat(lonRaw),
+      soil_texture_override: soilTexture,
       target_crop_id: crop,
       growth_stage: stage,
       planting_year: yearRaw === "" ? null : parseInt(yearRaw, 10),
@@ -2944,9 +3146,12 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
 
     // Model 1 Crops
     const envMeta = h.env_context || {};
-    document.getElementById("out-env-source").textContent = envMeta.source === "env_grid_vn_sea"
+    const texNote = envMeta.texture_source === "field_override"
+      ? ` · Ghi đè đất thực địa: ${envMeta.soil_texture_override}`
+      : "";
+    document.getElementById("out-env-source").textContent = (envMeta.source === "env_grid_vn_sea"
       ? `EnvGrid VN/SEA (${envMeta.grid_lat}, ${envMeta.grid_lon} · ${envMeta.distance_km} km)`
-      : "Fallback trung vị (ngoài vùng GPS)";
+      : "Fallback trung vị (ngoài vùng GPS)") + texNote;
 
     const tcEl = document.getElementById("out-target-crop");
     const tc = res.target_crop_evaluation;
@@ -3025,6 +3230,8 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
     document.getElementById("in-lat").value = p.lat ?? "";
     document.getElementById("in-lon").value = p.lon ?? "";
     syncRegionPresetDropdown();
+    const texEl = document.getElementById("in-soil-texture");
+    if (texEl) texEl.value = p.soil_texture_override ?? p.soilTextureOverride ?? "";
     document.getElementById("in-crop").value = p.crop || "";
     document.getElementById("in-stage").value = p.stage || "";
     const pyEl = document.getElementById("in-planting-year");
@@ -3180,6 +3387,15 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
     stageSel.innerHTML = `<option value="">-- Không chọn giai đoạn --</option>` +
       MANIFEST.stage_profiles.stages.map((s) => `<option value="${esc(s.stage)}">${esc(s.label_vi)}</option>`).join("");
     stageSel.value = "flowering";
+
+    const texSel = document.getElementById("in-soil-texture");
+    if (texSel) {
+      const presets = MANIFEST.stage_profiles.soil_texture_presets || {};
+      texSel.innerHTML = `<option value="">Tự động theo GPS (SoilGrids 0.05°)</option>` +
+        Object.entries(presets).map(([pid, pdata]) => `<option value="${esc(pid)}">${esc(pdata.label_vi)} (${esc(pid)})</option>`).join("");
+      texSel.value = "";
+      texSel.addEventListener("change", runSingle);
+    }
 
     const pyElBoot = document.getElementById("in-planting-year");
     if (pyElBoot) pyElBoot.max = String(new Date().getFullYear());

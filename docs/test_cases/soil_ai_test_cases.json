@@ -1,5 +1,5 @@
 {
-  "suite_name": "AI_Smart_Soil_Model_Audit_v4",
+  "suite_name": "AI_Smart_Soil_Model_Audit_v5_P1",
   "ui_field_mapping": {
     "moisture": "Độ ẩm đất (%)",
     "temp": "Nhiệt độ đất (°C)",
@@ -11,6 +11,7 @@
     "is_lab_npk": "NPK là mẫu phòng Lab thật",
     "lat": "Vĩ độ (Latitude)",
     "lon": "Kinh độ (Longitude)",
+    "soil_texture_override": "Loại đất thực địa (Tùy chọn / Tự động theo GPS)",
     "crop": "Cây đang trồng (29 cây AI)",
     "stage": "Giai đoạn sinh trưởng",
     "planting_year": "Năm trồng (tùy chọn)",
@@ -734,6 +735,136 @@
         "must_pass": [
           "Risk = HIGH (nhẹ hơn Cam CRITICAL), Stage score cao hơn Cam (G6A)",
           "Phác đồ rửa mặn, tránh KCl, ưu tiên K2SO4 (SOP)"
+        ]
+      }
+    },
+    {
+      "id": "W1",
+      "group": "Phase1_RealWorld_VN",
+      "name": "W1: Cư M'gar (Đắk Lắk) — Cà phê Robusta đất đỏ bazan (Lab ON)",
+      "inputs": {
+        "moisture": 32,
+        "temp": 24.5,
+        "ec": 380,
+        "ph": 5.3,
+        "n": 55,
+        "p": 40,
+        "k": 140,
+        "is_lab_npk": true,
+        "lat": 12.825,
+        "lon": 108.075,
+        "soil_texture_override": "",
+        "crop": "Cà phê vối (Robusta)",
+        "stage": "Nuôi trái",
+        "planting_year": "2020",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_pass": [
+          "pH 5.3 đạt chuẩn acidophilic cho Robusta, soil_profile = Đất chua",
+          "diagnostic_facts.soil_fertility_state = GOOD, npk_locked = false",
+          "Hero Score & Stage Score ổn định (>= 80), không cảnh báo giả"
+        ]
+      }
+    },
+    {
+      "id": "W2",
+      "group": "Phase1_RealWorld_VN",
+      "name": "W2: Tháp Mười (Đồng Tháp) — Lúa nước ngập 84%, EC 150 thấp (Lab OFF)",
+      "inputs": {
+        "moisture": 84,
+        "temp": 28,
+        "ec": 150,
+        "ph": 5.0,
+        "n": 20,
+        "p": 10,
+        "k": 35,
+        "is_lab_npk": false,
+        "lat": 10.52,
+        "lon": 105.84,
+        "soil_texture_override": "",
+        "crop": "Lúa nước",
+        "stage": "Sinh trưởng thân lá",
+        "planting_year": "2026",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_not_contain": [
+          "Ngập úng",
+          "SQI thấp",
+          "Bạc màu",
+          "Ưu tiên xử lý khẩn cấp",
+          "độ mặn / EC"
+        ],
+        "must_pass": [
+          "cashew (Điều) bị loại khỏi Top 1 dài ngày do waterlogging_sensitive=true",
+          "failed_metrics ghi rõ 'dinh dưỡng khoáng hòa tan thấp' (không ghi độ mặn)",
+          "diagnostic_facts.ec_condition = LOW_MINERAL_DISSOLVED, soil_fertility_state = HIGH_SQI_LOW_EC",
+          "advisory_vi ở mức MEDIUM không in 'xử lý khẩn cấp'"
+        ]
+      }
+    },
+    {
+      "id": "W3",
+      "group": "Phase1_RealWorld_VN",
+      "name": "W3: Hòa Thắng (Bình Thuận) — Dưa hấu ẩm 13.5% (Không override — kiểm tra khóa NPK động)",
+      "inputs": {
+        "moisture": 13.5,
+        "temp": 30,
+        "ec": 420,
+        "ph": 6.2,
+        "n": 40,
+        "p": 35,
+        "k": 130,
+        "is_lab_npk": true,
+        "lat": 11.065,
+        "lon": 108.415,
+        "soil_texture_override": "",
+        "crop": "Dưa hấu",
+        "stage": "Nuôi trái",
+        "planting_year": "2026",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_not_contain": [
+          "xử lý xong pH/EC"
+        ],
+        "must_pass": [
+          "Khóa NPK do hạn (< WP SoilGrids), npk_balance.target_text nêu rõ khôi phục độ ẩm (không hardcode pH/EC)",
+          "diagnostic_facts.npk_lock_reason_codes = ['DROUGHT_BELOW_WP']"
+        ]
+      }
+    },
+    {
+      "id": "W3_override",
+      "group": "Phase1_RealWorld_VN",
+      "name": "W3_override: Hòa Thắng (Bình Thuận) — Dưa hấu ẩm 13.5% + soil_texture_override='loamy_sand'",
+      "inputs": {
+        "moisture": 13.5,
+        "temp": 30,
+        "ec": 420,
+        "ph": 6.2,
+        "n": 40,
+        "p": 35,
+        "k": 130,
+        "is_lab_npk": true,
+        "lat": 11.065,
+        "lon": 108.415,
+        "soil_texture_override": "loamy_sand",
+        "crop": "Dưa hấu",
+        "stage": "Nuôi trái",
+        "planting_year": "2026",
+        "sensor_sim_mode": "ổn định"
+      },
+      "expected": {
+        "must_not_contain": [
+          "DROUGHT_STRESS",
+          "Tạm khóa NPK"
+        ],
+        "must_pass": [
+          "usda_texture = loamy_sand, WP < 10% (~4.94%), FC ~10-14% (~12.02%)",
+          "Hết báo hạn ảo DROUGHT_STRESS và hết khóa NPK (npk_locked = false)",
+          "env_context.texture_source = field_override, diagnostic_facts.soil_texture_override = loamy_sand"
         ]
       }
     }

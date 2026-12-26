@@ -117,6 +117,9 @@ def compare_case(tc_entry: Dict[str, Any], py_res: Dict[str, Any]) -> Dict[str, 
         ok, diff = num_close(py_env.get(f), js_env.get(f), tol=TOL)
         if not ok:
             core_diffs.append({"field": f"env_context.{f}", "py": py_env.get(f), "js": js_env.get(f), "diff": diff})
+    for f in ("texture_source", "soil_texture_override"):
+        if py_env.get(f) != js_env.get(f):
+            core_diffs.append({"field": f"env_context.{f}", "py": py_env.get(f), "js": js_env.get(f)})
     if py_h.get("usda_texture") != js_h.get("usda_texture"):
         core_diffs.append({"field": "soil_hydraulics.usda_texture", "py": py_h.get("usda_texture"), "js": js_h.get("usda_texture")})
 
@@ -193,12 +196,21 @@ def compare_case(tc_entry: Dict[str, Any], py_res: Dict[str, Any]) -> Dict[str, 
         if py_res.get(f) != js_res.get(f):
             logic_diffs.append({"field": f, "py": py_res.get(f), "js": js_res.get(f)})
 
+    if py_res.get("diagnostic_facts") != js_res.get("diagnostic_facts"):
+        logic_diffs.append({"field": "diagnostic_facts", "py": py_res.get("diagnostic_facts"), "js": js_res.get("diagnostic_facts")})
+
+    py_prof = py_res.get("soil_profile") or {}
+    js_prof = js_res.get("soil_profile") or {}
+    for pf in ("profile_code", "profile_name", "tags"):
+        if py_prof.get(pf) != js_prof.get(pf):
+            logic_diffs.append({"field": f"soil_profile.{pf}", "py": py_prof.get(pf), "js": js_prof.get(pf)})
+
     py_st = py_res.get("stage_soil_analysis")
     js_st = js_res.get("stage_soil_analysis")
     if (py_st is None) != (js_st is None):
         logic_diffs.append({"field": "stage_soil_analysis", "py": bool(py_st), "js": bool(js_st)})
     elif py_st is not None:
-        for f in ("stage_score", "stage_status", "planting_year", "plant_age_years"):
+        for f in ("stage_score", "stage_status", "planting_year", "plant_age_years", "failed_metrics", "diagnostic_facts"):
             if py_st.get(f) != js_st.get(f):
                 logic_diffs.append({"field": f"stage_soil_analysis.{f}", "py": py_st.get(f), "js": js_st.get(f)})
         py_sug = (py_st.get("stage_suggestion") or {}).get("suggested_stage")
@@ -331,6 +343,11 @@ def main() -> None:
         days_raw = str(inp.get("days", "")).strip()
         days = int(days_raw) if days_raw != "" else None
         sg_mode = inp["sg_mode"]["value"]
+        tex_raw = inp.get("soil_texture_override")
+        if isinstance(tex_raw, dict):
+            soil_texture_override = str(tex_raw.get("value") or "").strip() or None
+        else:
+            soil_texture_override = str(tex_raw or "").strip() or None
 
         samples = make_batch_samples_like_sandbox(sg_mode, moisture, temperature, ec, ph)
 
@@ -352,6 +369,7 @@ def main() -> None:
                 growth_stage=stage_raw,
                 planting_year=planting_year,
                 days_since_planting=days,
+                soil_texture_override=soil_texture_override,
             )
             raw_samples_dicts = [
                 {"moisture": s.moisture, "temperature": s.temperature, "ec_us": s.ec, "ph_raw": s.ph}
@@ -386,6 +404,7 @@ def main() -> None:
             growth_stage=norm_stage,
             season_context=season_ctx,
             npk_is_lab_verified=is_lab,
+            soil_texture_override=soil_texture_override,
         )
         py_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 

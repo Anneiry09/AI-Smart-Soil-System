@@ -390,12 +390,15 @@ class StageAgronomyAnalyzer:
             min(95.0 if allow_sat else min(fc + 4.0, 85.0), max(target_m_min + 2.0, wp + (paw_max / 100.0) * awc)),
             1,
         )
+        target_m_min_i = int(round_half_up(target_m_min, 0))
+        target_m_max_i = int(round_half_up(target_m_max, 0))
+        fc_i = int(round_half_up(fc, 0))
         paw_pct = round_half_up(((moisture - wp) / awc) * 100.0, 1)
         paw_pct_int = int(round_half_up(paw_pct, 0))
         target_moisture_label_vi = (
-            f"Ngập nông / Bão hòa (≥ FC {fc:.0f}%, mục tiêu ≥ 55–85%)"
+            f"Ngập nông / Bão hòa (≥ FC {fc_i}%, mục tiêu ≥ 55–85%)"
             if (is_flooded_paddy and allow_sat)
-            else f"{target_m_min:.0f}–{target_m_max:.0f}% ({paw_min:.0f}–{paw_max:.0f}% AWC)"
+            else f"{target_m_min_i}–{target_m_max_i}% ({paw_min:.0f}–{paw_max:.0f}% AWC)"
         )
 
         # Priority Lock State [Fix #8 & G3-5]: khóa NPK khi chua cấp tính (cây không ưa chua), mặn vượt ngưỡng, HOẶC khô hạn dưới WP
@@ -413,15 +416,23 @@ class StageAgronomyAnalyzer:
         npk_locked = bool(is_acid_npk_lock or is_salinity_npk_lock or is_drought_npk_lock)
         lock_causes: List[str] = []
         lock_targets: List[str] = []
+        npk_lock_reason_codes: List[str] = []
+        lock_target_short: List[str] = []
         if is_drought_npk_lock:
+            npk_lock_reason_codes.append("DROUGHT_BELOW_WP")
             lock_causes.append(f"độ ẩm dưới điểm héo ({moisture:.1f}% < WP {wp:.1f}%) khiến rễ không hút được dinh dưỡng và dễ cháy rễ")
-            lock_targets.append(f"tưới phục hồi độ ẩm lên tối thiểu {target_m_min:.0f}%")
+            lock_targets.append(f"tưới phục hồi độ ẩm lên tối thiểu {target_m_min_i}%")
+            lock_target_short.append(f"khôi phục độ ẩm >= {target_m_min_i}%")
         if is_acid_npk_lock:
+            npk_lock_reason_codes.append("ACID_TOXICITY")
             lock_causes.append(f"đất chua nặng (pH {ph:.2f} < {ph_acute_min:.1f}) gây ngộ độc Al³⁺ và cố định Lân")
             lock_targets.append(f"bón vôi nâng pH >= {ph_min:.1f}")
+            lock_target_short.append(f"xử lý pH >= {ph_min:.1f}")
         if is_salinity_npk_lock:
+            npk_lock_reason_codes.append("SALINITY_EXCESS")
             lock_causes.append(f"đất nhiễm mặn / muối hòa tan cao (EC {ec:.0f} >= {ec_max:.0f} µS/cm)")
             lock_targets.append(f"rửa mặn đưa EC < {ec_warn:.0f} µS/cm")
+            lock_target_short.append(f"rửa mặn EC < {ec_warn:.0f} µS/cm")
         if lock_causes:
             causes_txt = "; ".join(lock_causes)
             causes_txt = causes_txt[0].upper() + causes_txt[1:]
@@ -450,10 +461,10 @@ class StageAgronomyAnalyzer:
                     "category": "water_salinity",
                     "priority": "KHAN_CAP",
                     "priority_vi": "Khẩn cấp",
-                    "title": f"Tưới cứu ẩm đưa độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}%",
+                    "title": f"Tưới cứu ẩm đưa độ ẩm về {target_m_min_i}–{target_m_max_i}%",
                     "detail": (
                         f"Nền {usda_vi.lower()} hiện chỉ còn {moisture:.1f}% (dưới điểm héo {wp:.1f}%). "
-                        f"Tưới chia nhiều đợt nhỏ đưa đất về dải mục tiêu {target_m_min:.0f}–{target_m_max:.0f}% cho giai đoạn {stage_vi.lower()}."
+                        f"Tưới chia nhiều đợt nhỏ đưa đất về dải mục tiêu {target_m_min_i}–{target_m_max_i}% cho giai đoạn {stage_vi.lower()}."
                     ),
                 }
             )
@@ -461,7 +472,7 @@ class StageAgronomyAnalyzer:
             m_status = "WARNING"
             penalties += 15.0
             m_note = (
-                f"Độ ẩm {moisture:.1f}% ({paw_pct_int}% AWC) thấp hơn mục tiêu {target_m_min:.0f}–{target_m_max:.0f}% "
+                f"Độ ẩm {moisture:.1f}% ({paw_pct_int}% AWC) thấp hơn mục tiêu {target_m_min_i}–{target_m_max_i}% "
                 f"của {crop_vi} giai đoạn {stage_vi.lower()}."
             )
             actions.append(
@@ -469,9 +480,9 @@ class StageAgronomyAnalyzer:
                     "category": "water_salinity",
                     "priority": "BOI_DUONG",
                     "priority_vi": "Chăm sóc",
-                    "title": f"Bổ sung tưới đạt dải {target_m_min:.0f}–{target_m_max:.0f}%",
+                    "title": f"Bổ sung tưới đạt dải {target_m_min_i}–{target_m_max_i}%",
                     "detail": (
-                        f"Giai đoạn {stage_vi.lower()} của {crop_vi} cần ẩm {target_m_min:.0f}–{target_m_max:.0f}% "
+                        f"Giai đoạn {stage_vi.lower()} của {crop_vi} cần ẩm {target_m_min_i}–{target_m_max_i}% "
                         f"trên nền {usda_vi.lower()} (hiện tại {moisture:.1f}%). Tưới giữ ẩm đều, tránh để khô sốc."
                     ),
                 }
@@ -485,7 +496,7 @@ class StageAgronomyAnalyzer:
                     f"nguy cơ ngạt rễ và nấm bệnh gốc cho {crop_vi}."
                 )
                 warnings.append(
-                    f"Dư ẩm/ngập rễ giai đoạn {stage_vi}: độ ẩm {moisture:.1f}% vượt ngưỡng {target_m_max:.0f}%."
+                    f"Dư ẩm/ngập rễ giai đoạn {stage_vi}: độ ẩm {moisture:.1f}% vượt ngưỡng {target_m_max_i}%."
                 )
                 actions.append(
                     {
@@ -494,7 +505,7 @@ class StageAgronomyAnalyzer:
                         "priority_vi": "Khẩn cấp",
                         "title": "Ngưng tưới & khơi thông thoát nước vùng rễ",
                         "detail": (
-                            f"Độ ẩm {moisture:.1f}% đang cao hơn giới hạn an toàn {target_m_max:.0f}% của {crop_vi}. "
+                            f"Độ ẩm {moisture:.1f}% đang cao hơn giới hạn an toàn {target_m_max_i}% của {crop_vi}. "
                             "Ngưng tưới ngay, tháo nước rãnh và phòng nấm Phytophthora bằng Trichoderma."
                         ),
                     }
@@ -509,18 +520,18 @@ class StageAgronomyAnalyzer:
                 penalties += 14.0
                 if stage == "flowering" and prof["high_n_risk"]:
                     m_note = (
-                        f"Độ ẩm {moisture:.1f}% cao hơn ngưỡng siết/hãm ẩm ({target_m_min:.0f}–{target_m_max:.0f}%) "
+                        f"Độ ẩm {moisture:.1f}% cao hơn ngưỡng siết/hãm ẩm ({target_m_min_i}–{target_m_max_i}%) "
                         f"khi {crop_vi} đang phân hóa mầm hoa."
                     )
                     warnings.append(
-                        f"Độ ẩm cao ({moisture:.1f}% > {target_m_max:.0f}%) lúc {crop_vi} đang ra bông — dễ kích đọt non, nghẹn/rụng hoa."
+                        f"Độ ẩm cao ({moisture:.1f}% > {target_m_max_i}%) lúc {crop_vi} đang ra bông — dễ kích đọt non, nghẹn/rụng hoa."
                     )
                     actions.append(
                         {
                             "category": "water_salinity",
                             "priority": "THEO_DOI",
                             "priority_vi": "Điều chỉnh",
-                            "title": f"Giảm tưới đưa độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}% để giữ hoa",
+                            "title": f"Giảm tưới đưa độ ẩm về {target_m_min_i}–{target_m_max_i}% để giữ hoa",
                             "detail": (
                                 f"Đất đang hơi ướt so với mục tiêu giai đoạn {stage_vi.lower()} của {crop_vi}. "
                                 "Giãn chu kỳ tưới để hãm đi đọt non và tập trung dinh dưỡng nuôi mầm hoa."
@@ -529,38 +540,38 @@ class StageAgronomyAnalyzer:
                     )
                 elif stage == "pre_harvest":
                     m_note = (
-                        f"Độ ẩm {moisture:.1f}% hơi cao so với giai đoạn gần thu hoạch ({target_m_min:.0f}–{target_m_max:.0f}%)."
+                        f"Độ ẩm {moisture:.1f}% hơi cao so với giai đoạn gần thu hoạch ({target_m_min_i}–{target_m_max_i}%)."
                     )
                     if harvest_organ == "sweet_fruit":
                         warnings.append(
                             f"Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) có thể làm giảm độ ngọt/chất khô hoặc nứt trái."
                         )
-                        pre_detail = f"Hạ dần độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}% giúp trái săn chắc, ngọt và bảo quản lâu hơn."
+                        pre_detail = f"Hạ dần độ ẩm về {target_m_min_i}–{target_m_max_i}% giúp trái săn chắc, ngọt và bảo quản lâu hơn."
                     elif harvest_organ == "leaf_bud":
                         warnings.append(
                             f"Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) làm giảm hương vị búp/lá và dễ gây úng thối rễ."
                         )
-                        pre_detail = f"Hạ dần độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}% để vùng rễ thoáng, giữ chất lượng búp/lá khô ráo và hương vị đậm."
+                        pre_detail = f"Hạ dần độ ẩm về {target_m_min_i}–{target_m_max_i}% để vùng rễ thoáng, giữ chất lượng búp/lá khô ráo và hương vị đậm."
                     elif harvest_organ == "grain_seed":
                         warnings.append(
                             f"Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) dễ gây đổ ngã, chậm chín và tăng tỷ lệ ẩm mốc hạt."
                         )
-                        pre_detail = f"Rút nước/giảm tưới về {target_m_min:.0f}–{target_m_max:.0f}% giúp đất khô ráo, hạt chắc đều và thuận tiện thu hoạch."
+                        pre_detail = f"Rút nước/giảm tưới về {target_m_min_i}–{target_m_max_i}% giúp đất khô ráo, hạt chắc đều và thuận tiện thu hoạch."
                     elif harvest_organ == "root_tuber":
                         warnings.append(
                             f"Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) làm giảm tích lũy tinh bột và tăng nguy cơ thối củ."
                         )
-                        pre_detail = f"Hạ dần độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}% giúp củ ráo vỏ, chắc tinh bột và bảo quản tốt hơn."
+                        pre_detail = f"Hạ dần độ ẩm về {target_m_min_i}–{target_m_max_i}% giúp củ ráo vỏ, chắc tinh bột và bảo quản tốt hơn."
                     elif harvest_organ == "latex_bark":
                         warnings.append(
                             f"Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) làm loãng chất lượng mủ/hoạt chất vỏ và dễ nấm gốc."
                         )
-                        pre_detail = f"Giữ mặt đất thoáng ở mức {target_m_min:.0f}–{target_m_max:.0f}% để ổn định chất lượng mủ/vỏ và bảo vệ rễ."
+                        pre_detail = f"Giữ mặt đất thoáng ở mức {target_m_min_i}–{target_m_max_i}% để ổn định chất lượng mủ/vỏ và bảo vệ rễ."
                     else:
                         warnings.append(
                             f"Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) dễ gây thối quả/chùm và giảm hàm lượng tinh dầu gia vị."
                         )
-                        pre_detail = f"Giảm tưới về {target_m_min:.0f}–{target_m_max:.0f}% để giữ vùng rễ thoáng và nâng chất lượng nông sản."
+                        pre_detail = f"Giảm tưới về {target_m_min_i}–{target_m_max_i}% để giữ vùng rễ thoáng và nâng chất lượng nông sản."
                     actions.append(
                         {
                             "category": "water_salinity",
@@ -586,9 +597,9 @@ class StageAgronomyAnalyzer:
                         )
                 else:
                     m_note = (
-                        f"Độ ẩm {moisture:.1f}% cao hơn mục tiêu {target_m_min:.0f}–{target_m_max:.0f}% (vượt FC {fc:.1f}%), nên giãn nhịp tưới và kiểm tra thoát nước."
+                        f"Độ ẩm {moisture:.1f}% cao hơn mục tiêu {target_m_min_i}–{target_m_max_i}% (vượt FC {fc:.1f}%), nên giãn nhịp tưới và kiểm tra thoát nước."
                         if moisture > fc
-                        else f"Độ ẩm {moisture:.1f}% hơi cao hơn mục tiêu {target_m_min:.0f}–{target_m_max:.0f}%, nên giãn nhịp tưới."
+                        else f"Độ ẩm {moisture:.1f}% hơi cao hơn mục tiêu {target_m_min_i}–{target_m_max_i}%, nên giãn nhịp tưới."
                     )
                     if moisture > fc:
                         if traits.get("waterlogging_sensitive"):
@@ -598,7 +609,7 @@ class StageAgronomyAnalyzer:
                                     "category": "water_salinity",
                                     "priority": "THEO_DOI",
                                     "priority_vi": "Điều chỉnh",
-                                    "title": f"Khơi rãnh thoát nước & giãn tưới chống {rot_obj} (đưa ẩm về {target_m_min:.0f}–{target_m_max:.0f}%)",
+                                    "title": f"Khơi rãnh thoát nước & giãn tưới chống {rot_obj} (đưa ẩm về {target_m_min_i}–{target_m_max_i}%)",
                                     "detail": (
                                         f"{crop_vi} kỵ úng trong khi độ ẩm {moisture:.1f}% vượt sức chứa ẩm FC ({fc:.1f}%) trên nền {usda_vi.lower()}. "
                                         f"Khơi thông rãnh thoát nước và giãn nhịp tưới để chống {rot_obj}."
@@ -611,7 +622,7 @@ class StageAgronomyAnalyzer:
                                     "category": "water_salinity",
                                     "priority": "THEO_DOI",
                                     "priority_vi": "Điều chỉnh",
-                                    "title": f"Giãn tưới & kiểm tra thoát nước đưa ẩm về {target_m_min:.0f}–{target_m_max:.0f}%",
+                                    "title": f"Giãn tưới & kiểm tra thoát nước đưa ẩm về {target_m_min_i}–{target_m_max_i}%",
                                     "detail": (
                                         f"Độ ẩm {moisture:.1f}% vượt sức chứa ẩm FC ({fc:.1f}%) trên nền {usda_vi.lower()}. "
                                         f"Giãn nhịp tưới và khơi rãnh thoát nước phòng nấm Phytophthora cho {crop_vi}."
@@ -621,7 +632,7 @@ class StageAgronomyAnalyzer:
         else:
             m_status = "OPTIMAL"
             m_note = (
-                f"Độ ẩm {moisture:.1f}% ({paw_pct_int}% AWC) nằm gọn trong dải tối ưu {target_m_min:.0f}–{target_m_max:.0f}% "
+                f"Độ ẩm {moisture:.1f}% ({paw_pct_int}% AWC) nằm gọn trong dải tối ưu {target_m_min_i}–{target_m_max_i}% "
                 f"trên nền {usda_vi.lower()}."
             )
 
@@ -630,6 +641,16 @@ class StageAgronomyAnalyzer:
             if (is_flooded_paddy and allow_sat and moisture >= fc)
             else f"{moisture:.1f}% ({paw_pct_int}% AWC)"
         )
+        if moisture < wp:
+            moisture_condition = "DROUGHT_BELOW_WP"
+        elif moisture < target_m_min:
+            moisture_condition = "DEFICIT"
+        elif is_flooded_paddy and allow_sat and fc <= moisture <= 95.0:
+            moisture_condition = "SATURATED_EXPECTED"
+        elif moisture > target_m_max:
+            moisture_condition = "WATERLOGGED_RISK" if m_status == "RISK" else "EXCESS_WET"
+        else:
+            moisture_condition = "OPTIMAL"
         checks.append(
             {
                 "key": "moisture_paw",
@@ -645,6 +666,7 @@ class StageAgronomyAnalyzer:
         # 2. Độ chua pH theo ngưỡng riêng của cây
         if ph < ph_min - 0.6 or ph > ph_max + 0.6:
             ph_status = "RISK"
+            ph_condition = "ACID_RISK" if ph < ph_min else "ALKALINE_RISK"
             penalties += 22.0
             ph_note = (
                 f"pH {ph:.2f} lệch sâu khỏi dải thích hợp của {crop_vi} ({ph_min:.1f}–{ph_max:.1f}), làm khóa dinh dưỡng rễ."
@@ -652,6 +674,7 @@ class StageAgronomyAnalyzer:
             warnings.append(f"pH {ph:.2f} ngoài ngưỡng chịu đựng của {crop_vi} ({ph_min:.1f}–{ph_max:.1f}).")
         elif ph < ph_min or ph > ph_max:
             ph_status = "WARNING"
+            ph_condition = "ACID_WARNING" if ph < ph_min else "ALKALINE_WARNING"
             penalties += 10.0
             direction_vi = "chua hơn" if ph < ph_min else "kiềm hơn"
             ph_note = f"pH {ph:.2f} hơi {direction_vi} dải lý tưởng ({ph_min:.1f}–{ph_max:.1f}) của {crop_vi}."
@@ -670,6 +693,7 @@ class StageAgronomyAnalyzer:
                 )
         else:
             ph_status = "OPTIMAL"
+            ph_condition = "OPTIMAL"
             ph_note = f"pH {ph:.2f} tối ưu cho bộ rễ {crop_vi} hấp thu khoáng chất."
 
         checks.append(
@@ -687,6 +711,7 @@ class StageAgronomyAnalyzer:
         # 3. Độ mặn / tổng muối hòa tan EC (tỉ lệ phạt theo FAO 29 + chọn phác đồ theo Crop Traits)
         if ec >= ec_max:
             ec_status = "RISK"
+            ec_condition = "SALINE_RISK"
             ec_ratio = ec / max(ec_max, 500.0)
             penalties += min(44.0, round_half_up(26.0 + max(0.0, ec_ratio - 1.0) * 18.0, 1))
             sal_iv = self.select_intervention("salinity_flush", traits)
@@ -713,6 +738,7 @@ class StageAgronomyAnalyzer:
                 )
         elif ec >= ec_warn or (not is_flooded_paddy and ec > 1700.0):
             ec_status = "WARNING"
+            ec_condition = "SALINE_WARNING"
             penalties += 12.0
             sal_iv = self.select_intervention("salinity_flush", traits)
             ec_note = (
@@ -737,10 +763,12 @@ class StageAgronomyAnalyzer:
                 )
         elif 0 < ec < 200.0 and stage in ("vegetative", "fruiting"):
             ec_status = "WARNING"
+            ec_condition = "LOW_MINERAL_DISSOLVED"
             penalties += 8.0
             ec_note = f"EC thấp ({ec:.0f} µS/cm) cho thấy dung dịch đất nghèo ion dinh dưỡng trong giai đoạn cần lực."
         else:
             ec_status = "OPTIMAL"
+            ec_condition = "LOW_MINERAL_DISSOLVED" if 0 < ec < 200.0 else "OPTIMAL"
             ec_note = f"EC = {ec:.0f} µS/cm nằm trong dải an toàn (< {ec_warn:.0f} µS/cm) cho giai đoạn {stage_vi.lower()}."
 
         checks.append(
@@ -764,8 +792,9 @@ class StageAgronomyAnalyzer:
         )
         if t_dev >= 4.0:
             t_status = "RISK"
-            penalties += 22.0
             is_hot = temperature > t_max
+            thermal_condition = "HEAT_RISK" if is_hot else "COLD_RISK"
+            penalties += 22.0
             th_iv = self.select_intervention("thermal_heat" if is_hot else "thermal_cold", traits)
             t_note = (
                 f"Nhiệt độ đất {temperature:.1f}°C vượt ngưỡng chịu đựng ({t_min:.0f}–{t_max:.0f}°C) của {crop_vi}{grain_booting_note}."
@@ -794,8 +823,9 @@ class StageAgronomyAnalyzer:
                 )
         elif t_dev > 0.0:
             t_status = "WARNING"
-            penalties += 12.0
             is_hot = temperature > t_max
+            thermal_condition = "HEAT_WARNING" if is_hot else "COLD_WARNING"
+            penalties += 12.0
             th_iv = self.select_intervention("thermal_heat" if is_hot else "thermal_cold", traits)
             dir_vi = "cao hơn" if is_hot else "thấp hơn"
             t_note = (
@@ -820,6 +850,7 @@ class StageAgronomyAnalyzer:
                 )
         else:
             t_status = "OPTIMAL"
+            thermal_condition = "OPTIMAL"
             t_note = f"Nhiệt độ đất {temperature:.1f}°C thuận lợi cho rễ {crop_vi} hô hấp và hút khoáng."
 
         checks.append(
@@ -899,6 +930,11 @@ class StageAgronomyAnalyzer:
                 npk_note = str(npk_lock_reason_vi)
                 npk_label_vi = "Định hướng dinh dưỡng (EC & nền hữu cơ)"
 
+            locked_target_text = (
+                f"Tạm khóa bón phân NPK vô cơ cho tới khi {' và '.join(lock_target_short)}"
+                if lock_target_short
+                else "Tạm khóa bón phân NPK vô cơ cho tới khi khắc phục sự cố đất"
+            )
             checks.append(
                 {
                     "key": "npk_balance",
@@ -906,7 +942,7 @@ class StageAgronomyAnalyzer:
                     "status": "RISK",
                     "status_vi": "Tạm khóa NPK",
                     "current_text": npk_current_text,
-                    "target_text": "Tạm khóa bón phân NPK vô cơ cho tới khi xử lý xong pH/EC",
+                    "target_text": locked_target_text,
                     "note_vi": npk_note,
                 }
             )
@@ -1186,15 +1222,46 @@ class StageAgronomyAnalyzer:
             else None
         )
 
-        failed_metrics = [
-            {
-                "key": c["key"],
-                "label_vi": _FAILED_METRIC_LABELS_VI.get(c["key"], c["label_vi"]),
-                "status": c["status"],
-            }
-            for c in checks
-            if c["status"] in ("WARNING", "RISK")
-        ]
+        failed_metrics = []
+        for c in checks:
+            if c["status"] in ("WARNING", "RISK"):
+                if c["key"] == "ec" and ec_condition == "LOW_MINERAL_DISSOLVED":
+                    metric_label_vi = "dinh dưỡng khoáng hòa tan thấp"
+                else:
+                    metric_label_vi = _FAILED_METRIC_LABELS_VI.get(c["key"], c["label_vi"])
+                failed_metrics.append(
+                    {
+                        "key": c["key"],
+                        "label_vi": metric_label_vi,
+                        "status": c["status"],
+                    }
+                )
+
+        sqi_f = _to_finite(hyd.get("sqi_score"))
+        env_ctx = hyd.get("env_context") or {}
+        ec_stress_cutoff = min(1500.0, ec_max)
+        if ec >= ec_stress_cutoff or moisture < wp:
+            soil_fertility_state = "STRESS_DEGRADED"
+        elif sqi_f is not None and sqi_f < 45.0:
+            soil_fertility_state = "LOW_SQI_POOR"
+        elif 0 < ec < 250.0:
+            soil_fertility_state = "HIGH_SQI_LOW_EC"
+        elif sqi_f is not None and sqi_f >= 66.67:
+            soil_fertility_state = "GOOD"
+        else:
+            soil_fertility_state = "MODERATE"
+
+        diagnostic_facts = {
+            "ec_condition": ec_condition,
+            "moisture_condition": moisture_condition,
+            "ph_condition": ph_condition,
+            "thermal_condition": thermal_condition,
+            "npk_locked": npk_locked,
+            "npk_lock_reason_codes": npk_lock_reason_codes,
+            "soil_fertility_state": soil_fertility_state,
+            "soil_texture_source": str(env_ctx.get("texture_source") or "soilgrids_0p05"),
+            "soil_texture_override": env_ctx.get("soil_texture_override"),
+        }
 
         return {
             "analyzer_version": self.version,
@@ -1224,6 +1291,7 @@ class StageAgronomyAnalyzer:
             "npk_locked": npk_locked,
             "npk_lock_reason_vi": npk_lock_reason_vi,
             "failed_metrics": failed_metrics,
+            "diagnostic_facts": diagnostic_facts,
             "planting_year": int(planting_year) if planting_year is not None else None,
             "plant_age_years": plant_age_years,
             "days_since_planting": days_since_planting,
