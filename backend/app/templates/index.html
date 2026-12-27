@@ -22,7 +22,7 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
   <!-- Daylight Botanical Theme -->
-  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261219e">
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261227a">
 </head>
 <body>
 
@@ -601,6 +601,10 @@
                 <i class="fa-solid fa-chart-column" aria-hidden="true"></i>
                 <span>So sánh các vụ</span>
               </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-zone-delete" hidden style="color: var(--status-danger-ink, #991b1b); border-color: var(--status-danger-border, #fecaca);">
+                <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                <span>Xóa lô</span>
+              </button>
             </div>
           </div>
 
@@ -617,10 +621,6 @@
             <div>
               <label class="field-label" for="season-new-name">Tên vụ mùa</label>
               <input type="text" id="season-new-name" class="geo-input" maxlength="120" placeholder="Vd: Vụ Đông Xuân 2026" />
-            </div>
-            <div>
-              <label class="field-label" for="season-new-variety">Giống cây (tùy chọn)</label>
-              <input type="text" id="season-new-variety" class="geo-input" maxlength="100" placeholder="Vd: Ri6, ST25..." />
             </div>
             <div>
               <label class="field-label" for="season-new-planted">Ngày xuống giống</label>
@@ -2111,16 +2111,16 @@
     <span>FastAPI, PostgreSQL 16 và cảm biến Modbus RTU</span>
   </footer>
 
-  <script src="/static/js/core.js?v=20261219e"></script>
-  <script src="/static/js/farmer_labels.js?v=20261219e"></script>
-  <script src="/static/js/telemetry.js?v=20261219e"></script>
-  <script src="/static/js/ai.js?v=20261219e"></script>
-  <script src="/static/js/map.js?v=20261219e"></script>
-  <script src="/static/js/wifi.js?v=20261219e"></script>
-  <script src="/static/js/landing.js?v=20261219e"></script>
-  <script src="/static/js/firebase_phone.js?v=20261219e"></script>
-  <script src="/static/js/auth.js?v=20261219e"></script>
-  <script src="/static/js/admin_confirm.js?v=20261219e"></script>
-  <script src="/static/js/admin.js?v=20261219e"></script>
+  <script src="/static/js/core.js?v=20261227a"></script>
+  <script src="/static/js/farmer_labels.js?v=20261227a"></script>
+  <script src="/static/js/telemetry.js?v=20261227a"></script>
+  <script src="/static/js/ai.js?v=20261227a"></script>
+  <script src="/static/js/map.js?v=20261227a"></script>
+  <script src="/static/js/wifi.js?v=20261227a"></script>
+  <script src="/static/js/landing.js?v=20261227a"></script>
+  <script src="/static/js/firebase_phone.js?v=20261227a"></script>
+  <script src="/static/js/auth.js?v=20261227a"></script>
+  <script src="/static/js/admin_confirm.js?v=20261227a"></script>
+  <script src="/static/js/admin.js?v=20261227a"></script>
 </body>
 </html>

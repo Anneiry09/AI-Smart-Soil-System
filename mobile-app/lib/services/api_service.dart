@@ -1137,6 +1137,18 @@ class ApiService {
     return FarmZoneItem.fromJson(map);
   }
 
+  static Future<void> deleteZone(int zoneId) async {
+    final res = await _authorizedRequest(
+      (root, headers) => _client.delete(
+        Uri.parse('$root/farms/zones/$zoneId'),
+        headers: headers,
+      ),
+    );
+    if (res.statusCode != 200 && res.statusCode != 204) {
+      throw Exception(_extractError(res, 'Không thể xóa lô vườn'));
+    }
+  }
+
   static Future<List<SoilData>> fetchUnpinnedMedians({
     String? deviceId,
     int limit = 20,

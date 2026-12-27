@@ -288,7 +288,7 @@ void main() {
       await tester.tap(find.text('Thiết bị'));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('Máy đo Sầu Riêng A'), findsOneWidget);
+      expect(find.textContaining('Máy đo Sầu Riêng A'), findsWidgets);
       expect(find.textContaining('Lô Sầu Riêng Bắc'), findsWidgets);
       expect(find.text('Đo BLE'), findsOneWidget);
     },

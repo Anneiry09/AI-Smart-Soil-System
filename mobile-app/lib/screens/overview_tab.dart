@@ -18,6 +18,7 @@ class OverviewTab extends StatelessWidget {
   final bool isLoading;
   final String? errorMessage;
   final bool isAutoRefresh;
+  final bool? isDeviceOnline;
   final bool hasActiveDevice;
   final bool hasHistoricalData;
   final VoidCallback? onPairDevice;
@@ -43,6 +44,7 @@ class OverviewTab extends StatelessWidget {
     required this.isLoading,
     required this.errorMessage,
     required this.isAutoRefresh,
+    this.isDeviceOnline,
     this.hasActiveDevice = true,
     this.hasHistoricalData = false,
     this.onPairDevice,
@@ -363,7 +365,7 @@ class OverviewTab extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 12),
-          ] else if (!data.isOnline) ...[
+          ] else if (!(isDeviceOnline ?? data.isOnline)) ...[
             _AlertBanner(
               tone: StatusTone.warning,
               icon: Icons.info_outline_rounded,
@@ -380,94 +382,34 @@ class OverviewTab extends StatelessWidget {
             const SizedBox(height: 12),
           ],
 
-          // Dải ngữ cảnh lô vườn & thời gian đo gần nhất (bỏ mã kỹ thuật rườm rà)
+          // Dải thông tin chỉ đọc: tên lô đang xem & thời gian đo gần nhất (quản lý lô đã gom sang tab Bản đồ)
           SurfaceCard(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
             radius: 14,
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        activeZone != null
-                            ? activeZone!.pillLabel
-                            : 'Đất vườn thực tế',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.inkPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        'Đo gần nhất: ${timeFormat.format(data.createdAt)}',
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          color: AppColors.inkSecondary,
-                          fontFeatures: AppTheme.tabularFigures,
-                        ),
-                      ),
-                    ],
+                Text(
+                  activeZone != null
+                      ? 'Lô đang xem: ${activeZone!.pillLabel}'
+                      : 'Đất vườn thực tế',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.inkPrimary,
                   ),
                 ),
-                if (activeZone != null && onManageSeasons != null) ...[
-                  const SizedBox(width: 6),
-                  TextButton(
-                    key: const Key('overview-manage-season-btn'),
-                    style: TextButton.styleFrom(
-                      backgroundColor: AppColors.infoBg,
-                      foregroundColor: AppColors.infoInk,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      minimumSize: const Size(0, 34),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: onManageSeasons,
-                    child: Text(
-                      activeZone!.activeSeason != null
-                          ? 'Vụ & GĐ'
-                          : 'Mở vụ',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+                const SizedBox(height: 3),
+                Text(
+                  'Đo gần nhất: ${timeFormat.format(data.createdAt)}',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: AppColors.inkSecondary,
+                    fontFeatures: AppTheme.tabularFigures,
                   ),
-                ],
-                if (activeZone != null && onEditZoneCrop != null) ...[
-                  const SizedBox(width: 6),
-                  TextButton(
-                    key: const Key('overview-change-crop-btn'),
-                    style: TextButton.styleFrom(
-                      backgroundColor: AppColors.optimalBg,
-                      foregroundColor: AppColors.botanical,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      minimumSize: const Size(0, 34),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: onEditZoneCrop,
-                    child: const Text(
-                      'Đổi cây',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ],
             ),
           ),
@@ -541,43 +483,13 @@ class OverviewTab extends StatelessWidget {
                 onQuickTransitionStage: onQuickTransitionStage,
               ),
               const SizedBox(height: 14),
-            ] else if (displayedAi != null &&
-                !displayedAi.isHardwareError &&
-                !isGeminiMode &&
-                activeZone != null &&
-                activeZone!.cropType != null &&
-                onManageSeasons != null) ...[
-              SurfaceCard(
-                padding: const EdgeInsets.all(12),
-                accentBorderLeft: AppColors.botanical,
-                child: Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'Thiết lập vụ mùa & giai đoạn sinh trưởng để AI chấm độ ẩm theo FC/WP và gợi ý chăm sóc sát thực tế hơn.',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: AppColors.inkSecondary,
-                          height: 1.35,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    TextButton(
-                      onPressed: onManageSeasons,
-                      child: const Text('Mở vụ'),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
             ],
             if (displayedAi != null &&
                 !displayedAi.isHardwareError &&
                 displayedAi.targetCropEvaluation != null) ...[
               _TargetCropAiCard(
                 evaluation: displayedAi.targetCropEvaluation!,
-                onChangeCrop: onEditZoneCrop,
+                onChangeCrop: null,
               ),
               const SizedBox(height: 14),
             ] else if (displayedAi != null &&
@@ -588,10 +500,10 @@ class OverviewTab extends StatelessWidget {
               SurfaceCard(
                 padding: const EdgeInsets.all(14),
                 accentBorderLeft: AppColors.water,
-                child: Column(
+                child: const Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'Đất trống — AI gợi ý cây phù hợp',
                       style: TextStyle(
                         fontSize: 13,
@@ -599,22 +511,15 @@ class OverviewTab extends StatelessWidget {
                         color: AppColors.infoInk,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Lô này chưa gắn loại cây trồng. Xem gợi ý cây phù hợp ở phần AI bên dưới hoặc gắn loại cây bạn định trồng.',
+                    SizedBox(height: 4),
+                    Text(
+                      'Lô này chưa gắn loại cây trồng. Xem gợi ý cây phù hợp ở phần AI bên dưới hoặc quản lý lô trong mục Bản đồ.',
                       style: TextStyle(
                         fontSize: 13,
                         height: 1.35,
                         color: AppColors.inkSecondary,
                       ),
                     ),
-                    if (onEditZoneCrop != null) ...[
-                      const SizedBox(height: 10),
-                      OutlinedButton(
-                        onPressed: onEditZoneCrop,
-                        child: const Text('Gắn loại cây cho lô này'),
-                      ),
-                    ],
                   ],
                 ),
               ),

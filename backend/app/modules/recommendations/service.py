@@ -172,8 +172,10 @@ def compute_ai_evaluation_for_device(
     db: Session,
     device_id: str,
     owner_user_id: Optional[int] = None,
+    zone_id: Optional[int] = None,
+    telemetry_id: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Tính toán trung vị 3-5 mẫu hợp lệ gần nhất và chạy SoilAIEvaluator (chế độ chỉ đọc)."""
+    """Chấm AI trực tiếp trên bản ghi trung vị đất thực địa hợp lệ mới nhất (chế độ chỉ đọc)."""
     query = db.query(TelemetryRecord).filter(
         TelemetryRecord.device_id == device_id,
         TelemetryRecord.is_field_soil.is_(True),
@@ -181,6 +183,10 @@ def compute_ai_evaluation_for_device(
     )
     if owner_user_id is not None:
         query = query.filter(TelemetryRecord.owner_user_id == owner_user_id)
+    if telemetry_id is not None:
+        query = query.filter(TelemetryRecord.id == telemetry_id)
+    elif zone_id is not None:
+        query = query.filter(TelemetryRecord.zone_id == zone_id)
 
     recent_records = (
         query.order_by(desc(TelemetryRecord.created_at), desc(TelemetryRecord.id))
@@ -190,7 +196,8 @@ def compute_ai_evaluation_for_device(
     if not recent_records:
         return None
 
-    valid_records: List[TelemetryRecord] = []
+    latest_valid: Optional[TelemetryRecord] = None
+    latest_vals: Optional[Dict[str, float]] = None
     for r in recent_records:
         vals = _extract_metric_values(r)
         err = SoilAIEvaluator.check_hardware_error(
@@ -203,14 +210,13 @@ def compute_ai_evaluation_for_device(
             k=vals["potassium"],
         )
         if err is None and r.data_quality == "VALID":
-            valid_records.append(r)
-            if len(valid_records) >= 5:
-                break
+            latest_valid = r
+            latest_vals = vals
+            break
 
-    if not valid_records:
+    if latest_valid is None or latest_vals is None:
         return None
 
-    latest_valid = valid_records[0]
     if latest_valid.latitude is not None and latest_valid.longitude is not None:
         lat, lon = float(latest_valid.latitude), float(latest_valid.longitude)
     else:
@@ -218,21 +224,20 @@ def compute_ai_evaluation_for_device(
     weather = get_weather_by_coords(lat, lon)
     raw_samples = _load_raw_batch_samples(db, latest_valid.id)
 
-    extracted = [_extract_metric_values(r) for r in valid_records]
-    m_med = float(np.median([v["moisture"] for v in extracted]))
-    t_med = float(np.median([v["temperature"] for v in extracted]))
-    ec_med = float(np.median([v["ec"] for v in extracted]))
-    ph_med = float(np.median([v["ph"] for v in extracted]))
-    n_med = float(np.median([v["nitrogen"] for v in extracted]))
-    p_med = float(np.median([v["phosphorus"] for v in extracted]))
-    k_med = float(np.median([v["potassium"] for v in extracted]))
+    m_med = latest_vals["moisture"]
+    t_med = latest_vals["temperature"]
+    ec_med = latest_vals["ec"]
+    ph_med = latest_vals["ph"]
+    n_med = latest_vals["nitrogen"]
+    p_med = latest_vals["phosphorus"]
+    k_med = latest_vals["potassium"]
 
-    sample_count = len(valid_records)
+    sample_count = int(latest_valid.sample_count or 1)
     analysis_meta = {
         "device_id": device_id,
         "sample_count": sample_count,
         "analyzed_at": datetime.now(timezone.utc).isoformat(),
-        "aggregation": f"median_of_{sample_count}_valid_samples",
+        "aggregation": "latest_median_batch",
         "weather_source": weather.get("source", "open-meteo-live"),
     }
 
@@ -291,7 +296,7 @@ def compute_ai_evaluation_for_device(
     )
 
     return {
-        "telemetry_id": valid_records[0].id,
+        "telemetry_id": latest_valid.id,
         "season_id": active_season.id if active_season is not None else None,
         "growth_stage": growth_stage,
         "sample_count": sample_count,
@@ -336,6 +341,7 @@ def run_and_persist_ai_evaluation(
                 db,
                 device_id,
                 owner_user_id=effective_owner_id,
+                telemetry_id=telemetry_id,
             )
             if not computed:
                 return

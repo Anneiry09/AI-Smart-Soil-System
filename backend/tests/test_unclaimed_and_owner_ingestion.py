@@ -585,7 +585,7 @@ class TestOwnerStampingAndAiMedianIsolation:
         assert all(b.owner_user_id == uid_a for b in batches_a)
         assert all(t.owner_user_id == uid_a for t in tels_a)
         assert all(e.owner_user_id == uid_a for e in evals_a)
-        assert evals_a[-1].payload_snapshot["sample_count"] == 3
+        assert evals_a[-1].payload_snapshot["sample_count"] == 10
         assert evals_a[-1].payload_snapshot["telemetry"]["moisture"] == 70.0
         assert evals_a[-1].payload_snapshot["telemetry"]["ph"] == 6.8
 
@@ -670,19 +670,19 @@ class TestOwnerStampingAndAiMedianIsolation:
         assert len(evals_b) == 1
 
         snap_b = evals_b[0].payload_snapshot
-        assert snap_b["sample_count"] == 1
+        assert snap_b["sample_count"] == 10
         assert snap_b["telemetry"]["moisture"] == 38.0
         assert snap_b["telemetry"]["ph"] == 5.2
 
-        # Direct call to compute_ai_evaluation_for_device also isolates User A (3 samples, 70%) vs User B (1 sample, 38%)
+        # Direct call to compute_ai_evaluation_for_device also isolates User A (70%) vs User B (38%)
         comp_a = compute_ai_evaluation_for_device(db_session, "ESP32_SOIL_01", owner_user_id=uid_a)
         comp_b = compute_ai_evaluation_for_device(db_session, "ESP32_SOIL_01", owner_user_id=uid_b)
-        assert comp_a is not None and comp_a["sample_count"] == 3
+        assert comp_a is not None and comp_a["sample_count"] == 10
         assert comp_a["telemetry"]["moisture"] == 70.0
-        assert comp_b is not None and comp_b["sample_count"] == 1
+        assert comp_b is not None and comp_b["sample_count"] == 10
         assert comp_b["telemetry"]["moisture"] == 38.0
 
-        # Direct POST /api/v1/telemetry/ under User B also stamps owner_user_id == uid_b and increments B's AI median to 2
+        # Direct POST /api/v1/telemetry/ under User B also stamps owner_user_id == uid_b and evaluates the exact latest reading (40.0%)
         direct_b = client.post(
             "/api/v1/telemetry/",
             json=_valid_telemetry_payload("ESP32_SOIL_01", moisture=40.0, ph=5.4),
@@ -698,8 +698,8 @@ class TestOwnerStampingAndAiMedianIsolation:
             .first()
         )
         assert eval_b2 is not None and eval_b2.owner_user_id == uid_b
-        assert eval_b2.payload_snapshot["sample_count"] == 2
-        assert eval_b2.payload_snapshot["telemetry"]["moisture"] == 39.0
+        assert eval_b2.payload_snapshot["sample_count"] == 1
+        assert eval_b2.payload_snapshot["telemetry"]["moisture"] == 40.0
 
     def test_continuous_mode_multi_batch_and_ready_duplicate_respect_owner_user_id(
         self, client, db_session

@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_soil_app/models/ai_recommendation.dart';
+import 'package:smart_soil_app/models/soil_data.dart';
+import 'package:smart_soil_app/models/zone_map_summary.dart';
+import 'package:smart_soil_app/screens/overview_tab.dart';
+import 'package:smart_soil_app/screens/soil_map_screen.dart';
 import 'package:smart_soil_app/widgets/ai_comparison_card.dart';
 import 'package:smart_soil_app/widgets/ai_provider_switcher.dart';
 
@@ -172,5 +176,82 @@ void main() {
     expect(btn, findsOneWidget);
     await tester.tap(btn);
     expect(retried, isTrue);
+  });
+
+  testWidgets('OverviewTab respects heartbeat isDeviceOnline instead of old measurement timestamp', (
+    tester,
+  ) async {
+    final oldMeasurement = SoilData(
+      id: 1,
+      deviceId: 'ESP32_SOIL_01',
+      moisture: 19.1,
+      temperature: 30.9,
+      ec: 120,
+      ph: 5.9,
+      nitrogen: 10,
+      phosphorus: 10,
+      potassium: 30,
+      createdAt: DateTime.now().subtract(const Duration(minutes: 10)),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: OverviewTab(
+            latestData: oldMeasurement,
+            aiRecommendation: _makeDualAi(),
+            isLoading: false,
+            errorMessage: null,
+            isAutoRefresh: true,
+            isDeviceOnline: true,
+            completedActionKeys: const {},
+            onToggleActionStep: (_) {},
+            onRefresh: () async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('ESP32 đang ngoại tuyến'), findsNothing);
+  });
+
+  testWidgets('SoilMapScreen switches to Zones sub-tab with zone cards and delete button', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SoilMapScreen(
+            embeddedInTab: true,
+            autoLoadOnInit: false,
+            enableTileLayer: false,
+            selectedZoneId: 1,
+            cachedZones: [
+              FarmZoneItem(
+                id: 1,
+                farmId: 1,
+                farmName: 'Vườn chính',
+                name: 'Lô sóng thần',
+                cropType: null,
+                soilType: 'loamy_sand',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('map-subtab-map')), findsOneWidget);
+    expect(find.byKey(const Key('map-subtab-zones')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('map-subtab-zones')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Lô sóng thần'), findsOneWidget);
+    expect(find.textContaining('Đất cát pha thịt'), findsOneWidget);
+    expect(find.byKey(const Key('zone-card-delete-1')), findsOneWidget);
+    expect(find.byKey(const Key('zone-card-season-1')), findsOneWidget);
   });
 }

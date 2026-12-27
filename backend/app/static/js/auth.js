@@ -409,6 +409,9 @@
     if (SD.telemetry && typeof SD.telemetry.resetState === 'function') {
       SD.telemetry.resetState();
     }
+    if (SD.ai && typeof SD.ai.resetState === 'function') {
+      SD.ai.resetState();
+    }
     if (SD.map && typeof SD.map.resetState === 'function') {
       SD.map.resetState();
     }

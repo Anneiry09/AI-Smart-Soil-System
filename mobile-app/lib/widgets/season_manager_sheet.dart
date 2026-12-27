@@ -49,10 +49,9 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
   SeasonCompareReport? _compare;
 
   // Form mở vụ mới
-  String _newCropId = 'durian';
+  String? _newCropId;
   String _newStage = 'seedling';
   final _nameCtrl = TextEditingController();
-  final _varietyCtrl = TextEditingController();
   DateTime? _plantedAt;
 
   // Form kết thúc vụ
@@ -71,10 +70,7 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
   void initState() {
     super.initState();
     _tabCtrl = TabController(length: 2, vsync: this);
-    final knownCrop = CropCatalog.normalizeKnownCropId(widget.zone.cropType);
-    if (knownCrop != null) {
-      _newCropId = knownCrop;
-    }
+    _newCropId = CropCatalog.normalizeKnownCropId(widget.zone.cropType);
     _loadAll();
   }
 
@@ -82,7 +78,6 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
   void dispose() {
     _tabCtrl.dispose();
     _nameCtrl.dispose();
-    _varietyCtrl.dispose();
     _yieldCtrl.dispose();
     _completeNoteCtrl.dispose();
     super.dispose();
@@ -114,6 +109,11 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
   }
 
   Future<void> _handleStartSeason() async {
+    final chosenCropId = _newCropId;
+    if (chosenCropId == null || chosenCropId.isEmpty) {
+      setState(() => _error = 'Vui lòng chọn loại cây trồng trước khi bắt đầu vụ mùa.');
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -121,17 +121,15 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
     try {
       await ApiService.startCropSeason(
         zoneId: widget.zone.id,
-        cropId: _newCropId,
+        cropId: chosenCropId,
         seasonName: _nameCtrl.text.trim().isEmpty ? null : _nameCtrl.text.trim(),
-        variety:
-            _varietyCtrl.text.trim().isEmpty ? null : _varietyCtrl.text.trim(),
+        variety: null,
         currentStage: _newStage,
         plantedAt: _plantedAt,
         closeExisting: _activeSeason != null,
       );
       _didMutate = true;
       _nameCtrl.clear();
-      _varietyCtrl.clear();
       _plantedAt = null;
       await _loadAll();
     } catch (e) {
@@ -331,6 +329,8 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
     final dateFmt = DateFormat('dd/MM/yyyy');
 
     if (active == null) {
+      final isEmptyLand =
+          CropCatalog.normalizeKnownCropId(widget.zone.cropType) == null;
       final cropOptions = CropCatalog.allOptions
           .where((o) => o.cropId != null)
           .toList(growable: false);
@@ -345,9 +345,11 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: AppColors.infoBorder),
               ),
-              child: const Text(
-                'Lô này chưa mở vụ mùa theo dõi. Tạo vụ mới để AI tự động đối chiếu ẩm (FC/WP), pH, EC và NPK theo đúng từng giai đoạn cây trồng.',
-                style: TextStyle(
+              child: Text(
+                isEmptyLand
+                    ? 'Lô này đang là Đất trống — chỉ cần chọn cây và mở vụ khi bạn bắt đầu trồng một loại cây cụ thể.'
+                    : 'Lô này chưa mở vụ mùa theo dõi. Tạo vụ mới để AI tự động đối chiếu ẩm (FC/WP), pH, EC theo đúng từng giai đoạn cây trồng.',
+                style: const TextStyle(
                   fontSize: 12.5,
                   color: AppColors.infoInk,
                   height: 1.4,
@@ -355,14 +357,15 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
               ),
             ),
             const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
+            DropdownButtonFormField<String?>(
               key: const Key('season-new-crop-dropdown'),
               initialValue: _newCropId,
               isExpanded: true,
+              hint: const Text('-- Chọn loại cây để mở vụ --'),
               decoration: const InputDecoration(labelText: 'Loại cây trồng'),
               items: cropOptions
                   .map(
-                    (o) => DropdownMenuItem<String>(
+                    (o) => DropdownMenuItem<String?>(
                       value: o.cropId!,
                       child: Text(o.nameVi),
                     ),
@@ -370,9 +373,7 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
                   .toList(),
               onChanged: _busy
                   ? null
-                  : (v) {
-                      if (v != null) setState(() => _newCropId = v);
-                    },
+                  : (v) => setState(() => _newCropId = v),
             ),
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
@@ -405,15 +406,6 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
               ),
             ),
             const SizedBox(height: 10),
-            TextField(
-              controller: _varietyCtrl,
-              enabled: !_busy,
-              decoration: const InputDecoration(
-                labelText: 'Giống cây (tùy chọn)',
-                hintText: 'Ví dụ: Ri6, ST25, TR4...',
-              ),
-            ),
-            const SizedBox(height: 10),
             OutlinedButton.icon(
               onPressed: _busy ? null : _pickPlantedDate,
               icon: const Icon(Icons.calendar_today_outlined, size: 17),
@@ -431,7 +423,7 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
                 foregroundColor: Colors.white,
                 minimumSize: const Size(double.infinity, 48),
               ),
-              onPressed: _busy ? null : _handleStartSeason,
+              onPressed: (_busy || _newCropId == null) ? null : _handleStartSeason,
               icon: const Icon(Icons.play_arrow_rounded),
               label: Text(_busy ? 'Đang tạo vụ...' : 'Bắt đầu theo dõi vụ mùa'),
             ),

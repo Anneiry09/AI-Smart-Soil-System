@@ -22,7 +22,6 @@ import '../widgets/app_toast.dart';
 import '../widgets/offline_ble_sheet.dart';
 import '../widgets/offline_queue_sheet.dart';
 import '../widgets/pin_confirmation_sheet.dart';
-import '../widgets/season_manager_sheet.dart';
 import '../widgets/unified_measure_dock.dart';
 import '../widgets/zone_picker_sheet.dart';
 import 'control_tab.dart';
@@ -637,6 +636,23 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     final userId = widget.currentUser?.id;
     if (userId != null) {
       unawaited(_offlineStore.saveSelectedZoneId(userId, zone.id));
+    }
+    if (widget.enableAutoFetch && !_isOfflineMode) {
+      unawaited(_loadData(silent: true));
+    }
+  }
+
+  void _handleZoneDeleted(int deletedZoneId) {
+    setState(() {
+      _zones = _zones.where((z) => z.id != deletedZoneId).toList();
+      if (_selectedZoneId == deletedZoneId) {
+        _selectedZoneId = _zones.isNotEmpty ? _zones.first.id : null;
+      }
+      _mapRefreshToken++;
+    });
+    final userId = widget.currentUser?.id;
+    if (userId != null) {
+      unawaited(_offlineStore.saveSelectedZoneId(userId, _selectedZoneId));
     }
     if (widget.enableAutoFetch && !_isOfflineMode) {
       unawaited(_loadData(silent: true));
@@ -2103,77 +2119,30 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             border: Border(bottom: BorderSide(color: AppColors.border)),
           ),
           child: AppBar(
-            titleSpacing: 12,
-            title: Builder(
-              builder: (_) {
-                final activeZ = _activeZone;
-                final hasZone = activeZ != null;
-                final accent =
-                    hasZone ? zoneAccentColor(activeZ.id) : AppColors.warningDot;
-                return Align(
-                  alignment: Alignment.centerLeft,
-                  child: Material(
-                    color: hasZone ? AppColors.optimalBg : AppColors.warningBg,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(999),
-                      side: BorderSide(
-                        color: hasZone
-                            ? AppColors.optimalBorder
-                            : AppColors.warningBorder,
-                      ),
-                    ),
-                    child: InkWell(
-                      key: const Key('top-zone-pill'),
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: () => _openZonePicker(requireForMeasure: false),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 9,
-                              height: 9,
-                              decoration: BoxDecoration(
-                                color: accent,
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: 7),
-                            Flexible(
-                              child: Text(
-                                hasZone
-                                    ? activeZ.pillLabel
-                                    : 'Chọn lô vườn',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: hasZone
-                                      ? AppColors.optimalInk
-                                      : AppColors.warningInk,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 3),
-                            Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 18,
-                              color: hasZone
-                                  ? AppColors.optimalInk
-                                  : AppColors.warningInk,
-                            ),
-                          ],
-                        ),
-                      ),
+            titleSpacing: 14,
+            title: Row(
+              children: [
+                const Icon(
+                  Icons.eco_rounded,
+                  color: AppColors.botanical,
+                  size: 22,
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    (_activeDevice != null && _activeDevice!.name.trim().isNotEmpty)
+                        ? _activeDevice!.name.trim()
+                        : 'AI Smart Soil',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.inkPrimary,
                     ),
                   ),
-                );
-              },
+                ),
+              ],
             ),
             actions: [
               StatusPill(
@@ -2224,6 +2193,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                   isLoading: _isLoading,
                   errorMessage: _errorMessage,
                   isAutoRefresh: _isAutoRefresh,
+                  isDeviceOnline: isOnline,
                   hasActiveDevice: hasDevice,
                   hasHistoricalData: _hasHistoricalData,
                   onPairDevice: _openClaimScreen,
@@ -2240,70 +2210,6 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                       ? _handleRetryGeminiAnalysis
                       : null,
                   isRetryingGemini: _isRetryingGemini,
-                  onManageSeasons: _activeZone == null || _isOfflineMode
-                      ? null
-                      : () async {
-                          final z = _activeZone;
-                          if (z == null) return;
-                          final changed = await showSeasonManagerSheet(
-                            context,
-                            zone: z,
-                          );
-                          if (changed == true && mounted) {
-                            await _loadData();
-                          }
-                        },
-                  onQuickTransitionStage:
-                      _activeZone == null ||
-                              _activeZone!.activeSeason == null ||
-                              _isOfflineMode
-                          ? null
-                          : (newStage) async {
-                              final z = _activeZone;
-                              final season = z?.activeSeason;
-                              if (z == null || season == null) return;
-                              try {
-                                await ApiService.transitionSeasonStage(
-                                  zoneId: z.id,
-                                  seasonId: season.id,
-                                  stage: newStage,
-                                );
-                                if (context.mounted) {
-                                  AppToast.show(
-                                    context,
-                                    'Đã chuyển giai đoạn và cập nhật phân tích AI.',
-                                    tone: AppToastTone.success,
-                                  );
-                                  await _loadData();
-                                }
-                              } catch (e) {
-                                if (context.mounted) {
-                                  AppToast.show(
-                                    context,
-                                    ApiService.friendlyErrorMessage(e),
-                                    tone: AppToastTone.error,
-                                  );
-                                }
-                              }
-                            },
-                  onEditZoneCrop: _activeZone == null || _isOfflineMode
-                      ? null
-                      : () async {
-                          final z = _activeZone;
-                          if (z == null) return;
-                          final updated = await showEditZoneCropSheet(
-                            context,
-                            zone: z,
-                          );
-                          if (updated != null && context.mounted) {
-                            _upsertZoneInState(updated);
-                            AppToast.show(
-                              context,
-                              'Đã cập nhật: ${updated.pillLabel}',
-                              tone: AppToastTone.success,
-                            );
-                          }
-                        },
                 ),
                 ControlTab(
                   hasActiveDevice: hasDevice,
@@ -2356,6 +2262,12 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                         pendingOfflineBatches: _unsyncedOfflineBatches,
                         onSurveyPointsLoaded: _handleSurveyPointsLoaded,
                         onZoneChanged: (val) => _selectZone(val),
+                        onZonesChanged: () {
+                          if (widget.enableAutoFetch && !_isOfflineMode) {
+                            unawaited(_loadData(silent: true));
+                          }
+                        },
+                        onZoneDeleted: _handleZoneDeleted,
                       )
                     : const SizedBox.shrink(),
                 HistoryTab(

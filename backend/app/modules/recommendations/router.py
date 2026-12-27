@@ -284,7 +284,13 @@ def get_recommendations_for_device(
         and device.owner_user_id == current_user.id
     )
     if currently_owns_device:
-        is_online = bool(age_seconds <= 60.0)
+        hb_online = False
+        if device.last_seen_at is not None:
+            ls = device.last_seen_at
+            if ls.tzinfo is None:
+                ls = ls.replace(tzinfo=timezone.utc)
+            hb_online = abs((now_dt - ls).total_seconds()) < 15.0
+        is_online = bool(hb_online or age_seconds <= 60.0)
         device_status = "ONLINE" if is_online else "OFFLINE"
     else:
         is_online = False
@@ -322,16 +328,26 @@ def get_recommendations_for_device(
             "ai_evaluation": latest_err,
         }
 
-    # Ưu tiên đọc snapshot đã được BackgroundTasks lưu vào ai_evaluations của đúng current_user
+    # Ưu tiên đọc đúng snapshot của latest_record (đảm bảo 100% đồng bộ giữa số đo thực tế, AI Nội bộ & Gemini)
     latest_eval = (
         db.query(AIEvaluation)
         .filter(
-            AIEvaluation.device_id == device_id,
+            AIEvaluation.telemetry_id == latest_record.id,
             AIEvaluation.owner_user_id == current_user.id,
         )
         .order_by(desc(AIEvaluation.created_at), desc(AIEvaluation.id))
         .first()
     )
+    if latest_eval is None and zone_id is None:
+        latest_eval = (
+            db.query(AIEvaluation)
+            .filter(
+                AIEvaluation.device_id == device_id,
+                AIEvaluation.owner_user_id == current_user.id,
+            )
+            .order_by(desc(AIEvaluation.created_at), desc(AIEvaluation.id))
+            .first()
+        )
     if latest_eval and latest_eval.payload_snapshot:
         snap = latest_eval.payload_snapshot
         snap_weather = snap.get("weather")
@@ -413,7 +429,11 @@ def get_recommendations_for_device(
 
     # Read-only fallback nếu chưa có snapshot nào trong DB
     computed = compute_ai_evaluation_for_device(
-        db, device_id, owner_user_id=current_user.id
+        db,
+        device_id,
+        owner_user_id=current_user.id,
+        zone_id=zone_id,
+        telemetry_id=latest_record.id,
     )
     if not computed:
         lat, lon = resolve_farm_coords(db, device_id, owner_user_id=current_user.id)

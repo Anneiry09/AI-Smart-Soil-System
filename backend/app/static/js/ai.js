@@ -53,6 +53,7 @@
   let cachedCrops = [];
   let selectedZoneId = null;
   let seasonControlsBound = false;
+  let sessionEpoch = 0;
 
   function formatAITime(rawTime) {
     if (!rawTime) return '--:--:--';
@@ -872,6 +873,7 @@
     const stageSel = document.getElementById('ai-stage-select');
     const btnApply = document.getElementById('btn-season-apply-stage');
     const btnComplete = document.getElementById('btn-season-complete');
+    const btnDeleteZone = document.getElementById('btn-zone-delete');
     if (zoneSel && selectedZoneId != null) {
       zoneSel.value = String(selectedZoneId);
     }
@@ -895,17 +897,22 @@
     }
     if (btnApply) btnApply.hidden = !active;
     if (btnComplete) btnComplete.hidden = !active;
+    if (btnDeleteZone) btnDeleteZone.hidden = !z;
   }
 
   async function loadSeasonMetadataAndZones() {
+    const myEpoch = sessionEpoch;
     try {
       const [zonesRes, stagesRes, cropsRes] = await Promise.all([
         SD.authFetch('/api/v1/farms/zones'),
         cachedStages.length ? Promise.resolve(null) : SD.authFetch('/api/v1/soil-ai/stages'),
         cachedCrops.length ? Promise.resolve(null) : SD.authFetch('/api/v1/soil-ai/crops'),
       ]);
+      if (myEpoch !== sessionEpoch) return;
       if (zonesRes && zonesRes.ok) {
-        cachedZones = await zonesRes.json();
+        const loadedZones = await zonesRes.json();
+        if (myEpoch !== sessionEpoch) return;
+        cachedZones = Array.isArray(loadedZones) ? loadedZones : [];
         if (
           selectedZoneId == null ||
           !cachedZones.some((z) => String(z.id) === String(selectedZoneId))
@@ -944,9 +951,11 @@
         cachedCrops = Array.isArray(body.crops) ? body.crops : [];
         const cSel = document.getElementById('season-new-crop');
         if (cSel) {
-          cSel.innerHTML = cachedCrops
-            .map((c) => `<option value="${SD.escapeHtml(c.crop_id)}">${SD.escapeHtml(c.name_vi)}</option>`)
-            .join('');
+          cSel.innerHTML =
+            '<option value="">-- Chọn loại cây để mở vụ --</option>' +
+            cachedCrops
+              .map((c) => `<option value="${SD.escapeHtml(c.crop_id)}">${SD.escapeHtml(c.name_vi)}</option>`)
+              .join('');
         }
       }
       syncSeasonBarUi();
@@ -967,6 +976,7 @@
     const btnComplete = document.getElementById('btn-season-complete');
     const btnCompare = document.getElementById('btn-season-compare');
     const btnCompareClose = document.getElementById('btn-season-compare-close');
+    const btnDeleteZone = document.getElementById('btn-zone-delete');
 
     if (zoneSel) {
       zoneSel.addEventListener('change', async () => {
@@ -1013,7 +1023,7 @@
         panel.hidden = !panel.hidden;
         const z = getSelectedZoneObj();
         const cropSel = document.getElementById('season-new-crop');
-        if (z?.crop_type && cropSel) cropSel.value = z.crop_type;
+        if (cropSel) cropSel.value = z?.crop_type || '';
       });
     }
 
@@ -1031,16 +1041,19 @@
           showSeasonMsg('Hãy tạo ít nhất một lô vườn trước khi mở vụ.', true);
           return;
         }
-        const cropId = document.getElementById('season-new-crop')?.value;
+        const cropId = (document.getElementById('season-new-crop')?.value || '').trim();
+        if (!cropId) {
+          showSeasonMsg('Vui lòng chọn loại cây trồng trước khi mở vụ mùa.', true);
+          return;
+        }
         const stage = document.getElementById('season-new-stage')?.value || 'seedling';
         const name = document.getElementById('season-new-name')?.value?.trim() || null;
-        const variety = document.getElementById('season-new-variety')?.value?.trim() || null;
         const plantedDate = document.getElementById('season-new-planted')?.value || '';
         const payload = {
           crop_id: cropId,
           current_stage: stage,
           season_name: name,
-          variety,
+          variety: null,
           planted_at: plantedDate ? `${plantedDate}T00:00:00Z` : null,
           close_existing: Boolean(z.active_season),
         };
@@ -1153,24 +1166,131 @@
         if (panel) panel.hidden = true;
       });
     }
+
+    if (btnDeleteZone) {
+      btnDeleteZone.addEventListener('click', async () => {
+        const z = getSelectedZoneObj();
+        if (!z) return;
+        if (!window.confirm(`Xóa lô "${z.name}" và các vụ mùa thuộc lô? Dữ liệu đo lịch sử vẫn được giữ lại.`)) {
+          return;
+        }
+        try {
+          showSeasonMsg('Đang xóa lô vườn...', false);
+          const res = await SD.authFetch(`/api/v1/farms/zones/${encodeURIComponent(z.id)}`, {
+            method: 'DELETE',
+          });
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.detail || 'Không thể xóa lô vườn');
+          }
+          selectedZoneId = null;
+          await loadSeasonMetadataAndZones();
+          if (SD.map && typeof SD.map.loadZonesDropdown === 'function') {
+            SD.map.loadZonesDropdown();
+          }
+          const devId = SD.getActiveDeviceId && SD.getActiveDeviceId();
+          if (devId) await fetchAIDiagnostic(devId);
+          showSeasonMsg(`Đã xóa lô "${z.name}".`, false);
+        } catch (err) {
+          showSeasonMsg(err.message || 'Lỗi xóa lô vườn', true);
+        }
+      });
+    }
+  }
+
+  function clearDiagnosticView() {
+    clearGeminiPoll();
+    latestDiagnosticData = null;
+    latestActionSteps = [];
+    completedActionSteps.clear();
+    isRetryingGemini = false;
+
+    const stageCard = document.getElementById('ai-stage-analysis-card');
+    if (stageCard) stageCard.hidden = true;
+    const checksGrid = document.getElementById('ai-stage-checks-grid');
+    if (checksGrid) checksGrid.innerHTML = '';
+    const warnEl = document.getElementById('ai-stage-warnings');
+    if (warnEl) {
+      warnEl.hidden = true;
+      warnEl.innerHTML = '';
+    }
+    const suggEl = document.getElementById('ai-stage-suggestion');
+    if (suggEl) {
+      suggEl.hidden = true;
+      suggEl.textContent = '';
+    }
+    const hydEl = document.getElementById('ai-stage-hydraulics');
+    if (hydEl) hydEl.textContent = '';
+    const npkNoteEl = document.getElementById('ai-stage-npk-note');
+    if (npkNoteEl) npkNoteEl.textContent = '';
+
+    const providerBar = document.getElementById('ai-provider-switcher');
+    if (providerBar) providerBar.hidden = true;
+    const compareSection = document.getElementById('ai-compare-section');
+    if (compareSection) {
+      compareSection.hidden = true;
+      compareSection.innerHTML = '';
+    }
+    const geminiPlaceholder = document.getElementById('ai-gemini-placeholder');
+    if (geminiPlaceholder) geminiPlaceholder.hidden = true;
+    const statusPill = document.getElementById('ai-gemini-status-pill');
+    if (statusPill) {
+      statusPill.className = 'metric-badge badge-neutral';
+      statusPill.textContent = 'Gemini AI: Chưa có dữ liệu';
+    }
+    const retryBtn = document.getElementById('btn-retry-gemini');
+    if (retryBtn) retryBtn.hidden = true;
+    const dot = document.getElementById('ai-gemini-dot');
+    if (dot) dot.hidden = true;
+
+    renderSoilProfile(null);
+  }
+
+  function resetState() {
+    sessionEpoch += 1;
+    cachedZones = [];
+    selectedZoneId = null;
+    clearDiagnosticView();
+
+    const zoneSel = document.getElementById('ai-zone-select');
+    if (zoneSel) {
+      zoneSel.innerHTML = '<option value="">-- Chưa có lô vườn --</option>';
+    }
+    const createPanel = document.getElementById('season-create-panel');
+    if (createPanel) createPanel.hidden = true;
+    const comparePanel = document.getElementById('season-compare-panel');
+    if (comparePanel) comparePanel.hidden = true;
+    const compareTbody = document.getElementById('season-compare-tbody');
+    if (compareTbody) compareTbody.innerHTML = '';
+    const compareTrends = document.getElementById('season-compare-trends');
+    if (compareTrends) compareTrends.innerHTML = '';
+    showSeasonMsg('', false);
+    syncSeasonBarUi();
   }
 
   async function fetchAIDiagnostic(deviceId) {
-    if (!deviceId) return;
+    if (!deviceId) {
+      clearDiagnosticView();
+      return;
+    }
+    const myEpoch = sessionEpoch;
     bindSeasonControls();
     if (cachedZones.length === 0) {
       await loadSeasonMetadataAndZones();
+      if (myEpoch !== sessionEpoch) return;
     }
     try {
       const qs = selectedZoneId != null ? `?zone_id=${encodeURIComponent(selectedZoneId)}` : '';
       const aiRes = await SD.authFetch(
         `/api/v1/recommendations/${encodeURIComponent(deviceId)}${qs}`
       );
-      const aiData = await aiRes.json();
-      if (aiData.status === 'NO_DATA') return;
-      if (aiRes.ok && aiData) {
-        renderAIDiagnostic(aiData);
+      if (myEpoch !== sessionEpoch) return;
+      const aiData = await aiRes.json().catch(() => null);
+      if (!aiRes.ok || !aiData || aiData.status === 'NO_DATA') {
+        clearDiagnosticView();
+        return;
       }
+      renderAIDiagnostic(aiData);
     } catch (err) {
       console.error('Lỗi nạp chẩn đoán AI:', err);
     }
@@ -1213,6 +1333,8 @@
     reanalyzeAI,
     setProviderMode,
     retryGeminiAnalysis,
+    clearDiagnosticView,
+    resetState,
   };
 
   SD.ai = api;

@@ -91,7 +91,10 @@
   function clearSession() {
     _storageSet(ACCESS_KEY, '');
     _storageSet(REFRESH_KEY, '');
+    _storageSet(ACTIVE_DEVICE_KEY, '');
     currentUser = null;
+    activeDeviceId = null;
+    deviceSummary = { devices: [], has_historical_data: false };
   }
 
   function onSessionExpired(listener) {

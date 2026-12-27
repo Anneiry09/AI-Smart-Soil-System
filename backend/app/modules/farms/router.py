@@ -261,6 +261,28 @@ def update_zone(
     return resp
 
 
+@router.delete(
+    "/zones/{zone_id}",
+    summary="Xóa lô vườn (xóa các vụ mùa thuộc lô, giữ lại lịch sử đo bằng cách gỡ zone_id)",
+)
+def delete_zone(
+    zone_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = assert_zone_owner(db, zone_id, current_user)
+    db.query(Device).filter(Device.zone_id == zone.id).update(
+        {Device.zone_id: None}, synchronize_session=False
+    )
+    db.delete(zone)
+    db.commit()
+    return {
+        "status": "deleted",
+        "zone_id": zone_id,
+        "message": "Đã xóa lô vườn thành công.",
+    }
+
+
 @router.get(
     "/zones/{zone_id}/seasons",
     response_model=List[CropSeasonDetailResponse],

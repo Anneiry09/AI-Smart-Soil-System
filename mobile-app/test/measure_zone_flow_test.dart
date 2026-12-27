@@ -62,9 +62,8 @@ void main() {
       ),
     );
 
-    // Thanh chọn lô trên AppBar & nút Cài đặt
-    expect(find.byKey(const Key('top-zone-pill')), findsOneWidget);
-    expect(find.text('Chọn lô vườn'), findsOneWidget);
+    // AppBar tối giản (không còn top-zone-pill trên Dashboard) & nút Cài đặt
+    expect(find.byKey(const Key('top-zone-pill')), findsNothing);
     expect(find.byKey(const Key('appbar-settings-btn')), findsOneWidget);
 
     // Bấm nút Đo tròn giữa khi chưa chọn lô -> mở bảng chọn/tạo lô bắt buộc

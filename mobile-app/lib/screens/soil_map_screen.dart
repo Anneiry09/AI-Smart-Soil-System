@@ -17,6 +17,7 @@ import '../utils/offline_soil_preview.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/offline_grid_layer.dart';
 import '../widgets/pin_confirmation_sheet.dart';
+import '../widgets/season_manager_sheet.dart';
 import '../widgets/zone_picker_sheet.dart';
 
 /// Vẽ chấm tròn mờ kèm viền nét đứt cam cho các điểm đo lúc sóng yếu.
@@ -80,6 +81,8 @@ class SoilMapScreen extends StatefulWidget {
   final List<SurveyPointData> cachedSurveyPoints;
   final List<OfflineBatchRecord> pendingOfflineBatches;
   final ValueChanged<List<SurveyPointData>>? onSurveyPointsLoaded;
+  final VoidCallback? onZonesChanged;
+  final ValueChanged<int>? onZoneDeleted;
 
   const SoilMapScreen({
     super.key,
@@ -98,6 +101,8 @@ class SoilMapScreen extends StatefulWidget {
     this.cachedSurveyPoints = const [],
     this.pendingOfflineBatches = const [],
     this.onSurveyPointsLoaded,
+    this.onZonesChanged,
+    this.onZoneDeleted,
   });
 
   @override
@@ -115,6 +120,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
 
   bool _isSatellite = true;
   bool _showUnlocatedView = false;
+  int _activeSubTab = 0; // 0 = Bản đồ, 1 = Lô vườn (Card lô)
   bool _viewAllZones = true;
   String _deployMode = 'PORTABLE'; // PORTABLE | FIXED
   String _selectedMetric = 'health_score';
@@ -4228,7 +4234,447 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       );
     }
 
-    return _buildMapCanvas();
+    return Column(
+      children: [
+        _buildMapZoneSegmentBar(),
+        Expanded(
+          child: _activeSubTab == 0
+              ? _buildMapCanvas()
+              : _buildZonesManagerTab(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMapZoneSegmentBar() {
+    final zoneCount = _activeZones.length;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      decoration: const BoxDecoration(
+        color: AppColors.surface,
+        border: Border(bottom: BorderSide(color: AppColors.border)),
+      ),
+      child: Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: AppColors.subtle,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: GestureDetector(
+                key: const Key('map-subtab-map'),
+                onTap: () {
+                  if (_activeSubTab != 0) setState(() => _activeSubTab = 0);
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    color: _activeSubTab == 0 ? Colors.white : Colors.transparent,
+                    borderRadius: BorderRadius.circular(9),
+                    border: _activeSubTab == 0
+                        ? Border.all(color: AppColors.borderStrong)
+                        : null,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.map_outlined,
+                        size: 16,
+                        color: _activeSubTab == 0
+                            ? AppColors.botanical
+                            : AppColors.inkSecondary,
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          'Bản đồ',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: _activeSubTab == 0
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                            color: _activeSubTab == 0
+                                ? AppColors.inkPrimary
+                                : AppColors.inkSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: GestureDetector(
+                key: const Key('map-subtab-zones'),
+                onTap: () {
+                  if (_activeSubTab != 1) setState(() => _activeSubTab = 1);
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: _activeSubTab == 1 ? Colors.white : Colors.transparent,
+                    borderRadius: BorderRadius.circular(9),
+                    border: _activeSubTab == 1
+                        ? Border.all(color: AppColors.borderStrong)
+                        : null,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.grid_view_rounded,
+                        size: 16,
+                        color: _activeSubTab == 1
+                            ? AppColors.botanical
+                            : AppColors.inkSecondary,
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          'Lô vườn ($zoneCount)',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: _activeSubTab == 1
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                            color: _activeSubTab == 1
+                                ? AppColors.inkPrimary
+                                : AppColors.inkSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleCreateNewZoneFromCardTab() async {
+    final created = await showZonePickerSheet(
+      context,
+      zones: const [],
+      isOfflineMode: _effectiveOfflineMode,
+    );
+    if (created != null && mounted) {
+      setState(() {
+        _zones = [..._zones.where((z) => z.id != created.id), created];
+        _selectedZoneId = created.id;
+      });
+      widget.onZoneChanged?.call(created.id);
+      widget.onZonesChanged?.call();
+      await _loadZonesAndMap();
+      if (mounted) {
+        AppToast.show(
+          context,
+          'Đã tạo lô mới: ${created.name}',
+          tone: AppToastTone.success,
+        );
+      }
+    }
+  }
+
+  Future<void> _handleEditZoneFromCard(FarmZoneItem zone) async {
+    final updated = await showEditZoneCropSheet(context, zone: zone);
+    if (updated != null && mounted) {
+      setState(() {
+        _zones = _zones.map((z) => z.id == updated.id ? updated : z).toList();
+      });
+      widget.onZonesChanged?.call();
+      await _loadZonesAndMap();
+      if (mounted) {
+        AppToast.show(
+          context,
+          'Đã cập nhật lô: ${updated.name}',
+          tone: AppToastTone.success,
+        );
+      }
+    }
+  }
+
+  Future<void> _handleManageSeasonFromCard(FarmZoneItem zone) async {
+    final changed = await showSeasonManagerSheet(context, zone: zone);
+    if (changed == true && mounted) {
+      widget.onZonesChanged?.call();
+      await _loadZonesAndMap();
+    }
+  }
+
+  Future<void> _handleDeleteZoneFromCard(FarmZoneItem zone) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Xóa lô "${zone.name}"?'),
+        content: const Text(
+          'Lô vườn và các vụ mùa gắn với lô này sẽ bị xóa. Dữ liệu đo đạc lịch sử vẫn được giữ lại an toàn trong tài khoản.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Hủy'),
+          ),
+          ElevatedButton(
+            key: const Key('confirm-delete-zone-btn'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.dangerDot,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Xóa lô'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _isSubmitting = true);
+    try {
+      await ApiService.deleteZone(zone.id);
+      if (!mounted) return;
+      setState(() {
+        _zones = _zones.where((z) => z.id != zone.id).toList();
+        if (_selectedZoneId == zone.id) {
+          _selectedZoneId = _zones.isNotEmpty ? _zones.first.id : null;
+        }
+      });
+      widget.onZoneDeleted?.call(zone.id);
+      widget.onZonesChanged?.call();
+      await _loadZonesAndMap();
+      if (mounted) {
+        AppToast.show(
+          context,
+          'Đã xóa lô "${zone.name}".',
+          tone: AppToastTone.success,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        AppToast.show(
+          context,
+          ApiService.friendlyErrorMessage(e),
+          tone: AppToastTone.error,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  Widget _buildZonesManagerTab() {
+    final zones = _activeZones;
+    final offline = _effectiveOfflineMode;
+    return RefreshIndicator(
+      onRefresh: _loadZonesAndMap,
+      color: AppColors.botanical,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 96),
+        children: [
+          if (!offline) ...[
+            ElevatedButton.icon(
+              key: const Key('zones-tab-create-btn'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.botanical,
+                foregroundColor: Colors.white,
+                minimumSize: const Size(double.infinity, 46),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              onPressed: _isSubmitting ? null : _handleCreateNewZoneFromCardTab,
+              icon: const Icon(Icons.add_rounded, size: 20),
+              label: const Text(
+                'Tạo lô vườn mới',
+                style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (zones.isEmpty)
+            SurfaceCard(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Chưa có lô vườn nào',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.inkPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    offline
+                        ? 'Bạn đang ngoại tuyến. Kết nối mạng để tạo và quản lý danh sách lô vườn.'
+                        : 'Bấm «Tạo lô vườn mới» để khai báo lô canh tác, loại cây trồng và nền đất thực địa.',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: AppColors.inkSecondary,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            ...zones.map((z) {
+              final isSelected = z.id == _selectedZoneId;
+              final accent = zoneAccentColor(z.id);
+              final activeSeason = z.activeSeason;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: SurfaceCard(
+                  padding: const EdgeInsets.all(14),
+                  accentBorderLeft: isSelected ? AppColors.botanical : accent,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              color: accent,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              z.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.inkPrimary,
+                              ),
+                            ),
+                          ),
+                          if (isSelected)
+                            const StatusPill(
+                              label: 'Đang chọn',
+                              tone: StatusTone.optimal,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Cây trồng: ${CropCatalog.fullLabel(z.cropType)}',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: AppColors.inkPrimary,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Nền đất: ${SoilTypeCatalog.labelVi(z.soilType)}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: AppColors.inkSecondary,
+                        ),
+                      ),
+                      if (activeSeason != null) ...[
+                        const SizedBox(height: 6),
+                        StatusPill(
+                          label:
+                              '${activeSeason.seasonName} · ${activeSeason.currentStageShortVi}',
+                          tone: StatusTone.info,
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          OutlinedButton.icon(
+                            key: Key('zone-card-map-${z.id}'),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                _selectedZoneId = z.id;
+                                _viewAllZones = false;
+                                _activeSubTab = 0;
+                              });
+                              widget.onZoneChanged?.call(z.id);
+                              unawaited(_refreshSurveyAndBatches());
+                            },
+                            icon: const Icon(Icons.map_outlined, size: 15),
+                            label: const Text('Xem bản đồ'),
+                          ),
+                          if (!offline) ...[
+                            OutlinedButton.icon(
+                              key: Key('zone-card-season-${z.id}'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              onPressed: _isSubmitting
+                                  ? null
+                                  : () => _handleManageSeasonFromCard(z),
+                              icon: const Icon(Icons.eco_outlined, size: 15),
+                              label: Text(
+                                activeSeason != null ? 'Vụ & GĐ' : 'Mở vụ',
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              key: Key('zone-card-edit-${z.id}'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              onPressed: _isSubmitting
+                                  ? null
+                                  : () => _handleEditZoneFromCard(z),
+                              icon: const Icon(Icons.edit_outlined, size: 15),
+                              label: const Text('Sửa'),
+                            ),
+                            OutlinedButton.icon(
+                              key: Key('zone-card-delete-${z.id}'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: AppColors.dangerInk,
+                                side: const BorderSide(
+                                  color: AppColors.dangerBorder,
+                                ),
+                              ),
+                              onPressed: _isSubmitting
+                                  ? null
+                                  : () => _handleDeleteZoneFromCard(z),
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 15,
+                              ),
+                              label: const Text('Xóa'),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+        ],
+      ),
+    );
   }
 
   @override

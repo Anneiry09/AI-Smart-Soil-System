@@ -15,6 +15,7 @@ Usage:
 
 from __future__ import annotations
 
+import ast
 import base64
 import gzip
 import json
@@ -30,7 +31,28 @@ import xgboost as xgb
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 V2_DIR = REPO_ROOT / "backend" / "app" / "modules" / "soil_ai" / "artifacts" / "v2"
 STAGE_PROFILES_PATH = REPO_ROOT / "backend" / "app" / "modules" / "soil_ai" / "crop_stage_profiles.json"
+GEMINI_CLIENT_PATH = REPO_ROOT / "backend" / "app" / "modules" / "soil_ai" / "gemini_client.py"
 OUT_HTML_PATH = REPO_ROOT / "tools" / "soil_ai_sandbox.html"
+
+
+def _load_gemini_ssot_constants() -> Dict[str, Any]:
+    """Đọc thẳng 3 hằng số SSOT từ gemini_client.py bằng AST (không cần DATABASE_URL)."""
+    tree = ast.parse(GEMINI_CLIENT_PATH.read_text(encoding="utf-8"))
+    wanted = {"SYSTEM_INSTRUCTION_VI", "GEMINI_RESPONSE_SCHEMA", "RS485_NPK_DISCLAIMER_VI"}
+    found: Dict[str, Any] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in wanted:
+                    found[target.id] = ast.literal_eval(node.value)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id in wanted:
+            if node.value is not None:
+                found[node.target.id] = ast.literal_eval(node.value)
+    return {
+        "system_instruction_vi": found["SYSTEM_INSTRUCTION_VI"],
+        "response_schema": found["GEMINI_RESPONSE_SCHEMA"],
+        "rs485_npk_disclaimer_vi": found["RS485_NPK_DISCLAIMER_VI"],
+    }
 
 
 def _pad4(buf: bytearray) -> None:
@@ -316,6 +338,78 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .grid-2 { display: grid; grid-template-columns: 430px 1fr; gap: 18px; align-items: start; }
   @media (max-width: 980px) { .grid-2 { grid-template-columns: 1fr; } }
 
+  .provider-bar {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 14px;
+    margin-bottom: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .provider-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--subtle);
+  }
+  .provider-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-2);
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-weight: 700;
+    font-size: 0.82rem;
+    cursor: pointer;
+  }
+  .provider-btn.active {
+    background: var(--surface);
+    color: var(--brand-dark);
+    border-color: var(--border);
+  }
+  .compare-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  @media (max-width: 820px) { .compare-grid { grid-template-columns: 1fr; } }
+  .compare-col {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px;
+  }
+  .compare-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .compare-score {
+    font-size: 1.35rem;
+    font-weight: 800;
+    color: var(--brand-dark);
+  }
+  .compare-kv {
+    background: var(--subtle);
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 0.82rem;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 10px;
+  }
+  .compare-list { margin: 4px 0 10px 18px; padding: 0; font-size: 0.82rem; }
+  .compare-list li { margin-bottom: 3px; }
+
   .card {
     background: var(--surface);
     border: 1px solid var(--border);
@@ -558,6 +652,32 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
         </div>
 
+        <div class="section-sep">
+          <h3>✨ Dual-AI: So sánh song song Gemini AI (Tùy chọn)</h3>
+          <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; color:var(--ink); font-weight:600; cursor:pointer; margin-bottom:8px;">
+            <input type="checkbox" id="in-gemini-enable" style="width:auto;" />
+            Tự động gọi song song Gemini khi bấm Chạy phân tích AI
+          </label>
+          <div class="form-grid">
+            <div class="field">
+              <label for="in-gemini-key">Gemini API Key (chỉ giữ trong RAM phiên)</label>
+              <input type="password" id="in-gemini-key" autocomplete="off" placeholder="AIza..." />
+            </div>
+            <div class="field">
+              <label for="in-gemini-model">Model Gemini (tự fallback 2.5-flash)</label>
+              <select id="in-gemini-model">
+                <option value="gemini-3-flash-preview">gemini-3-flash-preview (Mặc định)</option>
+                <option value="gemini-2.5-flash">gemini-2.5-flash (Ổn định)</option>
+                <option value="gemini-2.5-pro">gemini-2.5-pro (Suy luận sâu)</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-top:8px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" id="btn-run-gemini-only">✨ Gọi Gemini AI ngay</button>
+            <span style="font-size:0.74rem; color:var(--ink-muted);">Chỉ gửi dữ liệu thô độc lập + cờ cảnh báo NPK RS485 là nội suy EC.</span>
+          </div>
+        </div>
+
         <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" class="btn btn-primary" id="btn-run-main" style="flex:1; justify-content:center;">▶ Chạy phân tích AI</button>
           <button type="button" class="btn" id="btn-copy-json">📋 Copy JSON</button>
@@ -570,6 +690,22 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <!-- Right Column: Results -->
     <div id="result-column">
       <div id="hw-error-card" class="alert alert-danger hidden"></div>
+
+      <!-- Dual-AI Provider Switcher -->
+      <div class="provider-bar" id="sb-provider-bar">
+        <div class="provider-tabs" role="tablist">
+          <button type="button" class="provider-btn active" data-sb-provider="internal">🧠 AI Nội bộ (Soil AI v2)</button>
+          <button type="button" class="provider-btn" data-sb-provider="gemini">✨ Gemini AI</button>
+          <button type="button" class="provider-btn" data-sb-provider="compare">⚖️ So sánh 2 bên</button>
+        </div>
+        <span id="sb-gemini-status" class="pill pill-neutral">Gemini AI: Chưa chạy</span>
+      </div>
+
+      <!-- Gemini Dedicated View -->
+      <div id="sb-gemini-panel" class="hidden"></div>
+
+      <!-- Side-by-Side Comparison View -->
+      <div id="sb-compare-panel" class="hidden"></div>
 
       <div id="main-results">
         <!-- Hero Card -->
@@ -615,7 +751,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <!-- Model 1 Crop SDM -->
         <div class="card">
           <h2>
-            <span>Model 1: Đánh giá cây trồng (Crop SDM v1.2 — 29 cây)</span>
+            <span>Model 1: Đánh giá cây trồng (Crop SDM v2.0 — 29 cây)</span>
             <span id="out-env-source" class="pill pill-neutral">--</span>
           </h2>
           <div id="out-target-crop" class="alert alert-info hidden"></div>
@@ -704,6 +840,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 const MANIFEST = __MANIFEST_JSON__;
 const MODELS_BIN_GZ_B64 = "__MODELS_B64__";
 const ENV_GRID_BIN_GZ_B64 = "__GRID_B64__";
+const GEMINI_CONFIG = __GEMINI_CONFIG_JSON__;
 
 // ==================== CORE INFERENCE ENGINE (1:1 PARITY WITH PYTHON v2_engine + stage_agronomy + evaluator) ====================
 const SoilAISandboxEngine = (function () {
@@ -3005,6 +3142,9 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
 
   let lastResult = null;
   let lastInput = null;
+  let lastGeminiMeta = null;
+  let lastGeminiEval = null;
+  let activeSandboxProvider = "internal";
   let lastBatchReport = [];
 
   function esc(s) {
@@ -3224,12 +3364,364 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
     `).join("");
   }
 
-  function runSingle() {
+  function setSandboxProvider(mode) {
+    if (mode !== "internal" && mode !== "gemini" && mode !== "compare") return;
+    activeSandboxProvider = mode;
+    document.querySelectorAll("[data-sb-provider]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-sb-provider") === mode);
+    });
+    refreshDualAiVisibility();
+  }
+
+  function updateSandboxGeminiStatusPill() {
+    const pill = document.getElementById("sb-gemini-status");
+    if (!pill) return;
+    if (!lastGeminiMeta) {
+      pill.className = "pill pill-neutral";
+      pill.textContent = "Gemini AI: Chưa chạy";
+      return;
+    }
+    if (lastGeminiMeta.status === "PENDING") {
+      pill.className = "pill pill-warn";
+      pill.textContent = `Gemini AI (${lastGeminiMeta.model}): Đang phân tích...`;
+    } else if (lastGeminiMeta.status === "COMPLETED") {
+      pill.className = "pill pill-ok";
+      pill.textContent = `Gemini AI (${lastGeminiMeta.model} · ${lastGeminiMeta.latency_ms} ms)`;
+    } else {
+      pill.className = "pill pill-danger";
+      pill.textContent = "Gemini AI: Lỗi";
+    }
+  }
+
+  function renderSandboxGeminiPanel() {
+    const panel = document.getElementById("sb-gemini-panel");
+    if (!panel) return;
+    if (!lastGeminiEval) {
+      const st = lastGeminiMeta?.status;
+      const msg = st === "PENDING"
+        ? `Đang gọi ${esc(lastGeminiMeta.model)} với Structured Outputs (dữ liệu thô độc lập + cờ cảnh báo NPK RS485)...`
+        : st === "FAILED"
+          ? `Lỗi: ${esc(lastGeminiMeta.error || "Không nhận được phản hồi từ Gemini AI.")}`
+          : "Chưa có kết quả Gemini AI cho lượt đo này. Nhập Gemini API Key bên trái rồi bấm «✨ Gọi Gemini AI ngay».";
+      panel.innerHTML = `<div class="card"><h2>✨ Kết quả Gemini AI</h2><div class="alert ${st === "FAILED" ? "alert-danger" : "alert-info"}">${msg}</div></div>`;
+      return;
+    }
+    const g = lastGeminiEval;
+    const sc = Math.round(Number(g.soil_health?.health_score ?? 50));
+    const scoreCls = (g.risk_level === "CRITICAL" || g.risk_level === "HIGH" || sc < 40)
+      ? "score-danger" : (g.risk_level === "MEDIUM" || sc < 67 ? "score-warn" : "score-ok");
+    const warns = (g.soil_profile?.measurement_warnings || []).map((w) => `<li>${esc(w)}</li>`).join("");
+    const planHtml = (g.action_plan || []).map((a) => `
+      <div class="action-item">
+        <div class="step-num">${a.step}</div>
+        <div>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <span class="pill ${statusPillClass(a.priority)}">${esc(a.priority_vi || a.priority)}</span>
+            <strong>${esc(a.title)}</strong>
+          </div>
+          <div style="font-size:0.83rem; color:var(--ink-2); margin-top:3px;">${esc(a.detail)}</div>
+        </div>
+      </div>
+    `).join("") || `<div style="font-size:0.84rem; color:var(--ink-muted);">Không có bước xử lý đặc biệt.</div>`;
+    const cropsHtml = (g.crop_recommendations || []).map((c, idx) => {
+      const pct = Math.max(0, Math.min(100, Number(c.confidence_percent || 0)));
+      return `<div class="crop-row"><div><strong>#${idx + 1} ${esc(c.crop_vi)}</strong> <span style="color:var(--ink-muted); font-size:0.78rem;">${esc(c.crop_en || "")}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.max(5, pct)}%;"></div></div></div><div class="mono" style="font-weight:700;">${pct.toFixed(1)}%</div></div>`;
+    }).join("") || `<div style="font-size:0.84rem; color:var(--ink-muted);">Không có gợi ý cây trồng.</div>`;
+    const pillarsHtml = (g.pillars || []).map((p) => `
+      <div class="check-card">
+        <div class="check-head"><strong>${esc(p.title)}</strong><span class="pill ${statusPillClass(p.status)}">${esc(p.status_vi)}</span></div>
+        <div class="mono" style="font-size:0.85rem; margin-top:4px;">${esc(p.value_text)}</div>
+        <div style="font-size:0.78rem; color:var(--ink-2); margin-top:3px;">${esc(p.short_note)}</div>
+      </div>
+    `).join("");
+    const stage = g.stage_soil_analysis;
+    const stageHtml = stage ? `
+      <div class="card">
+        <h2><span>Phân tích Giai đoạn (Gemini): ${esc(stage.growth_stage_vi || stage.growth_stage)}</span><span class="pill ${statusPillClass(stage.stage_status)}">${Math.round(Number(stage.stage_score || 0))}/100 · ${esc(stage.stage_status_vi)}</span></h2>
+        <div class="checks-grid">${(stage.parameter_checks || []).map((c) => `
+          <div class="check-card">
+            <div class="check-head"><strong>${esc(c.label_vi)}</strong><span class="pill ${statusPillClass(c.status)}">${esc(c.status_vi)}</span></div>
+            <div class="mono" style="font-size:0.84rem; margin-top:4px;">${esc(c.current_text)}</div>
+            <div style="font-size:0.77rem; color:var(--ink-2); margin-top:3px;">Chuẩn: ${esc(c.target_text)} — ${esc(c.note_vi)}</div>
+          </div>`).join("")}
+        </div>
+        ${stage.npk_disclaimer_vi ? `<div style="margin-top:8px; font-size:0.75rem; color:var(--ink-muted); font-style:italic;">${esc(stage.npk_disclaimer_vi)}</div>` : ""}
+      </div>` : "";
+
+    panel.innerHTML = `
+      <div class="card">
+        <div class="hero-row">
+          <div class="score-box ${scoreCls}">
+            <div class="num">${sc}</div><div class="sub">/ 100</div><div class="cap">Gemini AI</div>
+          </div>
+          <div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+              <span class="pill ${statusPillClass(g.risk_level)}">${esc(g.risk_level)} · ${esc(g.primary_risk)}</span>
+              <span class="pill pill-info">${esc(lastGeminiMeta?.model || g.model_version || "Gemini")}</span>
+              <span class="pill pill-neutral">${esc(g.soil_profile?.profile_name || "--")}</span>
+            </div>
+            <h2 style="margin:0 0 4px; font-size:1.08rem;">${esc(g.overall_title)}</h2>
+            <p style="margin:0; font-size:0.86rem; color:var(--ink-2);">${esc(g.overall_summary)}</p>
+          </div>
+        </div>
+        ${warns ? `<div class="alert alert-warn" style="margin-top:10px;"><ul style="margin:0 0 0 18px; padding:0;">${warns}</ul></div>` : ""}
+      </div>
+      ${stageHtml}
+      <div class="card"><h2>Phác đồ xử lý ưu tiên (Gemini AI)</h2>${planHtml}</div>
+      <div class="card"><h2>Gợi ý cây trồng (Gemini AI)</h2>${cropsHtml}</div>
+      ${pillarsHtml ? `<div class="card"><h2>4 Trụ cột Thổ nhưỡng (Gemini AI)</h2><div class="checks-grid">${pillarsHtml}</div></div>` : ""}
+      <div class="card">
+        <h2><span>Raw JSON Gemini AI (Normalized)</span><button type="button" class="btn btn-sm" id="btn-copy-gemini-json">📋 Copy JSON Gemini</button></h2>
+        <pre class="json-view mono">${esc(JSON.stringify({ gemini_meta: lastGeminiMeta, gemini_evaluation: g }, null, 2))}</pre>
+      </div>
+    `;
+    const cBtn = document.getElementById("btn-copy-gemini-json");
+    if (cBtn) cBtn.addEventListener("click", () => copyText(JSON.stringify({ gemini_meta: lastGeminiMeta, gemini_evaluation: g }, null, 2), "JSON Gemini AI"));
+  }
+
+  function renderSandboxComparePanel() {
+    const panel = document.getElementById("sb-compare-panel");
+    if (!panel || !lastResult) return;
+    const intSc = lastResult.soil_health?.health_score != null ? Math.round(Number(lastResult.soil_health.health_score)) : null;
+    const gemSc = lastGeminiEval?.soil_health?.health_score != null ? Math.round(Number(lastGeminiEval.soil_health.health_score)) : null;
+    const deltaBadge = (intSc != null && gemSc != null)
+      ? `<span class="pill ${Math.abs(intSc - gemSc) <= 10 ? "pill-ok" : "pill-warn"}">Chênh lệch: Δ ${Math.abs(intSc - gemSc)} điểm</span>`
+      : `<span class="pill pill-neutral">Chưa có kết quả Gemini</span>`;
+
+    const buildCol = (title, sub, obj, missingMsg) => {
+      if (!obj) {
+        return `<div class="compare-col"><div class="compare-head"><div><strong>${esc(title)}</strong><div style="font-size:0.76rem; color:var(--ink-muted);">${esc(sub)}</div></div><div class="compare-score">--</div></div><div class="alert alert-info">${esc(missingMsg)}</div></div>`;
+      }
+      const sc = obj.soil_health?.health_score != null ? `${Math.round(Number(obj.soil_health.health_score))}/100` : "--";
+      const stSc = obj.stage_soil_analysis?.stage_score != null ? `${Math.round(Number(obj.stage_soil_analysis.stage_score))}/100 (${obj.stage_soil_analysis.stage_status})` : "--";
+      const crops = (obj.crop_recommendations || []).slice(0, 3).map((c) => `<li>${esc(c.crop_vi)} (${Math.round(Number(c.confidence_percent || 0))}%)</li>`).join("") || "<li>Không có dữ liệu</li>";
+      const steps = (obj.action_plan || []).slice(0, 3).map((s) => `<li><strong>B${s.step} [${esc(s.priority)}]:</strong> ${esc(s.title)}</li>`).join("") || "<li>Không có bước khẩn cấp</li>";
+      return `
+        <div class="compare-col">
+          <div class="compare-head">
+            <div><strong style="font-size:0.96rem;">${esc(title)}</strong><div style="font-size:0.76rem; color:var(--ink-muted);">${esc(sub)}</div></div>
+            <div class="compare-score mono">${esc(sc)}</div>
+          </div>
+          <div class="compare-kv">
+            <div><strong>Rủi ro:</strong> ${esc(obj.risk_level)} · ${esc(obj.primary_risk || "--")}</div>
+            <div><strong>Hồ sơ đất:</strong> ${esc(obj.soil_profile?.profile_name || obj.overall_title || "--")}</div>
+            <div><strong>Điểm giai đoạn:</strong> ${esc(stSc)}</div>
+          </div>
+          <div style="font-size:0.78rem; font-weight:700; color:var(--ink-2);">Top 3 cây trồng</div>
+          <ul class="compare-list">${crops}</ul>
+          <div style="font-size:0.78rem; font-weight:700; color:var(--ink-2);">Phác đồ ưu tiên (Bước 1–3)</div>
+          <ul class="compare-list">${steps}</ul>
+        </div>
+      `;
+    };
+
+    const missingMsg = lastGeminiMeta?.status === "PENDING"
+      ? "Đang gọi Gemini AI..."
+      : lastGeminiMeta?.status === "FAILED"
+        ? (lastGeminiMeta.error || "Lỗi gọi Gemini AI.")
+        : "Nhập Gemini API Key bên trái rồi bấm «✨ Gọi Gemini AI ngay» để so sánh trực tiếp.";
+
+    panel.innerHTML = `
+      <div class="card">
+        <h2><span>⚖️ So sánh song song: AI Nội bộ vs Gemini AI</span>${deltaBadge}</h2>
+        <div class="compare-grid">
+          ${buildCol("AI Nội bộ", "Soil AI v2 (33 XGBoost + Structured KB v2.0)", lastResult, "")}
+          ${buildCol("Gemini AI", lastGeminiMeta?.model || "Gemini Structured Outputs", lastGeminiEval, missingMsg)}
+        </div>
+      </div>
+    `;
+  }
+
+  function refreshDualAiVisibility() {
+    const mainBox = document.getElementById("main-results");
+    const gemPanel = document.getElementById("sb-gemini-panel");
+    const cmpPanel = document.getElementById("sb-compare-panel");
+    const bar = document.getElementById("sb-provider-bar");
+    updateSandboxGeminiStatusPill();
+
+    if (lastResult?.is_hardware_error) {
+      if (bar) bar.classList.add("hidden");
+      if (gemPanel) gemPanel.classList.add("hidden");
+      if (cmpPanel) cmpPanel.classList.add("hidden");
+      return;
+    }
+    if (bar) bar.classList.remove("hidden");
+
+    if (activeSandboxProvider === "gemini") {
+      mainBox.classList.add("hidden");
+      cmpPanel.classList.add("hidden");
+      gemPanel.classList.remove("hidden");
+      renderSandboxGeminiPanel();
+    } else if (activeSandboxProvider === "compare") {
+      mainBox.classList.add("hidden");
+      gemPanel.classList.add("hidden");
+      cmpPanel.classList.remove("hidden");
+      renderSandboxComparePanel();
+    } else {
+      gemPanel.classList.add("hidden");
+      cmpPanel.classList.add("hidden");
+      mainBox.classList.remove("hidden");
+    }
+  }
+
+  function normalizeSandboxGemini(raw, inp, modelUsed) {
+    const clamp = (v, lo, hi, def) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.round(Math.max(lo, Math.min(hi, n)) * 100) / 100 : def;
+    };
+    const score = clamp(raw.health_score, 0, 100, 50);
+    const validRisks = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
+    const riskRaw = String(raw.risk_level || "MEDIUM").trim().toUpperCase();
+    const riskLevel = validRisks.includes(riskRaw) ? riskRaw : "MEDIUM";
+    const prof = (raw.soil_profile && typeof raw.soil_profile === "object") ? raw.soil_profile : {};
+    const warnings = Array.isArray(prof.measurement_warnings) ? prof.measurement_warnings.map((w) => String(w).trim()).filter(Boolean) : [];
+    if (!inp.npk_is_lab_verified && !warnings.some((w) => w.toLowerCase().includes("nội suy"))) {
+      warnings.push(GEMINI_CONFIG.rs485_npk_disclaimer_vi);
+    }
+    const crops = (Array.isArray(raw.crop_recommendations) ? raw.crop_recommendations : []).slice(0, 5).map((c) => {
+      const pct = clamp(c.confidence_percent, 0, 100, 50);
+      return { crop_vi: String(c.crop_vi || "Cây trồng"), crop_en: String(c.crop_en || ""), confidence: Math.round(pct * 100) / 10000, confidence_percent: pct };
+    }).sort((a, b) => b.confidence_percent - a.confidence_percent);
+    const stageRaw = raw.stage_soil_analysis && typeof raw.stage_soil_analysis === "object" ? raw.stage_soil_analysis : null;
+    let stageOut = null;
+    if (stageRaw && (stageRaw.growth_stage || inp.growth_stage)) {
+      let disc = String(stageRaw.npk_disclaimer_vi || "").trim();
+      if (!inp.npk_is_lab_verified && !disc.toLowerCase().includes("nội suy")) {
+        disc = GEMINI_CONFIG.rs485_npk_disclaimer_vi;
+      }
+      stageOut = {
+        ...stageRaw,
+        stage_score: clamp(stageRaw.stage_score, 0, 100, score),
+        npk_disclaimer_vi: disc,
+      };
+    }
+    return {
+      provider: "gemini",
+      model_version: modelUsed,
+      is_hardware_error: false,
+      overall_title: String(raw.overall_title || "Phân tích đất từ Gemini AI"),
+      overall_summary: String(raw.overall_summary || ""),
+      primary_risk: String(raw.primary_risk || raw.health_label_vi || "Đánh giá Gemini"),
+      risk_level: riskLevel,
+      soil_health: { health_score: score, code: String(raw.health_code || "GOOD"), label_vi: String(raw.health_label_vi || ""), model_version: modelUsed },
+      soil_profile: {
+        profile_code: String(prof.profile_code || "DAT_TRUNG_TINH_ON_DINH"),
+        profile_name: String(prof.profile_name || "Hồ sơ đất (Gemini AI)"),
+        common_match: String(prof.common_match || ""),
+        tags: Array.isArray(prof.tags) ? prof.tags.slice(0, 6) : [],
+        measurement_warnings: warnings,
+      },
+      pillars: Array.isArray(raw.pillars) ? raw.pillars : [],
+      crop_recommendations: crops,
+      action_plan: Array.isArray(raw.action_plan) ? raw.action_plan.slice(0, 6) : [],
+      target_crop_evaluation: raw.target_crop_evaluation || null,
+      stage_soil_analysis: stageOut,
+    };
+  }
+
+  async function runGeminiForInput(inp) {
+    const key = (document.getElementById("in-gemini-key")?.value || "").trim();
+    const primaryModel = (document.getElementById("in-gemini-model")?.value || "gemini-3-flash-preview").trim();
+    const fallbackModel = "gemini-2.5-flash";
+    if (!key) {
+      lastGeminiMeta = { status: "FAILED", model: primaryModel, latency_ms: 0, error: "Chưa nhập Gemini API Key." };
+      lastGeminiEval = null;
+      refreshDualAiVisibility();
+      return;
+    }
+    if (lastResult?.is_hardware_error) return;
+
+    lastGeminiMeta = { status: "PENDING", model: primaryModel, latency_ms: 0, error: null };
+    lastGeminiEval = null;
+    refreshDualAiVisibility();
+
+    const cropOpt = document.getElementById("in-crop")?.selectedOptions?.[0]?.textContent || null;
+    const stageOpt = document.getElementById("in-stage")?.selectedOptions?.[0]?.textContent || null;
+    const userPayload = {
+      sensor_readings: {
+        moisture_pct: inp.moisture,
+        temperature_c: inp.temperature,
+        ec_us_cm: inp.ec,
+        ph: inp.ph,
+        nitrogen_mg_kg: Number.isFinite(inp.nitrogen) ? inp.nitrogen : null,
+        phosphorus_mg_kg: Number.isFinite(inp.phosphorus) ? inp.phosphorus : null,
+        potassium_mg_kg: Number.isFinite(inp.potassium) ? inp.potassium : null,
+      },
+      npk_reliability: inp.npk_is_lab_verified ? "lab_verified" : "rs485_ec_interpolated_low_accuracy",
+      npk_warning_note: inp.npk_is_lab_verified ? null : GEMINI_CONFIG.rs485_npk_disclaimer_vi,
+      location: { latitude: inp.latitude, longitude: inp.longitude },
+      weather: null,
+      crop_context: {
+        target_crop_id: inp.target_crop_id,
+        target_crop_vi: inp.target_crop_id ? cropOpt : null,
+        growth_stage: inp.growth_stage,
+        growth_stage_vi: inp.growth_stage ? stageOpt : null,
+        planting_year: inp.planting_year,
+        user_declared_soil_type: inp.soil_texture_override,
+      },
+      sample_count: Array.isArray(inp.raw_samples) ? inp.raw_samples.length : 1,
+    };
+
+    const reqBody = {
+      system_instruction: { parts: [{ text: GEMINI_CONFIG.system_instruction_vi }] },
+      contents: [{ role: "user", parts: [{ text: "Hãy phân tích mẫu đất thực địa sau và trả về JSON theo đúng schema quy định:\n" + JSON.stringify(userPayload) }] }],
+      generationConfig: {
+        temperature: 0.2,
+        responseMimeType: "application/json",
+        responseSchema: GEMINI_CONFIG.response_schema,
+      },
+    };
+
+    const models = primaryModel === fallbackModel ? [primaryModel] : [primaryModel, fallbackModel];
+    const t0 = performance.now();
+    let lastErr = "Không kết nối được Gemini AI.";
+    let usedModel = primaryModel;
+
+    for (let i = 0; i < models.length; i++) {
+      usedModel = models[i];
+      try {
+        const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(usedModel)}:generateContent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+          body: JSON.stringify(reqBody),
+        });
+        if (resp.status === 404 && i + 1 < models.length) continue;
+        if (!resp.ok) {
+          const errJson = await resp.json().catch(() => ({}));
+          lastErr = `HTTP ${resp.status}: ${errJson?.error?.message || "Lỗi từ Gemini API"}`;
+          break;
+        }
+        const body = await resp.json();
+        const rawText = (body?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
+        const parsed = JSON.parse(rawText);
+        lastGeminiEval = normalizeSandboxGemini(parsed, inp, usedModel);
+        lastGeminiMeta = { status: "COMPLETED", model: usedModel, latency_ms: Math.round(performance.now() - t0), error: null };
+        refreshDualAiVisibility();
+        return;
+      } catch (err) {
+        lastErr = String(err?.message || err);
+        break;
+      }
+    }
+    lastGeminiEval = null;
+    lastGeminiMeta = { status: "FAILED", model: usedModel, latency_ms: Math.round(performance.now() - t0), error: lastErr };
+    refreshDualAiVisibility();
+  }
+
+  function runSingle(triggerGemini = false) {
     if (!SoilAISandboxEngine.isReady()) return;
     lastInput = readSingleInput();
+    lastGeminiMeta = null;
+    lastGeminiEval = null;
     const t0 = performance.now();
     const res = SoilAISandboxEngine.evaluate(lastInput);
     renderSingleResult(res, performance.now() - t0);
+    refreshDualAiVisibility();
+    const autoGem = Boolean(document.getElementById("in-gemini-enable")?.checked);
+    const hasKey = Boolean((document.getElementById("in-gemini-key")?.value || "").trim());
+    if ((triggerGemini || autoGem) && hasKey && !res.is_hardware_error) {
+      runGeminiForInput(lastInput);
+    }
   }
 
   function syncRegionPresetDropdown() {
@@ -3448,8 +3940,18 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
       document.getElementById("custom-raw-wrap").classList.toggle("hidden", e.target.value !== "custom_json");
     });
 
-    document.getElementById("btn-run-now").addEventListener("click", runSingle);
-    document.getElementById("btn-run-main").addEventListener("click", runSingle);
+    document.getElementById("btn-run-now").addEventListener("click", () => runSingle(false));
+    document.getElementById("btn-run-main").addEventListener("click", () => runSingle(false));
+    document.getElementById("btn-run-gemini-only").addEventListener("click", () => {
+      if (!lastInput) runSingle(false);
+      if (lastInput) {
+        if (activeSandboxProvider === "internal") setSandboxProvider("compare");
+        runGeminiForInput(lastInput);
+      }
+    });
+    document.querySelectorAll("[data-sb-provider]").forEach((btn) => {
+      btn.addEventListener("click", () => setSandboxProvider(btn.getAttribute("data-sb-provider")));
+    });
     document.getElementById("tab-single-btn").addEventListener("click", () => switchTab("single"));
     document.getElementById("tab-batch-btn").addEventListener("click", () => switchTab("batch"));
 
@@ -3505,10 +4007,12 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
 def main() -> None:
     manifest, models_b64, grid_b64 = build_payloads()
     manifest_json = json.dumps(manifest, ensure_ascii=False, separators=(",", ":"))
+    gemini_cfg_json = json.dumps(_load_gemini_ssot_constants(), ensure_ascii=False, separators=(",", ":"))
     html = (
         HTML_TEMPLATE.replace("__MANIFEST_JSON__", manifest_json)
         .replace("__MODELS_B64__", models_b64)
         .replace("__GRID_B64__", grid_b64)
+        .replace("__GEMINI_CONFIG_JSON__", gemini_cfg_json)
     )
     OUT_HTML_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_HTML_PATH.write_text(html, encoding="utf-8")

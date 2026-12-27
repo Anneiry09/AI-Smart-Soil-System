@@ -635,7 +635,7 @@ def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
 
 def test_web_auth_otp_forgot_password_and_google_contracts(client):
     html = client.get("/").text
-    assert "/static/css/dashboard.css?v=20261219e" in html
+    assert "/static/css/dashboard.css?v=20261227a" in html
     for script in (
         "core.js",
         "farmer_labels.js",
@@ -649,9 +649,9 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         "admin_confirm.js",
         "admin.js",
     ):
-        assert f"/static/js/{script}?v=20261219e" in html, f"Chưa bump cache-busting cho {script}"
+        assert f"/static/js/{script}?v=20261227a" in html, f"Chưa bump cache-busting cho {script}"
 
-    assert html.index("/static/js/firebase_phone.js?v=20261219e") < html.index("/static/js/auth.js?v=20261219e")
+    assert html.index("/static/js/firebase_phone.js?v=20261227a") < html.index("/static/js/auth.js?v=20261227a")
     assert html.count("SMS (Firebase)") == 3
     assert 'id="firebase-recaptcha-container"' in html
     assert "firebase-app-compat.js" not in html, "Firebase JS SDK phải lazy-load, không nạp sẵn trên index.html"
@@ -836,7 +836,7 @@ def test_web_rbac_reset_deeplink_drawer_and_danger_confirm_contracts(client):
 
     assert re.search(r'id="admin-detail-drawer-backdrop"[^>]*\bhidden\b', html)
     assert re.search(r'id="admin-danger-modal"[^>]*\bhidden\b', html)
-    assert html.index("/static/js/admin_confirm.js?v=20261219e") < html.index("/static/js/admin.js?v=20261219e")
+    assert html.index("/static/js/admin_confirm.js?v=20261227a") < html.index("/static/js/admin.js?v=20261227a")
 
     confirm_res = client.get("/static/js/admin_confirm.js")
     assert confirm_res.status_code == 200
@@ -1086,4 +1086,28 @@ def test_web_profile_privacy_modal_and_super_admin_delete_contracts(client):
                 text=True,
             )
             assert proc.returncode == 0, f"Lỗi cú pháp JS ở {name}: {proc.stderr}"
+
+
+def test_cross_account_reset_clears_ai_stage_card_and_cached_zones(client):
+    auth_js = client.get("/static/js/auth.js").text
+    ai_js = client.get("/static/js/ai.js").text
+    telemetry_js = client.get("/static/js/telemetry.js").text
+    core_js = client.get("/static/js/core.js").text
+
+    reset_fn_pos = auth_js.index("function resetClientUiState()")
+    reset_fn_end = auth_js.index("function showAuthScreen", reset_fn_pos)
+    reset_body = auth_js[reset_fn_pos:reset_fn_end]
+    assert "SD.ai.resetState()" in reset_body
+
+    assert "function resetState()" in ai_js
+    assert "function clearDiagnosticView()" in ai_js
+    assert "cachedZones = []" in ai_js
+    assert "selectedZoneId = null" in ai_js
+    assert "sessionEpoch" in ai_js
+    assert "stageCard.hidden = true" in ai_js
+
+    assert "ai-stage-analysis-card" in telemetry_js
+    assert "SD.ai.clearDiagnosticView()" in telemetry_js
+    assert "_storageSet(ACTIVE_DEVICE_KEY, '')" in core_js
+
 

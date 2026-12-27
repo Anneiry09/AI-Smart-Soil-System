@@ -6,6 +6,7 @@
   let chemChart = null;
   let lastSeenMedianId = null;
   let wasMeasuring = false;
+  let lastControlIsOnline = null;
 
   const CHART_FONT = {
     family: 'Be Vietnam Pro, system-ui, sans-serif',
@@ -133,6 +134,9 @@
     if (!ctrl) return;
     const prevMeasuring = wasMeasuring;
     wasMeasuring = Boolean(ctrl.is_measuring);
+    if (typeof ctrl.is_online === 'boolean') {
+      lastControlIsOnline = ctrl.is_online;
+    }
 
     if (typeof SD.setDeviceMeasuring === 'function') {
       SD.setDeviceMeasuring(wasMeasuring);
@@ -312,7 +316,21 @@
     const shapList = document.getElementById('ai-shap-list');
     if (shapList) shapList.innerHTML = '';
 
-    if (SD.ai && typeof SD.ai.renderSoilProfile === 'function') {
+    const stageCard = document.getElementById('ai-stage-analysis-card');
+    if (stageCard) stageCard.hidden = true;
+    const compareSection = document.getElementById('ai-compare-section');
+    if (compareSection) {
+      compareSection.hidden = true;
+      compareSection.innerHTML = '';
+    }
+    const geminiPlaceholder = document.getElementById('ai-gemini-placeholder');
+    if (geminiPlaceholder) geminiPlaceholder.hidden = true;
+    const providerBar = document.getElementById('ai-provider-switcher');
+    if (providerBar) providerBar.hidden = true;
+
+    if (SD.ai && typeof SD.ai.clearDiagnosticView === 'function') {
+      SD.ai.clearDiagnosticView();
+    } else if (SD.ai && typeof SD.ai.renderSoilProfile === 'function') {
       SD.ai.renderSoilProfile(null);
     }
   }
@@ -320,6 +338,7 @@
   function resetState() {
     lastSeenMedianId = null;
     wasMeasuring = false;
+    lastControlIsOnline = null;
     if (typeof SD.setDeviceMeasuring === 'function') {
       SD.setDeviceMeasuring(false);
     }
@@ -352,7 +371,9 @@
       const diffSeconds = recordDate
         ? Math.abs((now.getTime() - recordDate.getTime()) / 1000)
         : 999;
-      const isOnline = hasOwnedDevice && diffSeconds < 60;
+      const isOnline =
+        hasOwnedDevice &&
+        (lastControlIsOnline !== null ? lastControlIsOnline : diffSeconds < 60);
 
       const pill = document.getElementById('device-pill');
       const dot = document.getElementById('pill-dot');
