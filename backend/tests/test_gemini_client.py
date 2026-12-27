@@ -5,7 +5,9 @@ from app.modules.soil_ai.gemini_client import (
     GeminiSoilAnalyzer,
     GeminiSoilInput,
     build_gemini_user_payload,
+    get_gemini_rate_limit_remaining_seconds,
     normalize_gemini_evaluation,
+    reset_gemini_runtime_guards,
 )
 
 
@@ -226,3 +228,82 @@ def test_analyzer_handles_timeout_and_malformed_json_without_raising():
     assert bad_outcome.ok is False
     assert bad_outcome.evaluation is None
     assert bad_outcome.error_message
+
+
+def test_analyzer_ttl_cache_and_429_cooldown_guard_and_helium_body():
+    """Verify TTL cache, HTTP 429 cooldown short-circuit (0 network calls), and gemini-helium thought/temperature handling."""
+    reset_gemini_runtime_guards()
+    try:
+        # 1. TTL Cache hit + gemini-helium omits temperature & skips thought parts
+        http_calls = []
+
+        def ok_helium_handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            http_calls.append((str(request.url), body))
+            assert "temperature" not in body["generationConfig"]
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"text": "internal chain of thought", "thought": True},
+                                    {"text": json.dumps(_sample_gemini_json())},
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+        helium_analyzer = GeminiSoilAnalyzer(
+            api_key="secret-test-key",
+            primary_model="gemini-helium",
+            fallback_model="gemini-2.5-flash",
+            timeout_seconds=10.0,
+            transport=httpx.MockTransport(ok_helium_handler),
+        )
+        inp_a = GeminiSoilInput(
+            moisture=21.4, temperature=30.6, ec=87.0, ph=5.6,
+            latitude=10.88, longitude=106.751,
+            target_crop_id="durian", growth_stage="seedling",
+            measured_at="2026-12-28T01:00:00Z",
+        )
+        inp_a_same = GeminiSoilInput(
+            moisture=21.4, temperature=30.6, ec=87.0, ph=5.6,
+            latitude=10.88, longitude=106.751,
+            target_crop_id="durian", growth_stage="seedling",
+            measured_at="2026-12-28T01:05:00Z",  # different timestamp -> still hits cache
+        )
+        out1 = helium_analyzer.analyze(inp_a)
+        out2 = helium_analyzer.analyze(inp_a_same)
+        assert out1.ok is True and out1.from_cache is False and out1.model_used == "gemini-helium"
+        assert out2.ok is True and out2.from_cache is True and out2.latency_ms == 0
+        assert len(http_calls) == 1
+
+        # 2. HTTP 429 activates global cooldown and short-circuits subsequent requests with 0 network calls
+        rl_calls = []
+
+        def rate_limit_handler(request: httpx.Request) -> httpx.Response:
+            rl_calls.append(str(request.url))
+            return httpx.Response(429, headers={"Retry-After": "30"}, json={"error": {"message": "Quota exceeded"}})
+
+        rl_analyzer = GeminiSoilAnalyzer(
+            api_key="secret-test-key",
+            primary_model="gemini-3-flash-preview",
+            fallback_model="gemini-2.5-flash",
+            timeout_seconds=10.0,
+            transport=httpx.MockTransport(rate_limit_handler),
+        )
+        inp_b = GeminiSoilInput(moisture=38.7, temperature=26.7, ec=853.0, ph=6.3, latitude=10.88, longitude=106.751)
+        inp_c = GeminiSoilInput(moisture=35.0, temperature=25.0, ec=400.0, ph=6.0, latitude=10.04, longitude=105.78)
+        r1 = rl_analyzer.analyze(inp_b)
+        r2 = rl_analyzer.analyze(inp_c)
+        assert r1.ok is False and r1.rate_limited is True
+        assert r2.ok is False and r2.rate_limited is True and r2.latency_ms == 0
+        assert "soil ai v2" in (r2.error_message or "").lower()
+        assert len(rl_calls) == 1  # Second call short-circuited without hitting network
+        assert get_gemini_rate_limit_remaining_seconds() > 0.0
+    finally:
+        reset_gemini_runtime_guards()

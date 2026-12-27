@@ -841,3 +841,119 @@ def test_v6_five_edge_case_fixes():
     assert n02a["stage_soil_analysis"]["npk_locked"] is False
     assert n02a["soil_health"]["base_health_score"] > n02a["soil_hydraulics"]["sqi_score"] + 10.0
     assert n02a["soil_health"]["health_score"] >= 65.0  # Smooth buffer avoids 25-pt cliff drop to 52.9
+
+
+def test_v6_hw_refinement_p1_p2_and_offline_hardware_bench():
+    """Verify P1-1..P1-4 & P2-1..P2-3 on offline hardware benchmark (HW01, HW02) + 12 VN subregions (0 API calls)."""
+    import json
+    from pathlib import Path
+
+    bench_path = Path(__file__).resolve().parents[2] / "docs" / "test_cases" / "soil_ai_hardware_bench.json"
+    bench = json.loads(bench_path.read_text(encoding="utf-8"))
+    cases_by_id = {c["id"]: c for c in bench["test_cases"]}
+    assert "HW01" in cases_by_id and "HW02" in cases_by_id
+
+    ev = SoilAIEvaluator.get_instance()
+
+    def _run_hw(cid: str) -> dict:
+        inp = cases_by_id[cid]["inputs"]
+        raw = [
+            {
+                "moisture": s["moisture"],
+                "temperature": s["temperature"],
+                "ec_us": s["ec"],
+                "ph_raw": s["ph"],
+            }
+            for s in inp["raw_samples"]
+        ]
+        return ev.evaluate(
+            moisture=float(inp["moisture"]),
+            temperature=float(inp["temp"]),
+            ec=float(inp["ec"]),
+            ph=float(inp["ph"]),
+            n=float(inp["n"]),
+            p=float(inp["p"]),
+            k=float(inp["k"]),
+            latitude=float(inp["lat"]),
+            longitude=float(inp["lon"]),
+            raw_samples=raw,
+            target_crop_id=inp["crop"],
+            growth_stage=inp["stage"],
+            npk_is_lab_verified=bool(inp["is_lab_npk"]),
+        )
+
+    # HW01: Dry Di An (21.4% < WP 23.3%, EC=87, Temp=30.6C, Durian seedling)
+    hw01 = _run_hw("HW01")
+    assert hw01["sensor_guard"]["status"] == "VALID_SOIL"
+    assert hw01["sensor_guard"]["window_size"] == 10
+    # P1-2(a): EC < 200 under WP -> WARNING (0 penalty), measurement_warnings, action plan recheck EC
+    hw01_ec = next(c for c in hw01["stage_soil_analysis"]["parameter_checks"] if c["key"] == "ec")
+    assert hw01_ec["status"] == "WARNING"
+    assert "tụt ảo" in hw01_ec["note_vi"].lower()
+    assert any("tụt ảo" in w.lower() for w in hw01["soil_profile"]["measurement_warnings"])
+    hw01_plan_txt = "\n".join(f"{a['title']} {a['detail']}" for a in hw01["action_plan"])
+    assert "đo lại ec" in hw01_plan_txt.lower()
+    # P2-3: Seedling root temp 30.6 > max(28, 32-2=30) -> WARNING (-4 pts, not RISK)
+    hw01_temp = next(c for c in hw01["stage_soil_analysis"]["parameter_checks"] if c["key"] == "temperature")
+    assert hw01_temp["status"] == "WARNING"
+    assert hw01["stage_soil_analysis"]["stage_score"] == 64.0  # 100 - 32 (drought) - 0 (EC dry) - 4 (seedling temp)
+    # P1-3: soil_health.code unchanged, label_vi synced with drought + npk_locked
+    assert hw01["soil_health"]["code"] == "TRUNG_BINH"
+    assert "cần bổ sung cân đối" not in hw01["soil_health"]["label_vi"].lower()
+    assert "tạm khóa" in hw01["soil_health"]["label_vi"].lower()
+    # P1-4: cinnamon drops out of Top 3 perennials at Di An (elev=18m)
+    hw01_per = [c["crop_id"] for c in hw01["crop_recommendations_by_group"]["perennial_strategic"]]
+    assert "cinnamon" not in hw01_per
+    # P2-1: additive measurement_metadata & confidence_advisory_vi
+    assert hw01["measurement_metadata"]["sensor_in_situ"]["ec_scale"] == "in_situ_bulk_ec_conservative_proxy"
+    assert hw01["measurement_metadata"]["sensor_in_situ"]["dry_soil_ec_artifact_risk"] is True
+    assert hw01["measurement_metadata"]["map_priors"]["texture_source"] == "soilgrids_0p05"
+    assert hw01["measurement_metadata"]["lab_verified"]["npk_is_lab_verified"] is False
+    assert hw01["confidence_advisory_vi"]
+    # P2-2: Di An subregion common_match, profile_code preserved
+    assert hw01["soil_profile"]["profile_code"] == "DAT_CHUA_NHE"
+    assert "đất xám bạc màu" in hw01["soil_profile"]["common_match"].lower()
+
+    # HW02: Wet + Fert Di An (38.7% > FC 33.7%, EC=853, K==EC=853, Durian seedling)
+    hw02 = _run_hw("HW02")
+    assert hw02["sensor_guard"]["status"] == "VALID_SOIL"
+    assert hw02["risk_level"] == "MEDIUM"
+    # P1-1: No contradiction between Step 1 (drain/reduce watering) and Step 2 (wait dry below FC before flushing)
+    hw02_plan_txt = "\n".join(f"{a['title']} {a['detail']}" for a in hw02["action_plan"])
+    assert "khơi rãnh thoát nước" in hw02_plan_txt.lower()
+    assert "tưới xả loãng muối" not in hw02_plan_txt.lower()
+    assert "tăng lượng nước ngọt rửa muối" not in hw02_plan_txt.lower()
+    assert "chờ đất ráo dưới fc" in hw02_plan_txt.lower()
+    assert "k2so4" in hw02_plan_txt.lower()
+    assert hw02["measurement_metadata"]["sensor_in_situ"]["dry_soil_ec_artifact_risk"] is False
+
+    # P1-2(b): Wet seedling with EC < 200 -> WARNING (-8 pts), while G1A flowering stays 100 / OPTIMAL / LOW
+    wet_seed_low_ec = ev.evaluate(
+        moisture=31.0, temperature=27.0, ec=87.0, ph=5.8,
+        n=0.0, p=0.0, k=0.0, latitude=10.88, longitude=106.751,
+        target_crop_id="durian", growth_stage="seedling", npk_is_lab_verified=False,
+        raw_samples=_make_realistic_raw_samples(31.0, 27.0, 87.0, 5.8),
+    )
+    ws_ec = next(c for c in wet_seed_low_ec["stage_soil_analysis"]["parameter_checks"] if c["key"] == "ec")
+    assert ws_ec["status"] == "WARNING"
+    assert wet_seed_low_ec["stage_soil_analysis"]["stage_score"] == 92.0
+
+    # P2-2: Verify all 12 benchmark VN subregions resolve cleanly without bounding-box collision
+    expected_subregions = [
+        ("Di An", 10.88, 106.751, 5.6, 87, "đất xám bạc màu"),
+        ("Xuan Loc", 10.925, 107.385, 5.8, 600, "đông nam bộ"),
+        ("Can Tho", 10.04, 105.78, 6.2, 500, "phù sa ngọt đồng bằng sông cửu long"),
+        ("Cau Duc", 9.78, 105.47, 4.3, 650, "đất phèn"),
+        ("Ba Tri", 10.04, 106.59, 6.4, 2800, "nhiễm mặn đồng bằng sông cửu long"),
+        ("Hoa Thang", 11.065, 108.415, 6.0, 420, "nam trung bộ"),
+        ("Ham Thuan Nam", 10.89, 107.94, 6.0, 550, "nam trung bộ"),
+        ("Cau Dat", 11.835, 108.555, 5.5, 320, "lâm viên"),
+        ("Chu Se", 13.69, 108.08, 5.6, 480, "tây nguyên"),
+        ("Dong Phu", 11.46, 106.90, 4.8, 320, "đất đỏ bazan / feralit đông nam bộ"),
+        ("Hai Duong", 21.05, 106.25, 6.2, 550, "đồng bằng sông hồng"),
+        ("Tan Cuong", 21.56, 105.76, 4.8, 350, "trung du bắc bộ"),
+    ]
+    for name, la, lo, ph_v, ec_v, substr in expected_subregions:
+        r = ev.evaluate(30.0, 26.0, ec_v, ph_v, latitude=la, longitude=lo)
+        cm = r["soil_profile"]["common_match"].lower()
+        assert substr in cm, f"{name}: expected '{substr}' in common_match='{cm}'"

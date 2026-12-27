@@ -976,7 +976,8 @@
         "ph_group": "acidophilic",
         "plant_form": "woody_perennial",
         "waterlogging_sensitive": true,
-        "cold_sensitive": false
+        "cold_sensitive": false,
+        "upland_hill_crop": true
       }
     },
     "watermelon": {
@@ -1406,6 +1407,25 @@
       "title_mild_vi": "Thau rửa mặn bằng nước ngọt (ECw < 2000 µS/cm) & bổ sung thạch cao (gypsum)",
       "detail_mild_vi": "EC = {ec:.0f} µS/cm đang tiệm cận/vượt ngưỡng mặn của {crop_vi}. Dẫn nước ngọt ECw < 2000 µS/cm rửa mặn định kỳ và bổ sung thạch cao (gypsum) giữ cân bằng Ca²⁺/Na⁺ vùng rễ."
     },
+    "upland_salinity_mild_excess_wet": {
+      "intent": "salinity_flush",
+      "category": "salinity",
+      "requires": {
+        "moisture_condition": [
+          "EXCESS_WET",
+          "WATERLOGGED_RISK"
+        ]
+      },
+      "forbidden": {
+        "water_regime": [
+          "flooded_paddy"
+        ]
+      },
+      "title_severe_vi": "Thoát nước ngập trước, sau đó xả mặn từng đợt ngắn (tránh KCl, ưu tiên K2SO4 / SOP)",
+      "detail_severe_vi": "Độ ẩm ({moisture:.1f}%) đang vượt FC ({fc:.1f}%) kèm EC = {ec:.0f} µS/cm vượt trần ({ec_max:.0f} µS/cm) của {crop_vi}. Khơi thoát nước ngập trước rồi rửa mặn từng đợt ngắn có thoát đáy; tránh phân chỉ số muối cao (KCl), ưu tiên K2SO4 (SOP).",
+      "title_mild_vi": "Tạm ngưng phân vô cơ/KCl, chờ đất ráo dưới FC rồi mới xả loãng nhẹ nếu EC vẫn cao",
+      "detail_mild_vi": "Độ ẩm ({moisture:.1f}%) đang vượt sức chứa ẩm FC ({fc:.1f}%) kèm EC = {ec:.0f} µS/cm (ngưỡng cảnh báo {ec_warn:.0f} µS/cm). KHÔNG tưới xả muối ồ ạt lúc này để tránh ngạt/thối rễ {crop_vi}; tạm ngưng bón phân vô cơ (đặc biệt KCl), ưu tiên khơi thoát nước cho đất ráo về dưới FC, sau đó đo lại EC và chỉ xả nhẹ nếu EC vẫn cao (khi bón lại ưu tiên K2SO4 / SOP)."
+    },
     "upland_salinity_flush": {
       "intent": "salinity_flush",
       "category": "water_salinity",
@@ -1461,6 +1481,20 @@
       },
       "title_vi": "Phủ bổi rơm rạ giữ ẩm bề mặt luống",
       "detail_vi": "Che phủ quanh gốc bằng rơm rạ mục hoặc cỏ khô để giảm bốc thoát hơi nước."
+    },
+    "drought_recovery_recheck_ec": {
+      "intent": "drought_recovery",
+      "category": "recovery",
+      "priority": "BOI_DUONG",
+      "priority_vi": "Bồi dưỡng",
+      "requires": {
+        "ec_condition": [
+          "LOW_MINERAL_DISSOLVED"
+        ]
+      },
+      "forbidden": {},
+      "title_vi": "Đo lại EC sau 2–3 ngày khi độ ẩm đã ổn định trên WP rồi mới bón phân",
+      "detail_vi": "EC đo lúc đất khô ({ec:.0f} µS/cm tại {moisture:.1f}% < WP {wp:.1f}%) có thể bị tụt ảo do thiếu nước hòa tan ion. Sau khi tưới đưa ẩm độ ổn định về {target_m_min:.0f}–{target_m_max:.0f}%, đo lại cảm biến EC để xác định nhu cầu dinh dưỡng thực trước khi bón phân hòa tan."
     },
     "drought_recovery_wait": {
       "intent": "drought_recovery",
@@ -2598,5 +2632,116 @@
       "cec_cmolkg": 20.0,
       "cec_max_cmolkg": 26.0
     }
-  }
+  },
+  "vn_soil_subregions": [
+    {
+      "id": "mekong_delta_acid_sulfate",
+      "lat_min": 8.5,
+      "lat_max": 11.0,
+      "lon_min": 104.4,
+      "lon_max": 106.8,
+      "elev_max": 10.0,
+      "ph_max": 4.9,
+      "label_vi": "Đất phèn / phèn trũng Đồng bằng sông Cửu Long (giàu tầng sinh phèn, phù hợp lúa/khóm chịu phèn hoặc cần vôi hóa & ém phèn)"
+    },
+    {
+      "id": "mekong_delta_coastal_saline",
+      "lat_min": 8.5,
+      "lat_max": 10.6,
+      "lon_min": 104.8,
+      "lon_max": 106.9,
+      "elev_max": 10.0,
+      "ec_min": 1500.0,
+      "label_vi": "Đất phù sa ven biển nhiễm mặn Đồng bằng sông Cửu Long (cần kiểm soát xâm nhập mặn, ưu tiên dừa/lúa chịu mặn)"
+    },
+    {
+      "id": "mekong_delta_alluvial",
+      "lat_min": 8.5,
+      "lat_max": 11.0,
+      "lon_min": 104.4,
+      "lon_max": 106.7,
+      "elev_max": 10.0,
+      "label_vi": "Đất phù sa ngọt Đồng bằng sông Cửu Long (màu mỡ, mực nước ngầm cao, thuận lợi lúa nước & cây ăn trái lên liếp)"
+    },
+    {
+      "id": "south_central_coastal_sandy",
+      "lat_min": 10.6,
+      "lat_max": 12.2,
+      "lon_min": 107.6,
+      "lon_max": 109.4,
+      "elev_max": 120.0,
+      "label_vi": "Đất cát / thịt pha cát duyên hải Nam Trung Bộ (thoát nước nhanh, lượng mưa thấp, thuận lợi thanh long, dưa hấu & cây chịu hạn)"
+    },
+    {
+      "id": "lam_dong_highland_plateau",
+      "lat_min": 11.3,
+      "lat_max": 12.3,
+      "lon_min": 107.8,
+      "lon_max": 108.9,
+      "elev_min": 700.0,
+      "label_vi": "Đất đỏ bazan / feralit cao nguyên Lâm Viên – Đà Lạt (khí hậu mát quanh năm, lý tưởng cho Cà phê Arabica, rau hoa ôn đới & bơ)"
+    },
+    {
+      "id": "central_highlands_red_basalt",
+      "lat_min": 11.6,
+      "lat_max": 15.2,
+      "lon_min": 107.3,
+      "lon_max": 108.9,
+      "elev_min": 250.0,
+      "label_vi": "Đất đỏ bazan Tây Nguyên (tầng canh tác sâu, giàu mùn, thuận lợi Cà phê Robusta, Hồ tiêu, Sầu riêng & Bơ)"
+    },
+    {
+      "id": "southeast_red_basalt_upland",
+      "lat_min": 10.7,
+      "lat_max": 12.2,
+      "lon_min": 106.7,
+      "lon_max": 107.6,
+      "elev_min": 60.0,
+      "label_vi": "Đất đỏ bazan / feralit Đông Nam Bộ (thoát nước tốt, phù hợp Sầu riêng, Cao su, Điều, Hồ tiêu & cây ăn trái)"
+    },
+    {
+      "id": "southeast_gray_old_alluvial",
+      "lat_min": 10.5,
+      "lat_max": 11.7,
+      "lon_min": 105.9,
+      "lon_max": 107.6,
+      "elev_max": 60.0,
+      "label_vi": "Đất xám bạc màu / Phù sa cổ Đông Nam Bộ (thoát nước khá, cần bổ sung hữu cơ & giữ ẩm cho cây ăn trái)"
+    },
+    {
+      "id": "red_river_delta_alluvial",
+      "lat_min": 19.8,
+      "lat_max": 21.35,
+      "lon_min": 105.4,
+      "lon_max": 106.9,
+      "elev_max": 20.0,
+      "label_vi": "Đất phù sa Đồng bằng sông Hồng (giàu phù sa mịn, thuận lợi lúa nước, rau màu vụ Đông & khoai tây)"
+    },
+    {
+      "id": "northern_midland_hill_ferralitic",
+      "lat_min": 21.1,
+      "lat_max": 22.8,
+      "lon_min": 104.5,
+      "lon_max": 107.5,
+      "elev_min": 20.0,
+      "label_vi": "Đất feralit đồi trung du Bắc Bộ (đất chua nhẹ đến chua, thuận lợi Chè, cây ăn quả có múi & vải thiều)"
+    },
+    {
+      "id": "northwest_mountain_ferralitic",
+      "lat_min": 20.2,
+      "lat_max": 22.9,
+      "lon_min": 102.1,
+      "lon_max": 104.6,
+      "elev_min": 200.0,
+      "label_vi": "Đất feralit vùng núi Tây Bắc (địa hình dốc, khí hậu mát, phù hợp Chè, cây ăn quả ôn đới/cận nhiệt & cà phê vùng cao)"
+    },
+    {
+      "id": "central_coast_hills",
+      "lat_min": 12.3,
+      "lat_max": 19.8,
+      "lon_min": 105.0,
+      "lon_max": 109.4,
+      "label_vi": "Đất đồi gò / phù sa ven biển Miền Trung (chú ý thoát nước mùa mưa và giữ ẩm mùa nắng)"
+    }
+  ]
 }

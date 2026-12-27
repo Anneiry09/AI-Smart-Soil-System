@@ -190,18 +190,23 @@ def compare_case(tc_entry: Dict[str, Any], py_res: Dict[str, Any]) -> Dict[str, 
     if ("shap_attributions" in py_h) != ("shap_attributions" in js_h):
         logic_diffs.append({"field": "soil_hydraulics.has_shap_attributions_key", "py": "shap_attributions" in py_h, "js": "shap_attributions" in js_h})
 
-    if py_res["soil_health"]["health_score"] != js_res["soil_health"]["health_score"]:
-        logic_diffs.append({"field": "soil_health.health_score", "py": py_res["soil_health"]["health_score"], "js": js_res["soil_health"]["health_score"]})
+    for sf in ("health_score", "code", "label_vi"):
+        if py_res["soil_health"].get(sf) != js_res["soil_health"].get(sf):
+            logic_diffs.append({"field": f"soil_health.{sf}", "py": py_res["soil_health"].get(sf), "js": js_res["soil_health"].get(sf)})
     for f in ("risk_level", "overall_title"):
         if py_res.get(f) != js_res.get(f):
             logic_diffs.append({"field": f, "py": py_res.get(f), "js": js_res.get(f)})
 
     if py_res.get("diagnostic_facts") != js_res.get("diagnostic_facts"):
         logic_diffs.append({"field": "diagnostic_facts", "py": py_res.get("diagnostic_facts"), "js": js_res.get("diagnostic_facts")})
+    if py_res.get("measurement_metadata") != js_res.get("measurement_metadata"):
+        logic_diffs.append({"field": "measurement_metadata", "py": py_res.get("measurement_metadata"), "js": js_res.get("measurement_metadata")})
+    if py_res.get("confidence_advisory_vi") != js_res.get("confidence_advisory_vi"):
+        text_only_diffs.append({"field": "confidence_advisory_vi", "py": py_res.get("confidence_advisory_vi"), "js": js_res.get("confidence_advisory_vi")})
 
     py_prof = py_res.get("soil_profile") or {}
     js_prof = js_res.get("soil_profile") or {}
-    for pf in ("profile_code", "profile_name", "tags"):
+    for pf in ("profile_code", "profile_name", "common_match", "tags", "measurement_warnings"):
         if py_prof.get(pf) != js_prof.get(pf):
             logic_diffs.append({"field": f"soil_profile.{pf}", "py": py_prof.get(pf), "js": js_prof.get(pf)})
 
@@ -349,7 +354,19 @@ def main() -> None:
         else:
             soil_texture_override = str(tex_raw or "").strip() or None
 
-        samples = make_batch_samples_like_sandbox(sg_mode, moisture, temperature, ec, ph)
+        custom_raw = inp.get("raw_samples")
+        if sg_mode == "custom_raw" and isinstance(custom_raw, list) and custom_raw:
+            samples = [
+                {
+                    "moisture": float(s["moisture"]),
+                    "temperature": float(s["temperature"]),
+                    "ec": float(s.get("ec", s.get("ec_us", 0.0))),
+                    "ph": float(s.get("ph", s.get("ph_raw", 7.0))),
+                }
+                for s in custom_raw
+            ]
+        else:
+            samples = make_batch_samples_like_sandbox(sg_mode, moisture, temperature, ec, ph)
 
         pydantic_error = None
         try:

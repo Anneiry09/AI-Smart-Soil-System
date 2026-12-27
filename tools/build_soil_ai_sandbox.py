@@ -667,6 +667,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
               <label for="in-gemini-model">Model Gemini (tự fallback 2.5-flash)</label>
               <select id="in-gemini-model">
                 <option value="gemini-3-flash-preview">gemini-3-flash-preview (Mặc định)</option>
+                <option value="gemini-helium">gemini-helium (Gemini Helium)</option>
                 <option value="gemini-2.5-flash">gemini-2.5-flash (Ổn định)</option>
                 <option value="gemini-2.5-pro">gemini-2.5-pro (Suy luận sâu)</option>
               </select>
@@ -727,6 +728,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             </div>
           </div>
           <div class="kpi-grid" id="out-hydraulics-kpis"></div>
+          <div id="out-confidence-advisory" class="hidden" style="margin-top:8px; font-size:0.78rem; color:var(--ink-muted); border-top:1px dashed var(--line); padding-top:6px;"></div>
+          <details id="out-meas-meta-details" class="hidden" style="margin-top:6px; font-size:0.77rem; color:var(--ink-2);">
+            <summary style="cursor:pointer; font-weight:600; color:var(--ink-muted);">ℹ️ Minh bạch nguồn đo &amp; chuẩn cảm biến (RS485 / SoilGrids / Lab)</summary>
+            <div id="out-meas-meta-body" style="margin-top:6px; padding:8px 10px; background:var(--bg); border:1px solid var(--line); border-radius:8px; line-height:1.45;"></div>
+          </details>
         </div>
 
         <!-- Layer 3 Stage Soil Analysis -->
@@ -1603,7 +1609,8 @@ const SoilAISandboxEngine = (function () {
     ph_group: "neutral_slight_acid",
     plant_form: "woody_perennial",
     waterlogging_sensitive: false,
-    cold_sensitive: false
+    cold_sensitive: false,
+    upland_hill_crop: false
   };
   const FAILED_METRIC_LABELS_VI = {
     moisture_paw: "độ ẩm đất",
@@ -1699,6 +1706,89 @@ const SoilAISandboxEngine = (function () {
     return all;
   }
 
+  function resolveVnSoilSubregion(lat, lon, elevM, ph, ec) {
+    const latF = toFinite(lat), lonF = toFinite(lon);
+    if (latF === null || lonF === null) return null;
+    const elevF = toFinite(elevM);
+    const regs = MANIFEST.stage_profiles.vn_soil_subregions || [];
+    for (const reg of regs) {
+      if (!(Number(reg.lat_min) <= latF && latF <= Number(reg.lat_max))) continue;
+      if (!(Number(reg.lon_min) <= lonF && lonF <= Number(reg.lon_max))) continue;
+      if (reg.elev_min != null && (elevF === null || elevF < Number(reg.elev_min))) continue;
+      if (reg.elev_max != null && (elevF === null || elevF > Number(reg.elev_max))) continue;
+      if (reg.ph_max != null && ph > Number(reg.ph_max)) continue;
+      if (reg.ec_min != null && ec < Number(reg.ec_min)) continue;
+      return reg;
+    }
+    return null;
+  }
+
+  function resolveHealthLabelVi(healthCode, riskLevel, npkLocked, lockCodes, isSgAnomaly) {
+    if (isSgAnomaly) return "Tín hiệu cảm biến bất thường – Cần kiểm tra & đo lại";
+    if (healthCode === "KEM" && (riskLevel === "HIGH" || riskLevel === "CRITICAL" || npkLocked)) {
+      return "Đất gặp rủi ro nghiêm trọng – Cần xử lý khẩn";
+    }
+    if (npkLocked) {
+      if ((lockCodes || []).length >= 2) return "Đất gặp đa rủi ro – Tạm khóa bón phân NPK";
+      if ((lockCodes || []).includes("DROUGHT_BELOW_WP")) return "Đất đang hạn dưới điểm héo – Tạm khóa bón phân NPK";
+      if ((lockCodes || []).includes("SALINITY_EXCESS")) return "Đất nhiễm mặn cao – Tạm khóa bón phân NPK";
+      if ((lockCodes || []).includes("ACID_TOXICITY")) return "Đất chua nặng – Tạm khóa NPK, ưu tiên bón vôi";
+      return "Đất đang có rủi ro – Tạm khóa bón phân NPK";
+    }
+    if (riskLevel === "HIGH" || riskLevel === "CRITICAL") {
+      if (healthCode === "TOT") return "Nền đất tốt nhưng đang có rủi ro cấp tính – Cần xử lý ngay";
+      return "Đất trung bình – Đang có rủi ro cấp tính cần xử lý";
+    }
+    return V2_HEALTH_LABELS_VI[healthCode] || V2_HEALTH_LABELS_VI.TRUNG_BINH;
+  }
+
+  function buildMeasurementMetadataAndAdvisory(moisture, ec, hydraulics, npkIsLabVerified, isSgAnomaly) {
+    const envCtx = hydraulics?.env_context || {};
+    const wp = Number(hydraulics?.wp_vol_pct ?? 18.0);
+    const texSource = String(envCtx.texture_source || "soilgrids_0p05");
+    const texOverride = envCtx.soil_texture_override ?? null;
+    const isDryEcArtifact = (moisture < Math.max(15.0, wp)) && (ec > 0 && ec < 200.0);
+
+    const metadata = {
+      sensor_in_situ: {
+        source: "rs485_7in1_probe",
+        vwc_note_vi: "Độ ẩm thể tích (VWC %) đo bằng đầu dò điện môi tại chỗ (chưa hiệu chuẩn riêng từng loại đất).",
+        ec_scale: "in_situ_bulk_ec_conservative_proxy",
+        ec_note_vi: "Đầu dò đo Bulk EC (ECb) tại chỗ, khác ECe dịch chiết bão hòa phòng Lab (thường ECe ≈ 1.5–2.5 × ECb quanh ẩm độ FC); ngưỡng Tầng 3 là thang đại diện bảo thủ cho cảm biến thực địa.",
+        ph_note_vi: "pH đầu dò tiếp xúc tại chỗ (khác pH KCl/CaCl2 phòng thí nghiệm).",
+        temp_note_vi: "Nhiệt độ đầu dò tại điểm cắm tầng rễ (khác nhiệt độ khí hậu vùng).",
+        npk_reliability: npkIsLabVerified ? "lab_verified" : "rs485_ec_interpolated_low_accuracy",
+        dry_soil_ec_artifact_risk: Boolean(isDryEcArtifact)
+      },
+      map_priors: {
+        source: String(envCtx.source || "train_medians_fallback"),
+        grid_resolution_deg: 0.05,
+        distance_km: envCtx.distance_km ?? null,
+        texture_source: texSource,
+        soil_texture_override: texOverride,
+        note_vi: "Cơ giới đất (cát/thịt/sét), SOC, CEC, BDOD và cao độ lấy từ lưới tham chiếu SoilGrids/WorldClim cấp vùng (có thể ghi đè qua soil_texture_override)."
+      },
+      lab_verified: {
+        npk_is_lab_verified: Boolean(npkIsLabVerified),
+        soil_texture_overridden: Boolean(texOverride)
+      }
+    };
+
+    let advisory;
+    if (isSgAnomaly) {
+      advisory = "Độ tin cậy chuỗi đo đang thấp do Model 2A cảnh báo bất thường đầu dò — cần kiểm tra cảm biến và đo lại nhiều điểm trước khi ra quyết định tưới/bón.";
+    } else if (isDryEcArtifact) {
+      advisory = "Đất đang khô dưới điểm héo nên Bulk EC có thể tụt ảo và nền đất dùng tham chiếu cấp vùng"
+        + (texOverride ? ` (đã ghi đè ${texOverride})` : "")
+        + "; hãy xác minh cơ giới đất thực tế và đo đối chiếu lại trước–sau tưới.";
+    } else if (texOverride) {
+      advisory = `Đã áp dụng loại đất thực địa (${texOverride}); khuyến nghị theo dõi chuỗi đo lặp lại trước–sau tưới để hiệu chuẩn quyết định bón phân thay vì chỉ dựa trên 1 điểm đo đơn lẻ.`;
+    } else {
+      advisory = "FC/WP và nền hữu cơ đang dùng lưới tham chiếu SoilGrids cấp vùng (0.05°); nên chọn đúng loại đất thực địa (nếu biết) và theo dõi xu hướng trước–sau tưới thay vì dựa trên 1 điểm đo đơn lẻ.";
+    }
+    return [metadata, advisory];
+  }
+
   function applyPhysiologicalPostFilter(allScored, ec, ph, envContext = null) {
     const envC = envContext || {};
     const elevM = toFinite(envC.elev_m);
@@ -1726,10 +1816,19 @@ const SoilAISandboxEngine = (function () {
       }
 
       let topoFactor = 1.0;
-      if (traits.waterlogging_sensitive && elevM !== null && elevM <= 15.0 && (bio12Mm === null || bio12Mm >= 1200.0)) {
-        topoFactor = traits.harvest_organ !== "sweet_fruit"
-          ? (0.45 + 0.55 * (Math.max(0.0, elevM) / 15.0))
-          : (0.55 + 0.45 * (Math.max(0.0, elevM) / 15.0));
+      if (elevM !== null && (bio12Mm === null || bio12Mm >= 1200.0)) {
+        const elevF = Math.max(0.0, elevM);
+        if (traits.upland_hill_crop) {
+          if (elevF <= 15.0) {
+            topoFactor = 0.45 + 0.25 * (elevF / 15.0);
+          } else if (elevF < 50.0) {
+            topoFactor = 0.70 + 0.30 * ((elevF - 15.0) / 35.0);
+          }
+        } else if (traits.waterlogging_sensitive && elevF <= 15.0) {
+          topoFactor = traits.harvest_organ !== "sweet_fruit"
+            ? (0.45 + 0.55 * (elevF / 15.0))
+            : (0.55 + 0.45 * (elevF / 15.0));
+        }
       }
       let coldFactor = 1.0;
       if (traits.cold_sensitive && bio6C !== null && bio6C < 15.0) {
@@ -2066,18 +2165,19 @@ const SoilAISandboxEngine = (function () {
       current_text: `pH ${ph.toFixed(2)}`, target_text: `pH ${prof.ph_min.toFixed(1)}–${prof.ph_max.toFixed(1)}`, note_vi: phNote
     });
 
-    // 3. EC (tỉ lệ phạt theo FAO 29 + chọn phác đồ theo Crop Traits)
+    // 3. EC (tỉ lệ phạt theo FAO 29 + chọn phác đồ theo Crop Traits & moisture_condition)
+    const dryEcCutoff = Math.max(15.0, wp);
     let ecStatus = "OPTIMAL", ecCondition = (ec > 0 && ec < 200) ? "LOW_MINERAL_DISSOLVED" : "OPTIMAL";
     let ecNote = `EC = ${ec.toFixed(0)} µS/cm nằm trong dải an toàn (< ${prof.ec_warn_us.toFixed(0)} µS/cm) cho giai đoạn ${stageVi.toLowerCase()}.`;
     if (ec >= prof.ec_max_us) {
       ecStatus = "RISK"; ecCondition = "SALINE_RISK";
       const ecRatio = ec / Math.max(prof.ec_max_us, 500.0);
       penalties += Math.min(44.0, round(26.0 + Math.max(0.0, ecRatio - 1.0) * 18.0, 1));
-      const salIv = selectIntervention("salinity_flush", traits);
+      const salIv = selectIntervention("salinity_flush", { ...traits, moisture_condition: moistureCondition });
       ecNote = `EC = ${ec.toFixed(0)} µS/cm vượt ngưỡng an toàn ${prof.ec_max_us.toFixed(0)} µS/cm (${ecRatio.toFixed(2)}x) của ${cropVi} giai đoạn ${stageVi.toLowerCase()} — nguy cơ cháy rễ, sốc muối và giảm năng suất mạnh.`;
       warnings.push(`Ngưỡng EC bị vượt ở giai đoạn ${stageVi}: ${ec.toFixed(0)} µS/cm (tối đa ${prof.ec_max_us.toFixed(0)} µS/cm cho ${cropVi}).`);
       if (salIv) {
-        const ivVars = { ec, ec_max: prof.ec_max_us, ec_warn: prof.ec_warn_us, crop_vi: cropVi, stage_vi: stageVi.toLowerCase() };
+        const ivVars = { ec, ec_max: prof.ec_max_us, ec_warn: prof.ec_warn_us, crop_vi: cropVi, stage_vi: stageVi.toLowerCase(), moisture, fc };
         actions.push({
           category: "salinity", priority: "KHAN_CAP", priority_vi: "Khẩn cấp",
           title: formatIvTemplate(salIv.title_severe_vi, ivVars),
@@ -2086,19 +2186,26 @@ const SoilAISandboxEngine = (function () {
       }
     } else if (ec >= prof.ec_warn_us || (!isFloodedPaddy && ec > 1700.0)) {
       ecStatus = "WARNING"; ecCondition = "SALINE_WARNING"; penalties += 12;
-      const salIv = selectIntervention("salinity_flush", traits);
-      ecNote = !isFloodedPaddy
-        ? `EC = ${ec.toFixed(0)} µS/cm đang tiệm cận giới hạn (${prof.ec_max_us.toFixed(0)} µS/cm); nên rửa loãng muối và tránh phân chỉ số muối cao (KCl), ưu tiên K2SO4 (SOP).`
-        : `EC = ${ec.toFixed(0)} µS/cm đang tiệm cận giới hạn (${prof.ec_max_us.toFixed(0)} µS/cm); cần kiểm tra nguồn nước tưới và thau rửa mặn.`;
+      const salIv = selectIntervention("salinity_flush", { ...traits, moisture_condition: moistureCondition });
+      if (!isFloodedPaddy && (moistureCondition === "EXCESS_WET" || moistureCondition === "WATERLOGGED_RISK")) {
+        ecNote = `EC = ${ec.toFixed(0)} µS/cm đang tiệm cận giới hạn (${prof.ec_max_us.toFixed(0)} µS/cm) trong khi đất đang dư ẩm (> FC ${fc.toFixed(1)}%); tạm ngưng phân vô cơ/KCl, ưu tiên khơi thoát nước ráo dưới FC rồi mới xả loãng nhẹ nếu EC vẫn cao (khi bón lại ưu tiên K2SO4 / SOP).`;
+      } else if (!isFloodedPaddy) {
+        ecNote = `EC = ${ec.toFixed(0)} µS/cm đang tiệm cận giới hạn (${prof.ec_max_us.toFixed(0)} µS/cm); nên rửa loãng muối và tránh phân chỉ số muối cao (KCl), ưu tiên K2SO4 (SOP).`;
+      } else {
+        ecNote = `EC = ${ec.toFixed(0)} µS/cm đang tiệm cận giới hạn (${prof.ec_max_us.toFixed(0)} µS/cm); cần kiểm tra nguồn nước tưới và thau rửa mặn.`;
+      }
       if (salIv) {
-        const ivVars = { ec, ec_max: prof.ec_max_us, ec_warn: prof.ec_warn_us, crop_vi: cropVi, stage_vi: stageVi.toLowerCase() };
+        const ivVars = { ec, ec_max: prof.ec_max_us, ec_warn: prof.ec_warn_us, crop_vi: cropVi, stage_vi: stageVi.toLowerCase(), moisture, fc };
         actions.push({
           category: "salinity", priority: "THEO_DOI", priority_vi: "Điều chỉnh",
           title: formatIvTemplate(salIv.title_mild_vi, ivVars),
           detail: formatIvTemplate(salIv.detail_mild_vi, ivVars)
         });
       }
-    } else if (ec > 0 && ec < 200 && (stage === "vegetative" || stage === "fruiting")) {
+    } else if (ec > 0 && ec < 200 && moisture < dryEcCutoff) {
+      ecStatus = "WARNING"; ecCondition = "LOW_MINERAL_DISSOLVED";
+      ecNote = `EC = ${ec.toFixed(0)} µS/cm rất thấp nhưng độ ẩm đất (${moisture.toFixed(1)}%) đang dưới ngưỡng khô (${dryEcCutoff.toFixed(1)}%), nguy cơ Bulk EC tụt ảo do màng nước đứt gãy. Cần tưới phục hồi độ ẩm ổn định rồi đo lại EC trước khi đánh giá thiếu khoáng.`;
+    } else if (ec > 0 && ec < 200 && (stage === "seedling" || stage === "vegetative" || stage === "fruiting")) {
       ecStatus = "WARNING"; ecCondition = "LOW_MINERAL_DISSOLVED"; penalties += 8;
       ecNote = `EC thấp (${ec.toFixed(0)} µS/cm) cho thấy dung dịch đất nghèo ion dinh dưỡng trong giai đoạn cần lực.`;
     }
@@ -2142,6 +2249,20 @@ const SoilAISandboxEngine = (function () {
       warnings.push(`Nhiệt độ tầng rễ bất lợi (${temperature.toFixed(1)}°C, chuẩn ${prof.temp_min.toFixed(0)}–${prof.temp_max.toFixed(0)}°C) cho ${cropVi} giai đoạn ${stageVi}${grainBootingNote}.`);
       if (thIv) {
         const ivVars = { temp: temperature, t_min: prof.temp_min, t_max: prof.temp_max, crop_vi: cropVi, stage_vi: stageVi.toLowerCase() };
+        actions.push({
+          category: "thermal", priority: "THEO_DOI", priority_vi: "Điều chỉnh",
+          title: formatIvTemplate(thIv.title_mild_vi, ivVars),
+          detail: formatIvTemplate(thIv.detail_mild_vi, ivVars)
+        });
+      }
+    } else if (stage === "seedling" && temperature > Math.max(28.0, prof.temp_max - 2.0)) {
+      const seedlingTWarn = Math.max(28.0, prof.temp_max - 2.0);
+      tStatus = "WARNING"; thermalCondition = "HEAT_WARNING"; penalties += 4;
+      tNote = `Nhiệt độ tầng rễ ${temperature.toFixed(1)}°C hơi ấm đối với bầu rễ non cây con ${cropVi} (khuyến nghị giữ <= ${seedlingTWarn.toFixed(0)}°C để rễ tơ phát triển ổn định).`;
+      warnings.push(`Tầng rễ cây con ${cropVi} hơi ấm (${temperature.toFixed(1)}°C > ${seedlingTWarn.toFixed(0)}°C) — nên che mát/tủ gốc bảo vệ rễ non.`);
+      const thIv = selectIntervention("thermal_heat", traits);
+      if (thIv) {
+        const ivVars = { temp: temperature, t_min: prof.temp_min, t_max: seedlingTWarn, crop_vi: cropVi, stage_vi: stageVi.toLowerCase() };
         actions.push({
           category: "thermal", priority: "THEO_DOI", priority_vi: "Điều chỉnh",
           title: formatIvTemplate(thIv.title_mild_vi, ivVars),
@@ -2448,6 +2569,8 @@ const SoilAISandboxEngine = (function () {
 
     if (moisture < 15) {
       warnings.push(`Đất quá khô (${moisture.toFixed(1)}% < 15%), chỉ số EC dễ bị tụt ảo. Nên tưới ẩm nhẹ và chờ 5–10 phút rồi đo lại.`);
+    } else if (moisture < wp) {
+      warnings.push(`Độ ẩm đất dưới điểm héo (${moisture.toFixed(1)}% < WP ${wp.toFixed(1)}%), chỉ số Bulk EC dễ bị tụt ảo do màng nước gián đoạn. Cần tưới phục hồi độ ẩm ổn định rồi đo lại EC.`);
     } else if (moisture > 85) {
       warnings.push(`Đất đang bão hòa nước (${moisture.toFixed(1)}% > 85%), nồng độ ion có thể bị pha loãng.`);
     }
@@ -2502,6 +2625,10 @@ const SoilAISandboxEngine = (function () {
     } else if (neutral && ec >= 300 && ec < 1500 && healthCode === "TOT") {
       code = "DAT_TRUNG_TINH_TOT"; name = "Đất trung tính – Giàu dinh dưỡng"; match = "Tương đương nhóm đất thịt / đất phù sa màu mỡ, phù hợp đa số cây trồng";
     }
+    const subregion = envCtx.source === "env_grid_vn_sea"
+      ? resolveVnSoilSubregion(envCtx.grid_lat, envCtx.grid_lon, elevM, ph, ec)
+      : null;
+    if (subregion) match = String(subregion.label_vi);
     return { profile_code: code, profile_name: name, common_match: match, tags, measurement_warnings: warnings };
   }
 
@@ -2650,7 +2777,7 @@ const SoilAISandboxEngine = (function () {
         else addKbStep("drought_mulch");
         if (hasPhAcid) addKbStep("ph_acid_correction", { ph_context: "with_drought" });
         else if (hasPhAlkaline) addKbStep("ph_alkaline", { ph_context: "with_drought" });
-        addKbStep("drought_recovery");
+        addKbStep("drought_recovery", { ec_condition: (ec > 0 && ec < 200.0) ? "LOW_MINERAL_DISSOLVED" : "OPTIMAL" });
       } else if (hasSalinity) {
         const salIv = selectIntervention("salinity_flush", traits);
         primaryRisk = `Nhiễm mặn / Muối hòa tan cao (EC ${ec.toFixed(0)} >= ${ecLimit.toFixed(0)} µS/cm) – Nguy cơ cháy rễ & giảm năng suất`;
@@ -2936,7 +3063,8 @@ const SoilAISandboxEngine = (function () {
     }
     const diag = synthesizeDiagnosis(moisture, temperature, ec, ph, healthCode, healthScore, sq, stageAnalysis);
     const anomNoteVi = isAnom ? SENSOR_GUARD_NOTES_VI[sg.status] : SENSOR_GUARD_NOTES_VI.VALID_SOIL;
-    if (isAnom && !sg.is_valid_soil && Number(sg.confidence) >= 0.85 && Number(sg.window_size || 1) >= 3) {
+    const sgAnomalyTriggered = Boolean(isAnom && !sg.is_valid_soil && Number(sg.confidence) >= 0.85 && Number(sg.window_size || 1) >= 3);
+    if (sgAnomalyTriggered) {
       const sgKb = selectIntervention("sensor_guard_anomaly", {});
       if (sgKb) {
         const sgVars = {
@@ -2961,6 +3089,16 @@ const SoilAISandboxEngine = (function () {
       }
     }
     const diagnosticFacts = buildDiagnosticFacts(moisture, temperature, ec, ph, sq, stageAnalysis);
+    const finalHealthLabelVi = resolveHealthLabelVi(
+      healthCode,
+      diag.risk_level,
+      Boolean(diagnosticFacts.npk_locked),
+      diagnosticFacts.npk_lock_reason_codes || [],
+      sgAnomalyTriggered
+    );
+    const [measurementMetadata, confidenceAdvisoryVi] = buildMeasurementMetadataAndAdvisory(
+      moisture, ec, sq, npkIsLab, sgAnomalyTriggered
+    );
     const targetMatch = targetCropId ? allScoredAdj.find((c) => c.crop_id === targetCropId) : null;
     const targetEval = targetMatch ? buildTargetCropAdvisory(targetMatch, diag.risk_level, diag.crop_prerequisite_note, stageAnalysis) : null;
 
@@ -2977,7 +3115,7 @@ const SoilAISandboxEngine = (function () {
       },
       soil_health: {
         code: healthCode,
-        label_vi: healthLabelVi,
+        label_vi: finalHealthLabelVi,
         base_health_score: baseHealthScore,
         health_score: healthScore,
         model_version: MANIFEST.soil_meta.model_version
@@ -2989,6 +3127,8 @@ const SoilAISandboxEngine = (function () {
       target_crop_evaluation: targetEval,
       stage_soil_analysis: stageAnalysis,
       diagnostic_facts: diagnosticFacts,
+      measurement_metadata: measurementMetadata,
+      confidence_advisory_vi: confidenceAdvisoryVi,
       model_b_version: MANIFEST.crop_meta.model_version,
       pillars,
       soil_profile: profile,
@@ -3248,6 +3388,29 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
       <div class="kpi"><div class="k">Trạng thái ẩm nền</div><div class="v" style="font-size:0.88rem;">${esc(h.moisture_status)}</div><div class="s">${esc(h.moisture_status_vi)}</div></div>
       <div class="kpi"><div class="k">Độ phì nền phổ thông (SQI)</div><div class="v">${h.sqi_score} / 100</div><div class="s">Tầng ${esc(h.sqi_tier)} · Field XGB: ${h.sqi_field_pred}</div></div>
     `;
+
+    const advEl = document.getElementById("out-confidence-advisory");
+    if (advEl) {
+      if (res.confidence_advisory_vi) {
+        advEl.classList.remove("hidden");
+        advEl.textContent = "📌 " + res.confidence_advisory_vi;
+      } else advEl.classList.add("hidden");
+    }
+    const mmDetails = document.getElementById("out-meas-meta-details");
+    const mmBody = document.getElementById("out-meas-meta-body");
+    if (mmDetails && mmBody) {
+      const mm = res.measurement_metadata;
+      if (mm) {
+        mmDetails.classList.remove("hidden");
+        mmBody.innerHTML = `
+          <div><strong>1. Cảm biến tại chỗ (<code>sensor_in_situ</code>):</strong> ${esc(mm.sensor_in_situ?.vwc_note_vi || "")} ${esc(mm.sensor_in_situ?.ec_note_vi || "")}</div>
+          <div style="margin-top:4px;"><strong>2. Lưới tham chiếu vùng (<code>map_priors</code>):</strong> nguồn <code>${esc(mm.map_priors?.source || "")}</code> · <code>${esc(mm.map_priors?.texture_source || "")}</code>${mm.map_priors?.soil_texture_override ? ` (${esc(mm.map_priors.soil_texture_override)})` : ""}. ${esc(mm.map_priors?.note_vi || "")}</div>
+          <div style="margin-top:4px;"><strong>3. Xác thực phòng Lab (<code>lab_verified</code>):</strong> NPK Lab = <code>${mm.lab_verified?.npk_is_lab_verified ? "true" : "false"}</code> · Ghi đè loại đất = <code>${mm.lab_verified?.soil_texture_overridden ? "true" : "false"}</code></div>
+        `;
+      } else {
+        mmDetails.classList.add("hidden");
+      }
+    }
 
     // Stage Card
     const stCard = document.getElementById("out-stage-card");
@@ -3619,6 +3782,9 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
     };
   }
 
+  const geminiSessionCache = new Map();
+  let geminiCooldownUntilMs = 0;
+
   async function runGeminiForInput(inp) {
     const key = (document.getElementById("in-gemini-key")?.value || "").trim();
     const primaryModel = (document.getElementById("in-gemini-model")?.value || "gemini-3-flash-preview").trim();
@@ -3630,10 +3796,6 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
       return;
     }
     if (lastResult?.is_hardware_error) return;
-
-    lastGeminiMeta = { status: "PENDING", model: primaryModel, latency_ms: 0, error: null };
-    lastGeminiEval = null;
-    refreshDualAiVisibility();
 
     const cropOpt = document.getElementById("in-crop")?.selectedOptions?.[0]?.textContent || null;
     const stageOpt = document.getElementById("in-stage")?.selectedOptions?.[0]?.textContent || null;
@@ -3662,23 +3824,54 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
       sample_count: Array.isArray(inp.raw_samples) ? inp.raw_samples.length : 1,
     };
 
-    const reqBody = {
+    const cacheKey = `${primaryModel}::${JSON.stringify(userPayload)}`;
+    const nowMs = Date.now();
+    const cachedHit = geminiSessionCache.get(cacheKey);
+    if (cachedHit && nowMs < cachedHit.expiresAt) {
+      lastGeminiEval = cachedHit.evalData;
+      lastGeminiMeta = { status: "COMPLETED", model: `${cachedHit.model} · cache`, latency_ms: 0, error: null, from_cache: true };
+      refreshDualAiVisibility();
+      return;
+    }
+    if (nowMs < geminiCooldownUntilMs) {
+      const waitS = Math.max(1, Math.ceil((geminiCooldownUntilMs - nowMs) / 1000));
+      lastGeminiEval = null;
+      lastGeminiMeta = {
+        status: "FAILED",
+        model: primaryModel,
+        latency_ms: 0,
+        rate_limited: true,
+        error: `Gemini đang trong thời gian chờ chống quá tải 429 (còn ~${waitS}s). Hệ thống giữ nguyên kết quả Soil AI v2 cục bộ.`
+      };
+      refreshDualAiVisibility();
+      return;
+    }
+
+    lastGeminiMeta = { status: "PENDING", model: primaryModel, latency_ms: 0, error: null };
+    lastGeminiEval = null;
+    refreshDualAiVisibility();
+
+    const baseReqBody = {
       system_instruction: { parts: [{ text: GEMINI_CONFIG.system_instruction_vi }] },
       contents: [{ role: "user", parts: [{ text: "Hãy phân tích mẫu đất thực địa sau và trả về JSON theo đúng schema quy định:\n" + JSON.stringify(userPayload) }] }],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: "application/json",
-        responseSchema: GEMINI_CONFIG.response_schema,
-      },
     };
 
     const models = primaryModel === fallbackModel ? [primaryModel] : [primaryModel, fallbackModel];
     const t0 = performance.now();
     let lastErr = "Không kết nối được Gemini AI.";
     let usedModel = primaryModel;
+    let isRateLimited = false;
 
     for (let i = 0; i < models.length; i++) {
       usedModel = models[i];
+      const genCfg = {
+        responseMimeType: "application/json",
+        responseSchema: GEMINI_CONFIG.response_schema,
+      };
+      if (usedModel !== "gemini-helium") {
+        genCfg.temperature = 0.2;
+      }
+      const reqBody = { ...baseReqBody, generationConfig: genCfg };
       try {
         const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(usedModel)}:generateContent`, {
           method: "POST",
@@ -3686,16 +3879,26 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
           body: JSON.stringify(reqBody),
         });
         if (resp.status === 404 && i + 1 < models.length) continue;
+        if (resp.status === 429) {
+          const retryHdr = parseFloat(resp.headers.get("retry-after") || "60");
+          const waitSec = Number.isFinite(retryHdr) && retryHdr > 0 ? Math.min(300, Math.max(5, retryHdr)) : 60;
+          geminiCooldownUntilMs = Date.now() + waitSec * 1000;
+          isRateLimited = true;
+          lastErr = `Gemini chạm giới hạn lưu lượng (HTTP 429, tạm dừng ~${Math.round(waitSec)}s). Hệ thống giữ nguyên kết quả Soil AI v2 cục bộ.`;
+          break;
+        }
         if (!resp.ok) {
           const errJson = await resp.json().catch(() => ({}));
           lastErr = `HTTP ${resp.status}: ${errJson?.error?.message || "Lỗi từ Gemini API"}`;
           break;
         }
         const body = await resp.json();
-        const rawText = (body?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
+        const rawText = (body?.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
         const parsed = JSON.parse(rawText);
-        lastGeminiEval = normalizeSandboxGemini(parsed, inp, usedModel);
-        lastGeminiMeta = { status: "COMPLETED", model: usedModel, latency_ms: Math.round(performance.now() - t0), error: null };
+        const normEval = normalizeSandboxGemini(parsed, inp, usedModel);
+        geminiSessionCache.set(cacheKey, { model: usedModel, evalData: normEval, expiresAt: Date.now() + 30 * 60 * 1000 });
+        lastGeminiEval = normEval;
+        lastGeminiMeta = { status: "COMPLETED", model: usedModel, latency_ms: Math.round(performance.now() - t0), error: null, from_cache: false };
         refreshDualAiVisibility();
         return;
       } catch (err) {
@@ -3704,7 +3907,7 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
       }
     }
     lastGeminiEval = null;
-    lastGeminiMeta = { status: "FAILED", model: usedModel, latency_ms: Math.round(performance.now() - t0), error: lastErr };
+    lastGeminiMeta = { status: "FAILED", model: usedModel, latency_ms: Math.round(performance.now() - t0), error: lastErr, rate_limited: isRateLimited };
     refreshDualAiVisibility();
   }
 
@@ -3960,8 +4163,29 @@ Yêu cầu trả về DUY NHẤT 1 mảng JSON theo schema sau (có thể bỏ b
     document.getElementById("btn-copy-json-2").addEventListener("click", copyJsonFn);
     document.getElementById("btn-copy-prompt-single").addEventListener("click", () => {
       if (!lastResult) return;
-      const reviewText = `Hãy đánh giá tính hợp lý nông học của kết quả AI Smart Soil sau đây:\n\n### INPUT\n${JSON.stringify(lastInput, null, 2)}\n\n### OUTPUT AI\n${JSON.stringify(lastResult, null, 2)}`;
-      copyText(reviewText, "Input + Output để dán cho AI đánh giá");
+      const geminiBlock = lastGeminiEval
+        ? JSON.stringify({ gemini_meta: lastGeminiMeta, gemini_evaluation: lastGeminiEval }, null, 2)
+        : (lastGeminiMeta
+            ? JSON.stringify({ gemini_meta: lastGeminiMeta, gemini_evaluation: null }, null, 2)
+            : "Chưa chạy Gemini AI cho lượt đo này (hãy nhập Gemini API Key và bấm '✨ Gọi Gemini AI ngay' trước khi copy nếu muốn so sánh 2 bên).");
+      const reviewText = [
+        "Hãy đánh giá tính hợp lý nông học và so sánh khách quan 2 kết quả phân tích đất sau đây (AI Nội bộ Soil AI v2 tự train vs Gemini AI bên thứ 3):",
+        "- Đối chiếu điểm sức khỏe, mức rủi ro, hồ sơ đất, ngưỡng thủy lý FC/WP, đánh giá theo giai đoạn, top cây trồng và thứ tự ưu tiên phác đồ hành động.",
+        "- Kiểm tra xem cả 2 mô hình có tuân thủ đúng nguyên tắc N-P-K cảm biến RS485 chỉ là nội suy theo EC (khi npk_is_lab_verified = false) hay không.",
+        "",
+        "### INPUT",
+        JSON.stringify(lastInput, null, 2),
+        "",
+        "### OUTPUT 1 — AI NỘI BỘ (Soil AI v2)",
+        JSON.stringify(lastResult, null, 2),
+        "",
+        "### OUTPUT 2 — GEMINI AI (Bên thứ 3)",
+        geminiBlock,
+      ].join("\n");
+      const label = lastGeminiEval
+        ? "Input + AI Nội bộ + Gemini AI để dán review so sánh 2 bên"
+        : "Input + AI Nội bộ (chưa có kết quả Gemini AI)";
+      copyText(reviewText, label);
     });
 
     document.getElementById("batch-input").value = JSON.stringify(DEFAULT_BATCH_SUITE, null, 2);

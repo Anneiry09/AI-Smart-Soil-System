@@ -1,0 +1,96 @@
+{
+  "suite_name": "AI_Smart_Soil_Hardware_Benchmark_Offline",
+  "description": "2 phép đo thực tế từ thiết bị phần cứng RS485 7-in-1 tại Dĩ An (10.88, 106.751) đầy đủ 10 raw_samples — chạy 100% offline (0 API call)",
+  "test_cases": [
+    {
+      "id": "HW01",
+      "group": "Hardware_DiAn_Dry",
+      "name": "Phần cứng Dĩ An — Đất khô dưới WP + Bulk EC tụt ảo + Rễ non cây con ấm (Sầu riêng seedling)",
+      "inputs": {
+        "moisture": 21.4,
+        "temp": 30.6,
+        "ec": 87,
+        "ph": 5.6,
+        "n": 0,
+        "p": 0,
+        "k": 0,
+        "is_lab_npk": false,
+        "lat": 10.88,
+        "lon": 106.751,
+        "crop": "durian",
+        "stage": "seedling",
+        "planting_year": null,
+        "soil_texture_override": null,
+        "sensor_sim_mode": "custom_raw",
+        "raw_samples": [
+          {"moisture": 20.8, "temperature": 30.4, "ec": 75, "ph": 5.56},
+          {"moisture": 21.1, "temperature": 30.5, "ec": 82, "ph": 5.62},
+          {"moisture": 21.4, "temperature": 30.6, "ec": 91, "ph": 5.6},
+          {"moisture": 21.8, "temperature": 30.7, "ec": 97, "ph": 5.58},
+          {"moisture": 21.6, "temperature": 30.8, "ec": 79, "ph": 5.65},
+          {"moisture": 21.2, "temperature": 30.6, "ec": 93, "ph": 5.61},
+          {"moisture": 21.9, "temperature": 30.5, "ec": 101, "ph": 5.57},
+          {"moisture": 21.5, "temperature": 30.7, "ec": 83, "ph": 5.63},
+          {"moisture": 21.0, "temperature": 30.8, "ec": 89, "ph": 5.59},
+          {"moisture": 21.7, "temperature": 30.4, "ec": 80, "ph": 5.62}
+        ]
+      },
+      "expected": {
+        "must_not_contain": ["Cần bổ sung cân đối"],
+        "must_pass": [
+          "Sensor Guard = VALID_SOIL trên đủ 10 raw_samples thật",
+          "Thẻ ec = WARNING (penalty = 0) cảnh báo Bulk EC tụt ảo do đất dưới WP, measurement_warnings ghi rõ tụt ảo, action_plan nhắc đo lại EC sau khi tưới ổn định ẩm",
+          "Thẻ temperature = WARNING (-4 điểm, không nâng RISK) cho rễ non cây con ở 30.6°C > 30°C",
+          "soil_health.code giữ TRUNG_BINH nhưng label_vi phản ánh hạn dưới WP & tạm khóa NPK",
+          "Model 1 tại Dĩ An (elev=18m): cinnamon rời khỏi Top 3 cây dài ngày",
+          "soil_profile.common_match nhận diện đúng Đất xám bạc màu / Phù sa cổ Đông Nam Bộ",
+          "Có khối additive measurement_metadata và confidence_advisory_vi"
+        ]
+      }
+    },
+    {
+      "id": "HW02",
+      "group": "Hardware_DiAn_WetFert",
+      "name": "Phần cứng Dĩ An — Mẫu đất sau tưới + thêm phân (EXCESS_WET + SALINE_WARNING, K == EC nội suy)",
+      "inputs": {
+        "moisture": 38.7,
+        "temp": 26.7,
+        "ec": 853,
+        "ph": 6.3,
+        "n": 139,
+        "p": 368,
+        "k": 853,
+        "is_lab_npk": false,
+        "lat": 10.88,
+        "lon": 106.751,
+        "crop": "durian",
+        "stage": "seedling",
+        "planting_year": null,
+        "soil_texture_override": null,
+        "sensor_sim_mode": "custom_raw",
+        "raw_samples": [
+          {"moisture": 38.1, "temperature": 26.5, "ec": 841, "ph": 6.26},
+          {"moisture": 38.4, "temperature": 26.6, "ec": 848, "ph": 6.32},
+          {"moisture": 38.7, "temperature": 26.7, "ec": 857, "ph": 6.3},
+          {"moisture": 39.1, "temperature": 26.8, "ec": 863, "ph": 6.28},
+          {"moisture": 38.9, "temperature": 26.9, "ec": 845, "ph": 6.35},
+          {"moisture": 38.5, "temperature": 26.7, "ec": 859, "ph": 6.31},
+          {"moisture": 39.2, "temperature": 26.6, "ec": 867, "ph": 6.27},
+          {"moisture": 38.8, "temperature": 26.8, "ec": 849, "ph": 6.33},
+          {"moisture": 38.3, "temperature": 26.9, "ec": 855, "ph": 6.29},
+          {"moisture": 39.0, "temperature": 26.5, "ec": 846, "ph": 6.32}
+        ]
+      },
+      "expected": {
+        "must_not_contain": ["Tưới xả loãng muối", "Tăng lượng nước ngọt rửa muối"],
+        "must_pass": [
+          "Sensor Guard = VALID_SOIL trên đủ 10 raw_samples thật",
+          "Không còn mâu thuẫn Bước 1 (khơi rãnh & giãn tưới) vs Bước 2 (tạm ngưng phân vô cơ/KCl, chờ đất ráo dưới FC rồi mới xả loãng nhẹ nếu EC vẫn cao)",
+          "Không chấm điểm từ N-P-K cảm biến RS485 dù K == EC = 853",
+          "soil_profile.common_match nhận diện đúng Đất xám bạc màu / Phù sa cổ Đông Nam Bộ",
+          "Có khối additive measurement_metadata và confidence_advisory_vi"
+        ]
+      }
+    }
+  ]
+}

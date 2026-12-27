@@ -8,12 +8,15 @@ Gemini Structured Outputs Client cho phân tích thổ nhưỡng độc lập so
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
+import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -230,6 +233,49 @@ class GeminiAnalysisOutcome:
     latency_ms: int
     evaluation: Optional[Dict[str, Any]]
     error_message: Optional[str] = None
+    rate_limited: bool = False
+    from_cache: bool = False
+
+
+_GEMINI_GUARD_LOCK = threading.Lock()
+_GEMINI_CACHE: "OrderedDict[str, Tuple[float, GeminiAnalysisOutcome]]" = OrderedDict()
+_GEMINI_CACHE_MAX_SIZE = 64
+_GEMINI_CACHE_TTL_SECONDS = 1800.0
+_GEMINI_429_COOLDOWN_UNTIL: float = 0.0
+_GEMINI_DEFAULT_429_COOLDOWN_SECONDS = 60.0
+
+
+def reset_gemini_runtime_guards() -> None:
+    """Đặt lại cache TTL và bộ đếm cooldown 429 (dùng cho kiểm thử đơn vị offline)."""
+    global _GEMINI_429_COOLDOWN_UNTIL
+    with _GEMINI_GUARD_LOCK:
+        _GEMINI_CACHE.clear()
+        _GEMINI_429_COOLDOWN_UNTIL = 0.0
+
+
+def get_gemini_rate_limit_remaining_seconds(now_mono: Optional[float] = None) -> float:
+    now = time.monotonic() if now_mono is None else float(now_mono)
+    with _GEMINI_GUARD_LOCK:
+        return max(0.0, _GEMINI_429_COOLDOWN_UNTIL - now)
+
+
+def _compute_gemini_cache_key(primary_model: str, user_payload: Dict[str, Any]) -> str:
+    stable = dict(user_payload)
+    stable.pop("measured_at", None)
+    raw = json.dumps({"model": primary_model, "payload": stable}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _parse_retry_after_seconds(headers: Any) -> float:
+    raw = headers.get("retry-after") if hasattr(headers, "get") else None
+    if raw is not None:
+        try:
+            val = float(str(raw).strip())
+            if val > 0:
+                return max(5.0, min(300.0, val))
+        except ValueError:
+            pass
+    return _GEMINI_DEFAULT_429_COOLDOWN_SECONDS
 
 
 def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
@@ -481,7 +527,11 @@ def _extract_candidate_text(body: Dict[str, Any]) -> str:
     parts = content.get("parts") if isinstance(content, dict) else None
     if not isinstance(parts, list) or not parts:
         raise ValueError("Phản hồi Gemini rỗng.")
-    text_chunks = [str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("text")]
+    text_chunks = [
+        str(p.get("text", ""))
+        for p in parts
+        if isinstance(p, dict) and p.get("text") and not p.get("thought")
+    ]
     combined = "".join(text_chunks).strip()
     if not combined:
         raise ValueError("Không trích xuất được nội dung JSON từ Gemini.")
@@ -498,20 +548,23 @@ class GeminiSoilAnalyzer:
         fallback_model: str = "gemini-2.5-flash",
         timeout_seconds: float = 20.0,
         transport: Optional[httpx.BaseTransport] = None,
+        bypass_cache: bool = False,
     ) -> None:
         self.api_key = (api_key or "").strip()
         self.primary_model = (primary_model or "gemini-3-flash-preview").strip()
         self.fallback_model = (fallback_model or "gemini-2.5-flash").strip()
         self.timeout_seconds = max(1.0, float(timeout_seconds or 20.0))
         self.transport = transport
+        self.bypass_cache = bool(bypass_cache)
 
     @classmethod
-    def from_settings(cls) -> "GeminiSoilAnalyzer":
+    def from_settings(cls, *, bypass_cache: bool = False) -> "GeminiSoilAnalyzer":
         return cls(
             api_key=settings.GEMINI_API_KEY,
             primary_model=settings.GEMINI_MODEL,
             fallback_model=settings.GEMINI_FALLBACK_MODEL,
             timeout_seconds=settings.GEMINI_TIMEOUT_SECONDS,
+            bypass_cache=bypass_cache,
         )
 
     def _sanitize_error(self, message: str) -> str:
@@ -519,23 +572,32 @@ class GeminiSoilAnalyzer:
             message = message.replace(self.api_key, "***")
         return message[:240]
 
-    def _build_request_body(self, inp: GeminiSoilInput) -> Dict[str, Any]:
-        user_payload = build_gemini_user_payload(inp)
+    def _build_request_body(
+        self,
+        inp: GeminiSoilInput,
+        model_name: Optional[str] = None,
+        user_payload: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        payload = user_payload if user_payload is not None else build_gemini_user_payload(inp)
         prompt_text = (
             "Hãy phân tích mẫu đất thực địa sau và trả về JSON theo đúng schema quy định:\n"
-            + json.dumps(user_payload, ensure_ascii=False)
+            + json.dumps(payload, ensure_ascii=False)
         )
+        gen_cfg: Dict[str, Any] = {
+            "responseMimeType": "application/json",
+            "responseSchema": GEMINI_RESPONSE_SCHEMA,
+        }
+        if (model_name or self.primary_model) != "gemini-helium":
+            gen_cfg["temperature"] = 0.2
         return {
             "system_instruction": {"parts": [{"text": SYSTEM_INSTRUCTION_VI}]},
             "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
-            "generationConfig": {
-                "temperature": 0.2,
-                "responseMimeType": "application/json",
-                "responseSchema": GEMINI_RESPONSE_SCHEMA,
-            },
+            "generationConfig": gen_cfg,
         }
 
-    def analyze(self, inp: GeminiSoilInput) -> GeminiAnalysisOutcome:
+    def analyze(self, inp: GeminiSoilInput, *, bypass_cache: bool = False) -> GeminiAnalysisOutcome:
+        global _GEMINI_429_COOLDOWN_UNTIL
+
         if not self.api_key:
             return GeminiAnalysisOutcome(
                 ok=False,
@@ -545,11 +607,48 @@ class GeminiSoilAnalyzer:
                 error_message="Chưa cấu hình GEMINI_API_KEY trên máy chủ.",
             )
 
+        user_payload = build_gemini_user_payload(inp)
+        cache_key = _compute_gemini_cache_key(self.primary_model, user_payload)
+        now_mono = time.monotonic()
+
+        if not (bypass_cache or self.bypass_cache):
+            with _GEMINI_GUARD_LOCK:
+                cached = _GEMINI_CACHE.get(cache_key)
+                if cached is not None:
+                    exp_ts, cached_outcome = cached
+                    if now_mono < exp_ts:
+                        _GEMINI_CACHE.move_to_end(cache_key)
+                        return GeminiAnalysisOutcome(
+                            ok=cached_outcome.ok,
+                            model_used=cached_outcome.model_used,
+                            latency_ms=0,
+                            evaluation=json.loads(json.dumps(cached_outcome.evaluation)) if cached_outcome.evaluation is not None else None,
+                            error_message=cached_outcome.error_message,
+                            rate_limited=False,
+                            from_cache=True,
+                        )
+                    _GEMINI_CACHE.pop(cache_key, None)
+
+        rem_cooldown = get_gemini_rate_limit_remaining_seconds(now_mono)
+        if rem_cooldown > 0.0:
+            wait_s = max(1, int(round(rem_cooldown)))
+            return GeminiAnalysisOutcome(
+                ok=False,
+                model_used=self.primary_model,
+                latency_ms=0,
+                evaluation=None,
+                error_message=(
+                    f"Gemini AI tạm nghỉ chống quá tải 429 (còn ~{wait_s}s). "
+                    "Hệ thống giữ nguyên kết quả Soil AI v2 cục bộ."
+                ),
+                rate_limited=True,
+                from_cache=False,
+            )
+
         models_to_try = [self.primary_model]
         if self.fallback_model and self.fallback_model != self.primary_model:
             models_to_try.append(self.fallback_model)
 
-        request_body = self._build_request_body(inp)
         headers = {
             "Content-Type": "application/json",
             "x-goog-api-key": self.api_key,
@@ -557,6 +656,7 @@ class GeminiSoilAnalyzer:
         started = time.perf_counter()
         last_model = self.primary_model
         last_error = "Không thể kết nối tới Gemini AI."
+        hit_rate_limit = False
 
         try:
             with httpx.Client(
@@ -565,6 +665,11 @@ class GeminiSoilAnalyzer:
             ) as client:
                 for idx, model_name in enumerate(models_to_try):
                     last_model = model_name
+                    request_body = self._build_request_body(
+                        inp,
+                        model_name=model_name,
+                        user_payload=user_payload,
+                    )
                     url = f"{GEMINI_API_BASE}/{model_name}:generateContent"
                     try:
                         resp = client.post(url, headers=headers, json=request_body)
@@ -586,7 +691,17 @@ class GeminiSoilAnalyzer:
                         continue
 
                     if resp.status_code == 429:
-                        last_error = "Gemini AI tạm thời chạm giới hạn lưu lượng (429). Hãy thử lại sau."
+                        retry_s = _parse_retry_after_seconds(resp.headers)
+                        with _GEMINI_GUARD_LOCK:
+                            _GEMINI_429_COOLDOWN_UNTIL = max(
+                                _GEMINI_429_COOLDOWN_UNTIL,
+                                time.monotonic() + retry_s,
+                            )
+                        hit_rate_limit = True
+                        last_error = (
+                            f"Gemini AI tạm thời chạm giới hạn lưu lượng (429, tạm dừng ~{int(round(retry_s))}s). "
+                            "Hệ thống giữ nguyên kết quả Soil AI v2 cục bộ."
+                        )
                         break
 
                     if resp.status_code >= 400:
@@ -607,13 +722,21 @@ class GeminiSoilAnalyzer:
                         break
 
                     latency_ms = int((time.perf_counter() - started) * 1000)
-                    return GeminiAnalysisOutcome(
+                    outcome = GeminiAnalysisOutcome(
                         ok=True,
                         model_used=model_name,
                         latency_ms=latency_ms,
                         evaluation=normalized,
                         error_message=None,
+                        rate_limited=False,
+                        from_cache=False,
                     )
+                    with _GEMINI_GUARD_LOCK:
+                        _GEMINI_CACHE[cache_key] = (time.monotonic() + _GEMINI_CACHE_TTL_SECONDS, outcome)
+                        _GEMINI_CACHE.move_to_end(cache_key)
+                        while len(_GEMINI_CACHE) > _GEMINI_CACHE_MAX_SIZE:
+                            _GEMINI_CACHE.popitem(last=False)
+                    return outcome
         except Exception as exc:  # pragma: no cover - defensive guard
             last_error = self._sanitize_error(f"Lỗi không mong muốn khi gọi Gemini AI: {type(exc).__name__}")
 
@@ -624,4 +747,6 @@ class GeminiSoilAnalyzer:
             latency_ms=latency_ms,
             evaluation=None,
             error_message=last_error,
+            rate_limited=hit_rate_limit,
+            from_cache=False,
         )

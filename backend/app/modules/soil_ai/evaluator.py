@@ -516,6 +516,11 @@ class SoilAIEvaluator:
                 f"Đất quá khô ({moisture:.1f}% < 15%), chỉ số EC dễ bị tụt ảo. "
                 "Nên tưới ẩm nhẹ và chờ 5–10 phút rồi đo lại."
             )
+        elif moisture < wp:
+            warnings_list.append(
+                f"Độ ẩm đất dưới điểm héo ({moisture:.1f}% < WP {wp:.1f}%), chỉ số Bulk EC dễ bị tụt ảo do màng nước gián đoạn. "
+                "Cần tưới phục hồi độ ẩm ổn định rồi đo lại EC."
+            )
         elif moisture > 85.0:
             warnings_list.append(
                 f"Đất đang bão hòa nước ({moisture:.1f}% > 85%), nồng độ ion có thể bị pha loãng."
@@ -622,6 +627,20 @@ class SoilAIEvaluator:
             profile_name = "Đất trung tính – Dinh dưỡng trung bình"
             common_match = "Đất canh tác phổ thông, chưa ghi nhận dấu hiệu chua mạnh hay nhiễm mặn"
 
+        subregion = (
+            StageAgronomyAnalyzer.get_instance().resolve_vn_soil_subregion(
+                lat=env_ctx.get("grid_lat"),
+                lon=env_ctx.get("grid_lon"),
+                elev_m=elev_m,
+                ph=ph,
+                ec=ec,
+            )
+            if env_ctx.get("source") == "env_grid_vn_sea"
+            else None
+        )
+        if subregion is not None:
+            common_match = str(subregion["label_vi"])
+
         return {
             "profile_code": profile_code,
             "profile_name": profile_name,
@@ -678,16 +697,18 @@ class SoilAIEvaluator:
 
             # Hậu kiểm địa hình/khí hậu dựa trên biến thật của env_grid_vn_sea.npz (KHÔNG hardcode lat/lon)
             topo_factor = 1.0
-            if (
-                traits.get("waterlogging_sensitive")
-                and elev_m is not None
-                and float(elev_m) <= 15.0
-                and (bio12_mm is None or float(bio12_mm) >= 1200.0)
-            ):
-                if traits.get("harvest_organ") != "sweet_fruit":
-                    topo_factor = 0.45 + 0.55 * (max(0.0, float(elev_m)) / 15.0)
-                else:
-                    topo_factor = 0.55 + 0.45 * (max(0.0, float(elev_m)) / 15.0)
+            if elev_m is not None and (bio12_mm is None or float(bio12_mm) >= 1200.0):
+                elev_f = max(0.0, float(elev_m))
+                if traits.get("upland_hill_crop"):
+                    if elev_f <= 15.0:
+                        topo_factor = 0.45 + 0.25 * (elev_f / 15.0)
+                    elif elev_f < 50.0:
+                        topo_factor = 0.70 + 0.30 * ((elev_f - 15.0) / 35.0)
+                elif traits.get("waterlogging_sensitive") and elev_f <= 15.0:
+                    if traits.get("harvest_organ") != "sweet_fruit":
+                        topo_factor = 0.45 + 0.55 * (elev_f / 15.0)
+                    else:
+                        topo_factor = 0.55 + 0.45 * (elev_f / 15.0)
 
             cold_factor = 1.0
             if traits.get("cold_sensitive") and bio6_c is not None and float(bio6_c) < 15.0:
@@ -1017,7 +1038,10 @@ class SoilAIEvaluator:
                     add_kb_step("ph_acid_correction", {"ph_context": "with_drought"})
                 elif has_ph_alkaline:
                     add_kb_step("ph_alkaline", {"ph_context": "with_drought"})
-                add_kb_step("drought_recovery")
+                add_kb_step(
+                    "drought_recovery",
+                    {"ec_condition": "LOW_MINERAL_DISSOLVED" if (0 < ec < 200.0) else "OPTIMAL"},
+                )
 
             elif has_salinity:
                 # Mặn cao (không ngập/không hạn WP; chọn phác đồ theo Crop Traits: flooded_paddy vs upland)
@@ -1281,6 +1305,101 @@ class SoilAIEvaluator:
             "action_plan": action_plan,
             "legacy_recommendations": legacy_recs
         }
+
+    @staticmethod
+    def _resolve_health_label_vi(
+        *,
+        soil_health_code: str,
+        risk_level: str,
+        npk_locked: bool,
+        lock_codes: List[str],
+        is_sg_anomaly: bool = False,
+    ) -> str:
+        """Ánh xạ nhãn hiển thị soil_health.label_vi nhất quán với rủi ro & khóa NPK mà giữ nguyên soil_health.code [P1-3]."""
+        if is_sg_anomaly:
+            return "Tín hiệu cảm biến bất thường – Cần kiểm tra & đo lại"
+        if soil_health_code == "KEM" and (risk_level in ("HIGH", "CRITICAL") or npk_locked):
+            return "Đất gặp rủi ro nghiêm trọng – Cần xử lý khẩn"
+        if npk_locked:
+            if len(lock_codes) >= 2:
+                return "Đất gặp đa rủi ro – Tạm khóa bón phân NPK"
+            if "DROUGHT_BELOW_WP" in lock_codes:
+                return "Đất đang hạn dưới điểm héo – Tạm khóa bón phân NPK"
+            if "SALINITY_EXCESS" in lock_codes:
+                return "Đất nhiễm mặn cao – Tạm khóa bón phân NPK"
+            if "ACID_TOXICITY" in lock_codes:
+                return "Đất chua nặng – Tạm khóa NPK, ưu tiên bón vôi"
+            return "Đất đang có rủi ro – Tạm khóa bón phân NPK"
+        if risk_level in ("HIGH", "CRITICAL"):
+            if soil_health_code == "TOT":
+                return "Nền đất tốt nhưng đang có rủi ro cấp tính – Cần xử lý ngay"
+            return "Đất trung bình – Đang có rủi ro cấp tính cần xử lý"
+        return V2_HEALTH_LABELS_VI.get(soil_health_code, V2_HEALTH_LABELS_VI["TRUNG_BINH"])
+
+    @staticmethod
+    def _build_measurement_metadata_and_advisory(
+        *,
+        moisture: float,
+        ec: float,
+        soil_hydraulics: Optional[Dict[str, Any]],
+        npk_is_lab_verified: bool,
+        is_sg_anomaly: bool = False,
+    ) -> Tuple[Dict[str, Any], str]:
+        """Tạo khối additive measurement_metadata (nguồn đo & chuẩn quy chiếu) + confidence_advisory_vi [P2-1]."""
+        hyd = soil_hydraulics or {}
+        env_ctx = hyd.get("env_context") or {}
+        wp = float(hyd.get("wp_vol_pct", 18.0))
+        tex_source = str(env_ctx.get("texture_source") or "soilgrids_0p05")
+        tex_override = env_ctx.get("soil_texture_override")
+        is_dry_ec_artifact = (moisture < max(15.0, wp)) and (0 < ec < 200.0)
+
+        metadata = {
+            "sensor_in_situ": {
+                "source": "rs485_7in1_probe",
+                "vwc_note_vi": "Độ ẩm thể tích (VWC %) đo bằng đầu dò điện môi tại chỗ (chưa hiệu chuẩn riêng từng loại đất).",
+                "ec_scale": "in_situ_bulk_ec_conservative_proxy",
+                "ec_note_vi": "Đầu dò đo Bulk EC (ECb) tại chỗ, khác ECe dịch chiết bão hòa phòng Lab (thường ECe ≈ 1.5–2.5 × ECb quanh ẩm độ FC); ngưỡng Tầng 3 là thang đại diện bảo thủ cho cảm biến thực địa.",
+                "ph_note_vi": "pH đầu dò tiếp xúc tại chỗ (khác pH KCl/CaCl2 phòng thí nghiệm).",
+                "temp_note_vi": "Nhiệt độ đầu dò tại điểm cắm tầng rễ (khác nhiệt độ khí hậu vùng).",
+                "npk_reliability": "lab_verified" if npk_is_lab_verified else "rs485_ec_interpolated_low_accuracy",
+                "dry_soil_ec_artifact_risk": bool(is_dry_ec_artifact),
+            },
+            "map_priors": {
+                "source": str(env_ctx.get("source") or "train_medians_fallback"),
+                "grid_resolution_deg": 0.05,
+                "distance_km": env_ctx.get("distance_km"),
+                "texture_source": tex_source,
+                "soil_texture_override": tex_override,
+                "note_vi": "Cơ giới đất (cát/thịt/sét), SOC, CEC, BDOD và cao độ lấy từ lưới tham chiếu SoilGrids/WorldClim cấp vùng (có thể ghi đè qua soil_texture_override).",
+            },
+            "lab_verified": {
+                "npk_is_lab_verified": bool(npk_is_lab_verified),
+                "soil_texture_overridden": bool(tex_override),
+            },
+        }
+
+        if is_sg_anomaly:
+            advisory = (
+                "Độ tin cậy chuỗi đo đang thấp do Model 2A cảnh báo bất thường đầu dò — "
+                "cần kiểm tra cảm biến và đo lại nhiều điểm trước khi ra quyết định tưới/bón."
+            )
+        elif is_dry_ec_artifact:
+            advisory = (
+                "Đất đang khô dưới điểm héo nên Bulk EC có thể tụt ảo và nền đất dùng tham chiếu cấp vùng"
+                + ("" if not tex_override else f" (đã ghi đè {tex_override})")
+                + "; hãy xác minh cơ giới đất thực tế và đo đối chiếu lại trước–sau tưới."
+            )
+        elif tex_override:
+            advisory = (
+                f"Đã áp dụng loại đất thực địa ({tex_override}); "
+                "khuyến nghị theo dõi chuỗi đo lặp lại trước–sau tưới để hiệu chuẩn quyết định bón phân thay vì chỉ dựa trên 1 điểm đo đơn lẻ."
+            )
+        else:
+            advisory = (
+                "FC/WP và nền hữu cơ đang dùng lưới tham chiếu SoilGrids cấp vùng (0.05°); "
+                "nên chọn đúng loại đất thực địa (nếu biết) và theo dõi xu hướng trước–sau tưới thay vì dựa trên 1 điểm đo đơn lẻ."
+            )
+        return metadata, advisory
 
     @staticmethod
     def _build_diagnostic_facts(
@@ -1621,12 +1740,13 @@ class SoilAIEvaluator:
         # và nâng risk_level >= HIGH để ngăn tưới/bón phân tự động trên số liệu đang treo/trôi.
         sg_meta = ai_eval_payload.get("sensor_guard") or {}
         anom_meta = ai_eval_payload.get("anomaly_detection") or {}
-        if (
+        sg_anomaly_triggered = (
             bool(anom_meta.get("is_anomaly"))
             and (not bool(sg_meta.get("is_valid_soil", True)))
             and float(sg_meta.get("confidence", 0.0)) >= 0.85
             and int(sg_meta.get("window_size", 1)) >= 3
-        ):
+        )
+        if sg_anomaly_triggered:
             sg_status_str = str(sg_meta.get("status") or "DRIFT_OR_STUCK_SENSOR")
             sg_conf_pct = round_half_up(float(sg_meta.get("confidence", 0.0)) * 100.0, 1)
             sg_note_vi = str(anom_meta.get("note") or SENSOR_GUARD_NOTES_VI.get(sg_status_str, "Bất thường tín hiệu cảm biến"))
@@ -1676,7 +1796,7 @@ class SoilAIEvaluator:
         ai_eval_payload["crop_prerequisite_note"] = diagnosis["crop_prerequisite_note"]
         ai_eval_payload["action_plan"] = diagnosis["action_plan"]
         ai_eval_payload["recommendations"] = diagnosis["legacy_recommendations"]
-        ai_eval_payload["diagnostic_facts"] = self._build_diagnostic_facts(
+        diag_facts = self._build_diagnostic_facts(
             moisture=moisture,
             temperature=temperature,
             ec=ec,
@@ -1684,6 +1804,29 @@ class SoilAIEvaluator:
             soil_hydraulics=soil_hydraulics,
             stage_analysis=stage_analysis,
         )
+        ai_eval_payload["diagnostic_facts"] = diag_facts
+
+        # Đồng bộ soil_health.label_vi theo risk_level & npk_locked, giữ nguyên soil_health.code [P1-3]
+        if isinstance(ai_eval_payload.get("soil_health"), dict):
+            sh_code_now = str(ai_eval_payload["soil_health"].get("code") or soil_health_code)
+            ai_eval_payload["soil_health"]["label_vi"] = self._resolve_health_label_vi(
+                soil_health_code=sh_code_now,
+                risk_level=str(diagnosis["risk_level"]),
+                npk_locked=bool(diag_facts.get("npk_locked")),
+                lock_codes=list(diag_facts.get("npk_lock_reason_codes") or []),
+                is_sg_anomaly=sg_anomaly_triggered,
+            )
+
+        # Khối additive minh bạch nguồn dữ liệu & chuẩn đo lường [P2-1]
+        meas_meta, conf_adv = self._build_measurement_metadata_and_advisory(
+            moisture=moisture,
+            ec=ec,
+            soil_hydraulics=soil_hydraulics,
+            npk_is_lab_verified=npk_is_lab_verified,
+            is_sg_anomaly=sg_anomaly_triggered,
+        )
+        ai_eval_payload["measurement_metadata"] = meas_meta
+        ai_eval_payload["confidence_advisory_vi"] = conf_adv
 
         # Đồng bộ target_crop_evaluation.advisory_vi động theo failed_metrics ở mọi mức (MEDIUM / HIGH / CRITICAL) [G2-3, G3-2]
         if ai_eval_payload.get("target_crop_evaluation") is not None:

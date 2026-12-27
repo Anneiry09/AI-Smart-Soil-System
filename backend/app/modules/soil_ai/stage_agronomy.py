@@ -78,6 +78,7 @@ DEFAULT_CROP_TRAITS: Dict[str, Any] = {
     "plant_form": "woody_perennial",
     "waterlogging_sensitive": False,
     "cold_sensitive": False,
+    "upland_hill_crop": False,
 }
 
 _FAILED_METRIC_LABELS_VI: Dict[str, str] = {
@@ -162,6 +163,40 @@ class StageAgronomyAnalyzer:
         self.crop_overrides: Dict[str, Dict[str, Any]] = dict(raw["crop_overrides"])
         self.interventions: Dict[str, Dict[str, Any]] = dict(raw.get("interventions") or {})
         self.advisory_templates: List[Dict[str, Any]] = list(raw.get("advisory_templates") or [])
+        self.vn_soil_subregions: List[Dict[str, Any]] = list(raw.get("vn_soil_subregions") or [])
+
+    def resolve_vn_soil_subregion(
+        self,
+        *,
+        lat: Optional[float],
+        lon: Optional[float],
+        elev_m: Optional[float],
+        ph: float,
+        ec: float,
+    ) -> Optional[Dict[str, Any]]:
+        """Tra cứu tiểu vùng thổ nhưỡng Việt Nam tất định (0 API call) từ `vn_soil_subregions`."""
+        lat_f = _to_finite(lat)
+        lon_f = _to_finite(lon)
+        if lat_f is None or lon_f is None:
+            return None
+        elev_f = _to_finite(elev_m)
+        for reg in self.vn_soil_subregions:
+            if not (float(reg["lat_min"]) <= lat_f <= float(reg["lat_max"])):
+                continue
+            if not (float(reg["lon_min"]) <= lon_f <= float(reg["lon_max"])):
+                continue
+            if reg.get("elev_min") is not None:
+                if elev_f is None or elev_f < float(reg["elev_min"]):
+                    continue
+            if reg.get("elev_max") is not None:
+                if elev_f is None or elev_f > float(reg["elev_max"]):
+                    continue
+            if reg.get("ph_max") is not None and ph > float(reg["ph_max"]):
+                continue
+            if reg.get("ec_min") is not None and ec < float(reg["ec_min"]):
+                continue
+            return reg
+        return None
 
     def resolve_crop_traits(self, crop_id: Optional[str]) -> Dict[str, Any]:
         """Trả hồ sơ 4 trục đặc tính cây trồng (+ cờ sinh lý địa hình/lạnh) cho 1 crop_id."""
@@ -765,13 +800,14 @@ class StageAgronomyAnalyzer:
             }
         )
 
-        # 3. Độ mặn / tổng muối hòa tan EC (tỉ lệ phạt theo FAO 29 + chọn phác đồ theo Crop Traits)
+        # 3. Độ mặn / tổng muối hòa tan EC (tỉ lệ phạt theo FAO 29 + chọn phác đồ theo Crop Traits & moisture_condition)
+        dry_ec_cutoff = max(15.0, wp)
         if ec >= ec_max:
             ec_status = "RISK"
             ec_condition = "SALINE_RISK"
             ec_ratio = ec / max(ec_max, 500.0)
             penalties += min(44.0, round_half_up(26.0 + max(0.0, ec_ratio - 1.0) * 18.0, 1))
-            sal_iv = self.select_intervention("salinity_flush", traits)
+            sal_iv = self.select_intervention("salinity_flush", {**traits, "moisture_condition": moisture_condition})
             ec_note = (
                 f"EC = {ec:.0f} µS/cm vượt ngưỡng an toàn {ec_max:.0f} µS/cm ({ec_ratio:.2f}x) của {crop_vi} "
                 f"giai đoạn {stage_vi.lower()} — nguy cơ cháy rễ, sốc muối và giảm năng suất mạnh."
@@ -785,11 +821,13 @@ class StageAgronomyAnalyzer:
                         "category": "salinity",
                         "priority": "KHAN_CAP",
                         "priority_vi": "Khẩn cấp",
-                        "title": sal_iv["title_severe_vi"].format(
-                            ec=ec, ec_max=ec_max, ec_warn=ec_warn, crop_vi=crop_vi, stage_vi=stage_vi.lower()
+                        "title": format_kb_template(
+                            sal_iv["title_severe_vi"],
+                            {"ec": ec, "ec_max": ec_max, "ec_warn": ec_warn, "crop_vi": crop_vi, "stage_vi": stage_vi.lower(), "moisture": moisture, "fc": fc},
                         ),
-                        "detail": sal_iv["detail_severe_vi"].format(
-                            ec=ec, ec_max=ec_max, ec_warn=ec_warn, crop_vi=crop_vi, stage_vi=stage_vi.lower()
+                        "detail": format_kb_template(
+                            sal_iv["detail_severe_vi"],
+                            {"ec": ec, "ec_max": ec_max, "ec_warn": ec_warn, "crop_vi": crop_vi, "stage_vi": stage_vi.lower(), "moisture": moisture, "fc": fc},
                         ),
                     }
                 )
@@ -797,28 +835,47 @@ class StageAgronomyAnalyzer:
             ec_status = "WARNING"
             ec_condition = "SALINE_WARNING"
             penalties += 12.0
-            sal_iv = self.select_intervention("salinity_flush", traits)
-            ec_note = (
-                f"EC = {ec:.0f} µS/cm đang tiệm cận giới hạn ({ec_max:.0f} µS/cm); "
-                "nên rửa loãng muối và tránh phân chỉ số muối cao (KCl), ưu tiên K2SO4 (SOP)."
-                if not is_flooded_paddy
-                else f"EC = {ec:.0f} µS/cm đang tiệm cận giới hạn ({ec_max:.0f} µS/cm); cần kiểm tra nguồn nước tưới và thau rửa mặn."
-            )
+            sal_iv = self.select_intervention("salinity_flush", {**traits, "moisture_condition": moisture_condition})
+            if not is_flooded_paddy and moisture_condition in ("EXCESS_WET", "WATERLOGGED_RISK"):
+                ec_note = (
+                    f"EC = {ec:.0f} µS/cm đang tiệm cận giới hạn ({ec_max:.0f} µS/cm) trong khi đất đang dư ẩm (> FC {fc:.1f}%); "
+                    "tạm ngưng phân vô cơ/KCl, ưu tiên khơi thoát nước ráo dưới FC rồi mới xả loãng nhẹ nếu EC vẫn cao (khi bón lại ưu tiên K2SO4 / SOP)."
+                )
+            elif not is_flooded_paddy:
+                ec_note = (
+                    f"EC = {ec:.0f} µS/cm đang tiệm cận giới hạn ({ec_max:.0f} µS/cm); "
+                    "nên rửa loãng muối và tránh phân chỉ số muối cao (KCl), ưu tiên K2SO4 (SOP)."
+                )
+            else:
+                ec_note = (
+                    f"EC = {ec:.0f} µS/cm đang tiệm cận giới hạn ({ec_max:.0f} µS/cm); cần kiểm tra nguồn nước tưới và thau rửa mặn."
+                )
             if sal_iv is not None:
                 actions.append(
                     {
                         "category": "salinity",
                         "priority": "THEO_DOI",
                         "priority_vi": "Điều chỉnh",
-                        "title": sal_iv["title_mild_vi"].format(
-                            ec=ec, ec_max=ec_max, ec_warn=ec_warn, crop_vi=crop_vi, stage_vi=stage_vi.lower()
+                        "title": format_kb_template(
+                            sal_iv["title_mild_vi"],
+                            {"ec": ec, "ec_max": ec_max, "ec_warn": ec_warn, "crop_vi": crop_vi, "stage_vi": stage_vi.lower(), "moisture": moisture, "fc": fc},
                         ),
-                        "detail": sal_iv["detail_mild_vi"].format(
-                            ec=ec, ec_max=ec_max, ec_warn=ec_warn, crop_vi=crop_vi, stage_vi=stage_vi.lower()
+                        "detail": format_kb_template(
+                            sal_iv["detail_mild_vi"],
+                            {"ec": ec, "ec_max": ec_max, "ec_warn": ec_warn, "crop_vi": crop_vi, "stage_vi": stage_vi.lower(), "moisture": moisture, "fc": fc},
                         ),
                     }
                 )
-        elif 0 < ec < 200.0 and stage in ("vegetative", "fruiting"):
+        elif 0 < ec < 200.0 and moisture < dry_ec_cutoff:
+            # P1-2(a): Đất khô dưới max(15%, WP) -> Bulk EC dễ tụt ảo do màng nước gián đoạn; gắn WARNING (penalty = 0 để không phạt kép với hạn -32)
+            ec_status = "WARNING"
+            ec_condition = "LOW_MINERAL_DISSOLVED"
+            ec_note = (
+                f"EC = {ec:.0f} µS/cm rất thấp nhưng độ ẩm đất ({moisture:.1f}%) đang dưới ngưỡng khô ({dry_ec_cutoff:.1f}%), "
+                "nguy cơ Bulk EC tụt ảo do màng nước đứt gãy. Cần tưới phục hồi độ ẩm ổn định rồi đo lại EC trước khi đánh giá thiếu khoáng."
+            )
+        elif 0 < ec < 200.0 and stage in ("seedling", "vegetative", "fruiting"):
+            # P1-2(b): Đất đủ ẩm nhưng EC < 200 ở các giai đoạn sinh trưởng/tạo lực (loại trừ flowering/pre_harvest để bảo toàn G1A)
             ec_status = "WARNING"
             ec_condition = "LOW_MINERAL_DISSOLVED"
             penalties += 8.0
@@ -902,6 +959,36 @@ class StageAgronomyAnalyzer:
                         ),
                         "detail": th_iv["detail_mild_vi"].format(
                             temp=temperature, t_min=t_min, t_max=t_max, crop_vi=crop_vi, stage_vi=stage_vi.lower()
+                        ),
+                    }
+                )
+        elif stage == "seedling" and temperature > max(28.0, t_max - 2.0):
+            # P2-3: Độ nhạy nhiệt tầng rễ cây con (chỉ WARNING nhẹ -4 điểm, không nâng lên RISK)
+            seedling_t_warn = max(28.0, t_max - 2.0)
+            t_status = "WARNING"
+            thermal_condition = "HEAT_WARNING"
+            penalties += 4.0
+            t_note = (
+                f"Nhiệt độ tầng rễ {temperature:.1f}°C hơi ấm đối với bầu rễ non cây con {crop_vi} "
+                f"(khuyến nghị giữ <= {seedling_t_warn:.0f}°C để rễ tơ phát triển ổn định)."
+            )
+            warnings.append(
+                f"Tầng rễ cây con {crop_vi} hơi ấm ({temperature:.1f}°C > {seedling_t_warn:.0f}°C) — nên che mát/tủ gốc bảo vệ rễ non."
+            )
+            th_iv = self.select_intervention("thermal_heat", traits)
+            if th_iv is not None:
+                actions.append(
+                    {
+                        "category": "thermal",
+                        "priority": "THEO_DOI",
+                        "priority_vi": "Điều chỉnh",
+                        "title": format_kb_template(
+                            th_iv["title_mild_vi"],
+                            {"temp": temperature, "t_min": t_min, "t_max": seedling_t_warn, "crop_vi": crop_vi, "stage_vi": stage_vi.lower()},
+                        ),
+                        "detail": format_kb_template(
+                            th_iv["detail_mild_vi"],
+                            {"temp": temperature, "t_min": t_min, "t_max": seedling_t_warn, "crop_vi": crop_vi, "stage_vi": stage_vi.lower()},
                         ),
                     }
                 )
