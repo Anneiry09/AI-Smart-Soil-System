@@ -10,21 +10,38 @@ DateTime? _parseIsoDate(dynamic raw) {
 class StageSuggestion {
   final String suggestedStage;
   final String suggestedStageVi;
-  final int daysSincePlanting;
+  final int? daysSincePlanting;
+  final int? plantingYear;
+  final int? plantAgeYears;
+  final int? minBearingYears;
+  final String? conflictType;
   final String noteVi;
 
   const StageSuggestion({
     required this.suggestedStage,
     required this.suggestedStageVi,
-    required this.daysSincePlanting,
+    this.daysSincePlanting,
+    this.plantingYear,
+    this.plantAgeYears,
+    this.minBearingYears,
+    this.conflictType,
     required this.noteVi,
   });
 
+  bool get isAgeConflict =>
+      conflictType == 'AGE_TOO_YOUNG_FOR_REPRODUCTIVE_STAGE';
+
   factory StageSuggestion.fromJson(Map<String, dynamic> json) {
+    final rawConflict = json['conflict_type']?.toString().trim();
     return StageSuggestion(
       suggestedStage: (json['suggested_stage'] ?? '').toString(),
       suggestedStageVi: (json['suggested_stage_vi'] ?? '').toString(),
-      daysSincePlanting: (json['days_since_planting'] as num?)?.toInt() ?? 0,
+      daysSincePlanting: (json['days_since_planting'] as num?)?.toInt(),
+      plantingYear: (json['planting_year'] as num?)?.toInt(),
+      plantAgeYears: (json['plant_age_years'] as num?)?.toInt(),
+      minBearingYears: (json['min_bearing_years'] as num?)?.toInt(),
+      conflictType:
+          (rawConflict != null && rawConflict.isNotEmpty) ? rawConflict : null,
       noteVi: (json['note_vi'] ?? '').toString(),
     );
   }
@@ -32,7 +49,11 @@ class StageSuggestion {
   Map<String, dynamic> toJson() => {
         'suggested_stage': suggestedStage,
         'suggested_stage_vi': suggestedStageVi,
-        'days_since_planting': daysSincePlanting,
+        if (daysSincePlanting != null) 'days_since_planting': daysSincePlanting,
+        if (plantingYear != null) 'planting_year': plantingYear,
+        if (plantAgeYears != null) 'plant_age_years': plantAgeYears,
+        if (minBearingYears != null) 'min_bearing_years': minBearingYears,
+        if (conflictType != null) 'conflict_type': conflictType,
         'note_vi': noteVi,
       };
 }
@@ -49,6 +70,7 @@ class CropSeasonSummary {
   final String currentStageVi;
   final String currentStageShortVi;
   final DateTime? plantedAt;
+  final int? plantingYear;
   final DateTime? expectedHarvestAt;
   final DateTime? stageStartedAt;
   final DateTime? endedAt;
@@ -67,6 +89,7 @@ class CropSeasonSummary {
     required this.currentStageVi,
     required this.currentStageShortVi,
     this.plantedAt,
+    this.plantingYear,
     this.expectedHarvestAt,
     this.stageStartedAt,
     this.endedAt,
@@ -76,9 +99,14 @@ class CropSeasonSummary {
 
   bool get isActive => status.toUpperCase() == 'ACTIVE';
 
+  int? get effectivePlantingYear => plantingYear ?? plantedAt?.year;
+
   factory CropSeasonSummary.fromJson(Map<String, dynamic> json) {
     final stageCode = (json['current_stage'] ?? 'seedling').toString();
     final rawSugg = json['stage_suggestion'];
+    final parsedPlanted = _parseIsoDate(json['planted_at']);
+    final parsedYear =
+        (json['planting_year'] as num?)?.toInt() ?? parsedPlanted?.year;
     return CropSeasonSummary(
       id: ((json['id'] ?? json['season_id']) as num?)?.toInt() ?? 0,
       zoneId: (json['zone_id'] as num?)?.toInt() ?? 0,
@@ -94,7 +122,8 @@ class CropSeasonSummary {
       currentStageShortVi: (json['current_stage_short_vi'] ??
               CropStageCatalog.shortLabel(stageCode))
           .toString(),
-      plantedAt: _parseIsoDate(json['planted_at']),
+      plantedAt: parsedPlanted,
+      plantingYear: parsedYear,
       expectedHarvestAt: _parseIsoDate(json['expected_harvest_at']),
       stageStartedAt: _parseIsoDate(json['stage_started_at']),
       endedAt: _parseIsoDate(json['ended_at']),
@@ -117,6 +146,7 @@ class CropSeasonSummary {
         'current_stage_vi': currentStageVi,
         'current_stage_short_vi': currentStageShortVi,
         if (plantedAt != null) 'planted_at': plantedAt!.toUtc().toIso8601String(),
+        if (effectivePlantingYear != null) 'planting_year': effectivePlantingYear,
         if (expectedHarvestAt != null)
           'expected_harvest_at': expectedHarvestAt!.toUtc().toIso8601String(),
         if (stageStartedAt != null)
@@ -269,6 +299,11 @@ class StageSoilAnalysis {
   final double targetEcWarnUs;
   final double targetEcMaxUs;
   final int? daysSincePlanting;
+  final int? plantingYear;
+  final int? plantAgeYears;
+  final bool npkLocked;
+  final String? npkLockReasonVi;
+  final List<String> npkLockReasonCodes;
   final StageSuggestion? stageSuggestion;
   final List<StageParameterCheck> parameterChecks;
   final List<String> stageWarnings;
@@ -292,6 +327,11 @@ class StageSoilAnalysis {
     required this.targetEcWarnUs,
     required this.targetEcMaxUs,
     this.daysSincePlanting,
+    this.plantingYear,
+    this.plantAgeYears,
+    this.npkLocked = false,
+    this.npkLockReasonVi,
+    this.npkLockReasonCodes = const [],
     this.stageSuggestion,
     this.parameterChecks = const [],
     this.stageWarnings = const [],
@@ -302,6 +342,7 @@ class StageSoilAnalysis {
     final stageCode = (json['growth_stage'] ?? 'vegetative').toString();
     final rawChecks = (json['parameter_checks'] as List?) ?? const [];
     final rawSugg = json['stage_suggestion'];
+    final rawLockReason = json['npk_lock_reason_vi']?.toString().trim();
     return StageSoilAnalysis(
       cropId: json['crop_id']?.toString(),
       cropVi: (json['crop_vi'] ?? '').toString(),
@@ -326,6 +367,16 @@ class StageSoilAnalysis {
       targetEcWarnUs: (json['target_ec_warn_us'] as num?)?.toDouble() ?? 1200.0,
       targetEcMaxUs: (json['target_ec_max_us'] as num?)?.toDouble() ?? 1800.0,
       daysSincePlanting: (json['days_since_planting'] as num?)?.toInt(),
+      plantingYear: (json['planting_year'] as num?)?.toInt(),
+      plantAgeYears: (json['plant_age_years'] as num?)?.toInt(),
+      npkLocked: json['npk_locked'] == true,
+      npkLockReasonVi: (rawLockReason != null && rawLockReason.isNotEmpty)
+          ? rawLockReason
+          : null,
+      npkLockReasonCodes:
+          ((json['npk_lock_reason_codes'] as List?) ?? const [])
+              .map((e) => e.toString())
+              .toList(growable: false),
       stageSuggestion: rawSugg is Map
           ? StageSuggestion.fromJson(Map<String, dynamic>.from(rawSugg))
           : null,
@@ -341,31 +392,74 @@ class StageSoilAnalysis {
   }
 }
 
+class EnvContextSummary {
+  final String? source;
+  final double? distanceKm;
+  final double? elevM;
+  final String? textureSource;
+  final String? soilTextureOverride;
+
+  const EnvContextSummary({
+    this.source,
+    this.distanceKm,
+    this.elevM,
+    this.textureSource,
+    this.soilTextureOverride,
+  });
+
+  bool get isFieldOverride =>
+      textureSource == 'field_override' &&
+      (soilTextureOverride?.trim().isNotEmpty ?? false);
+
+  factory EnvContextSummary.fromJson(Map<String, dynamic> json) {
+    final rawOv = json['soil_texture_override']?.toString().trim();
+    return EnvContextSummary(
+      source: json['source']?.toString(),
+      distanceKm: (json['distance_km'] as num?)?.toDouble(),
+      elevM: (json['elev_m'] as num?)?.toDouble(),
+      textureSource: json['texture_source']?.toString(),
+      soilTextureOverride: (rawOv != null && rawOv.isNotEmpty) ? rawOv : null,
+    );
+  }
+}
+
 class SoilHydraulicsSummary {
   final String usdaTextureVi;
   final double fcVolPct;
   final double wpVolPct;
   final double awcVolPct;
+  final double? madpVolPct;
   final String moistureStatusVi;
   final double sqiScore;
+  final String? sqiTier;
+  final EnvContextSummary? envContext;
 
   const SoilHydraulicsSummary({
     required this.usdaTextureVi,
     required this.fcVolPct,
     required this.wpVolPct,
     required this.awcVolPct,
+    this.madpVolPct,
     required this.moistureStatusVi,
     required this.sqiScore,
+    this.sqiTier,
+    this.envContext,
   });
 
   factory SoilHydraulicsSummary.fromJson(Map<String, dynamic> json) {
+    final rawEnv = json['env_context'];
     return SoilHydraulicsSummary(
       usdaTextureVi: (json['usda_texture_vi'] ?? '').toString(),
       fcVolPct: (json['fc_vol_pct'] as num?)?.toDouble() ?? 0.0,
       wpVolPct: (json['wp_vol_pct'] as num?)?.toDouble() ?? 0.0,
       awcVolPct: (json['awc_vol_pct'] as num?)?.toDouble() ?? 0.0,
+      madpVolPct: (json['madp_vol_pct'] as num?)?.toDouble(),
       moistureStatusVi: (json['moisture_status_vi'] ?? '').toString(),
       sqiScore: (json['sqi_score'] as num?)?.toDouble() ?? 0.0,
+      sqiTier: json['sqi_tier']?.toString(),
+      envContext: rawEnv is Map
+          ? EnvContextSummary.fromJson(Map<String, dynamic>.from(rawEnv))
+          : null,
     );
   }
 }

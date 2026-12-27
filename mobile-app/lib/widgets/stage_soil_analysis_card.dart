@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models/crop_season.dart';
 import '../theme/app_theme.dart';
+import '../utils/crop_catalog.dart';
 
 class StageSoilAnalysisCard extends StatelessWidget {
   final StageSoilAnalysis analysis;
@@ -123,6 +124,7 @@ class StageSoilAnalysisCard extends StatelessWidget {
           if (hydraulics != null && hydraulics!.usdaTextureVi.isNotEmpty) ...[
             const SizedBox(height: 10),
             Container(
+              key: const Key('stage-hydraulics-bar'),
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
               decoration: BoxDecoration(
@@ -130,7 +132,15 @@ class StageSoilAnalysisCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Text(
-                'Nền ${hydraulics!.usdaTextureVi} · FC ${hydraulics!.fcVolPct.toStringAsFixed(0)}% / WP ${hydraulics!.wpVolPct.toStringAsFixed(0)}% · Mục tiêu ẩm: ${analysis.targetMoistureMinPct.toStringAsFixed(0)}–${analysis.targetMoistureMaxPct.toStringAsFixed(0)}%',
+                () {
+                  final envCtx = hydraulics!.envContext;
+                  final sourceTag = envCtx == null
+                      ? ''
+                      : (envCtx.isFieldOverride
+                          ? ' · Đất thực địa: ${SoilTypeCatalog.labelVi(envCtx.soilTextureOverride)}'
+                          : ' · Tham chiếu GPS');
+                  return 'Nền ${hydraulics!.usdaTextureVi} · FC ${hydraulics!.fcVolPct.toStringAsFixed(0)}% / WP ${hydraulics!.wpVolPct.toStringAsFixed(0)}%$sourceTag · Mục tiêu ẩm: ${analysis.targetMoistureMinPct.toStringAsFixed(0)}–${analysis.targetMoistureMaxPct.toStringAsFixed(0)}%';
+                }(),
                 style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
@@ -144,21 +154,32 @@ class StageSoilAnalysisCard extends StatelessWidget {
           if (suggestion != null) ...[
             const SizedBox(height: 10),
             Container(
+              key: const Key('stage-suggestion-box'),
               width: double.infinity,
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: AppColors.infoBg,
+                color: suggestion.isAgeConflict
+                    ? AppColors.warningBg
+                    : AppColors.infoBg,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.infoBorder),
+                border: Border.all(
+                  color: suggestion.isAgeConflict
+                      ? AppColors.warningBorder
+                      : AppColors.infoBorder,
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    suggestion.noteVi,
-                    style: const TextStyle(
+                    suggestion.isAgeConflict
+                        ? 'Cảnh báo tuổi cây: ${suggestion.noteVi}'
+                        : suggestion.noteVi,
+                    style: TextStyle(
                       fontSize: 12.5,
-                      color: AppColors.infoInk,
+                      color: suggestion.isAgeConflict
+                          ? AppColors.warningInk
+                          : AppColors.infoInk,
                       fontWeight: FontWeight.w600,
                       height: 1.35,
                     ),

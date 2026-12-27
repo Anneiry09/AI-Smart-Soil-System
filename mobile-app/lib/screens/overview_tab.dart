@@ -471,6 +471,13 @@ class OverviewTab extends StatelessWidget {
                 ),
               ),
             ],
+            if (!isGeminiMode &&
+                displayedAi != null &&
+                !displayedAi.isHardwareError &&
+                displayedAi.hasSensorGuardAnomaly) ...[
+              AiSensorGuardBanner(recommendation: displayedAi),
+              const SizedBox(height: 12),
+            ],
             // Thẻ đánh giá AI riêng cho loại cây đang trồng của lô (nếu lô đã gắn cây)
             if (displayedAi != null &&
                 !displayedAi.isHardwareError &&
@@ -664,6 +671,12 @@ class OverviewTab extends StatelessWidget {
             if (displayedAi.pillars.isNotEmpty) ...[
               const SizedBox(height: 14),
               AiPillarsExpansionCard(pillars: displayedAi.pillars),
+            ],
+            if (!isGeminiMode && displayedAi.measurementMetadata != null) ...[
+              const SizedBox(height: 14),
+              AiMeasurementMetadataExpansionCard(
+                metadata: displayedAi.measurementMetadata!,
+              ),
             ],
           ],
         ],

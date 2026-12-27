@@ -1165,9 +1165,17 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     }
 
     final int roundedScore = score.round();
-    final StatusTone tone = roundedScore >= 75
-        ? StatusTone.optimal
-        : (roundedScore >= 45 ? StatusTone.warning : StatusTone.danger);
+    final String lowerRisk = (pt.aiRiskLevel ?? '').trim().toLowerCase();
+    final StatusTone tone;
+    if (lowerRisk.contains('crit') || lowerRisk.contains('high')) {
+      tone = StatusTone.danger;
+    } else if (lowerRisk.contains('med')) {
+      tone = StatusTone.warning;
+    } else {
+      tone = roundedScore >= 75
+          ? StatusTone.optimal
+          : (roundedScore >= 45 ? StatusTone.warning : StatusTone.danger);
+    }
     final StatusPalette palette = StatusPalette.of(tone);
     final String riskText = _friendlyRiskLabel(pt.aiRiskLevel) ??
         (roundedScore >= 75

@@ -635,7 +635,7 @@ def test_dashboard_regression_guards_for_hidden_reset_and_calibration(client):
 
 def test_web_auth_otp_forgot_password_and_google_contracts(client):
     html = client.get("/").text
-    assert "/static/css/dashboard.css?v=20261227a" in html
+    assert "/static/css/dashboard.css?v=20261228a" in html
     for script in (
         "core.js",
         "farmer_labels.js",
@@ -649,9 +649,9 @@ def test_web_auth_otp_forgot_password_and_google_contracts(client):
         "admin_confirm.js",
         "admin.js",
     ):
-        assert f"/static/js/{script}?v=20261227a" in html, f"Chưa bump cache-busting cho {script}"
+        assert f"/static/js/{script}?v=20261228a" in html, f"Chưa bump cache-busting cho {script}"
 
-    assert html.index("/static/js/firebase_phone.js?v=20261227a") < html.index("/static/js/auth.js?v=20261227a")
+    assert html.index("/static/js/firebase_phone.js?v=20261228a") < html.index("/static/js/auth.js?v=20261228a")
     assert html.count("SMS (Firebase)") == 3
     assert 'id="firebase-recaptcha-container"' in html
     assert "firebase-app-compat.js" not in html, "Firebase JS SDK phải lazy-load, không nạp sẵn trên index.html"
@@ -836,7 +836,7 @@ def test_web_rbac_reset_deeplink_drawer_and_danger_confirm_contracts(client):
 
     assert re.search(r'id="admin-detail-drawer-backdrop"[^>]*\bhidden\b', html)
     assert re.search(r'id="admin-danger-modal"[^>]*\bhidden\b', html)
-    assert html.index("/static/js/admin_confirm.js?v=20261227a") < html.index("/static/js/admin.js?v=20261227a")
+    assert html.index("/static/js/admin_confirm.js?v=20261228a") < html.index("/static/js/admin.js?v=20261228a")
 
     confirm_res = client.get("/static/js/admin_confirm.js")
     assert confirm_res.status_code == 200
@@ -1109,5 +1109,56 @@ def test_cross_account_reset_clears_ai_stage_card_and_cached_zones(client):
     assert "ai-stage-analysis-card" in telemetry_js
     assert "SD.ai.clearDiagnosticView()" in telemetry_js
     assert "_storageSet(ACTIVE_DEVICE_KEY, '')" in core_js
+
+
+def test_web_ai_v2_sync_contracts_and_farmer_friendly_guards(client):
+    html = client.get("/").text
+    ai_js = client.get("/static/js/ai.js").text
+    css = client.get("/static/css/dashboard.css").text
+
+    for dom_id in (
+        'id="ai-sensor-guard-banner"',
+        'id="ai-health-label-vi"',
+        'id="ai-npk-lock-banner"',
+        'id="ai-confidence-advisory"',
+        'id="ai-meas-meta-details"',
+        'id="ai-meas-meta-body"',
+        'id="ai-target-crop-card"',
+        'id="ai-zone-soil-type-select"',
+        'id="ai-gemini-feedback"',
+        'id="season-new-year-wrap"',
+        'id="season-use-year-only"',
+        'id="season-new-year"',
+        'id="btn-stage-suggestion-apply"',
+    ):
+        assert dom_id in html, f"Thiếu phần tử AI v2.0.1 trong index.html: {dom_id}"
+
+    assert 'min="1970-01-01"' in html
+
+    for symbol in (
+        "SENSOR_GUARD_LABELS_VI",
+        "resolveScoreRingClass",
+        "renderSensorGuardBanner",
+        "renderNpkLockBanner",
+        "renderMeasurementMetadata",
+        "renderTargetCropEvaluation",
+        "syncZoneSoilTypeSelect",
+        "syncSeasonPlantedYearUi",
+        "parseRetryAfterSeconds",
+        "soil_texture_presets",
+        "AGE_TOO_YOUNG_FOR_REPRODUCTIVE_STAGE",
+        "rate_limited",
+    ):
+        assert symbol in ai_js, f"Thiếu symbol AI v2.0.1 trong ai.js: {symbol}"
+
+    for selector in (
+        ".ai-sensor-guard-banner",
+        ".ai-npk-lock-banner",
+        ".ai-confidence-advisory",
+        ".ai-meas-meta-details",
+        ".ai-target-crop-card",
+        ".ai-gemini-feedback",
+    ):
+        assert selector in css, f"Thiếu CSS AI v2.0.1 trong dashboard.css: {selector}"
 
 

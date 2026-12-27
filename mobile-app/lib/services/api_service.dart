@@ -12,6 +12,7 @@ import '../models/soil_data.dart';
 import '../models/survey_map.dart';
 import '../models/wifi_management.dart';
 import '../models/zone_map_summary.dart';
+import '../utils/crop_catalog.dart';
 import 'auth_storage.dart';
 
 class AuthVerificationRequiredException implements Exception {
@@ -955,6 +956,55 @@ class ApiService {
     return null;
   }
 
+  /// Parse an toàn header `Retry-After` (hỗ trợ cả số giây lẫn HTTP-date; trả null nếu chuỗi lạ).
+  static int? parseRetryAfterSeconds(String? rawHeader) {
+    final trimmed = rawHeader?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    final asInt = int.tryParse(trimmed);
+    if (asInt != null) {
+      return asInt > 0 ? asInt.clamp(1, 300) : null;
+    }
+    try {
+      final dt = HttpDate.parse(trimmed);
+      final diff = dt.difference(DateTime.now().toUtc()).inSeconds;
+      return diff > 0 ? diff.clamp(1, 300) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Nạp danh sách 7 preset loại đất thực địa từ `GET /api/v1/soil-ai/stages` để đồng bộ với Backend.
+  static Future<List<SoilTypeOption>> fetchSoilTexturePresets() async {
+    try {
+      final res = await _authorizedRequest(
+        (root, headers) => _client.get(
+          Uri.parse('$root/soil-ai/stages'),
+          headers: headers,
+        ),
+      );
+      if (res.statusCode == 200) {
+        final body = Map<String, dynamic>.from(_decodeBody(res) as Map);
+        final rawList = body['soil_texture_presets'];
+        if (rawList is List && rawList.isNotEmpty) {
+          final parsed = rawList
+              .whereType<Map>()
+              .map((e) => SoilTypeOption.fromJson(Map<String, dynamic>.from(e)))
+              .where((o) => o.soilTypeId != null)
+              .toList(growable: false);
+          if (parsed.isNotEmpty) {
+            SoilTypeCatalog.updateFromMetadata(parsed);
+            return parsed;
+          }
+        }
+      }
+    } catch (_) {
+      // Giữ nguyên danh mục tĩnh cục bộ khi offline hoặc máy chủ cũ chưa có trường này.
+    }
+    return SoilTypeCatalog.currentOptions
+        .where((o) => o.soilTypeId != null)
+        .toList(growable: false);
+  }
+
   static Future<GeminiMeta?> triggerGeminiAnalysis(int evaluationId) async {
     final res = await _authorizedRequest(
       (root, headers) => _client.post(
@@ -969,6 +1019,17 @@ class ApiService {
         return GeminiMeta.fromJson(Map<String, dynamic>.from(rawMeta));
       }
       return const GeminiMeta(status: 'PENDING');
+    }
+    if (res.statusCode == 429) {
+      final retrySec = parseRetryAfterSeconds(res.headers['retry-after']);
+      final fallback = retrySec != null
+          ? 'Gemini AI đang tạm nghỉ chống quá tải (vui lòng thử lại sau $retrySec giây). Kết quả AI Nội bộ vẫn sẵn sàng.'
+          : 'Gemini AI đang tạm nghỉ chống quá tải. Vui lòng thử lại sau ít giây — kết quả AI Nội bộ vẫn sẵn sàng.';
+      final detail = _extractError(res, fallback);
+      final msg = detail.contains('AI Nội bộ')
+          ? detail
+          : '$detail Kết quả AI Nội bộ vẫn sẵn sàng.';
+      throw Exception(msg);
     }
     throw Exception(_extractError(res, 'Không thể yêu cầu Gemini AI phân tích'));
   }

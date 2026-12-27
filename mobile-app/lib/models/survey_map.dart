@@ -232,6 +232,9 @@ class SurveyPointData {
   String? get aiProfileName => _aiString('profile_name');
   String? get aiOverallTitle => _aiString('overall_title');
   String? get aiOverallSummary => _aiString('overall_summary');
+  String? get aiConfidenceAdvisoryVi => _aiString('confidence_advisory_vi');
+  bool get aiNpkLocked => aiSummary?['npk_locked'] == true;
+  String? get aiSensorGuardStatus => _aiString('sensor_guard_status');
 
   List<Map<String, dynamic>> get aiRecommendedCrops {
     final raw = aiSummary?['recommended_crops'];

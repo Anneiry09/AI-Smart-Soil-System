@@ -22,7 +22,7 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
   <!-- Daylight Botanical Theme -->
-  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261227a">
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=20261228a">
 </head>
 <body>
 
@@ -581,6 +581,9 @@
               <select id="ai-zone-select" class="ctrl-select" aria-label="Chọn lô vườn phân tích" style="min-width: 170px;">
                 <option value="">-- Chọn lô vườn --</option>
               </select>
+              <select id="ai-zone-soil-type-select" class="ctrl-select" aria-label="Loại đất thực địa của lô vườn" style="min-width: 195px;" hidden>
+                <option value="">Loại đất: Tự động theo vị trí</option>
+              </select>
               <span id="ai-season-status-pill" class="metric-badge badge-neutral">Chưa mở vụ</span>
             </div>
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
@@ -624,7 +627,14 @@
             </div>
             <div>
               <label class="field-label" for="season-new-planted">Ngày xuống giống</label>
-              <input type="date" id="season-new-planted" class="geo-input" />
+              <input type="date" id="season-new-planted" class="geo-input" min="1970-01-01" />
+              <div id="season-new-year-wrap" class="season-year-wrap" hidden>
+                <label class="season-year-toggle" for="season-use-year-only">
+                  <input type="checkbox" id="season-use-year-only" />
+                  <span>Chỉ nhập năm trồng (cây lâu năm)</span>
+                </label>
+                <input type="number" id="season-new-year" class="geo-input" min="1970" max="2030" inputmode="numeric" placeholder="Vd: 2022" hidden />
+              </div>
             </div>
             <div style="display: flex; gap: 8px;">
               <button type="button" class="btn btn-primary btn-sm" id="btn-season-create-submit">Lưu vụ mùa</button>
@@ -687,6 +697,16 @@
                 <span>Phân tích bằng Gemini</span>
               </button>
             </div>
+            <div id="ai-gemini-feedback" class="ai-gemini-feedback" role="status" hidden></div>
+          </div>
+
+          <!-- Cảnh báo nổi bật khi kiểm định chuỗi cảm biến phát hiện bất thường -->
+          <div class="ai-sensor-guard-banner" id="ai-sensor-guard-banner" role="alert" hidden>
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div class="ai-sensor-guard-body">
+              <strong id="ai-sensor-guard-title">Cảnh báo tín hiệu cảm biến bất thường</strong>
+              <p id="ai-sensor-guard-detail"></p>
+            </div>
           </div>
 
           <article class="surface-card ai-gemini-placeholder" id="ai-gemini-placeholder" hidden>
@@ -728,7 +748,12 @@
                       </span>
                     </div>
                     <h2 id="ai-overall-title">Đang phân tích dữ liệu thổ nhưỡng</h2>
+                    <div id="ai-health-label-vi" class="ai-health-label-vi" hidden></div>
                     <p id="ai-overall-summary">Hệ thống đang tổng hợp các chỉ số cảm biến 7-in-1 qua mô hình học máy để đưa ra đánh giá tổng thể.</p>
+                    <div id="ai-npk-lock-banner" class="ai-npk-lock-banner" role="status" hidden>
+                      <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                      <span id="ai-npk-lock-text">Tạm khóa bón phân NPK cho đến khi xử lý xong yếu tố giới hạn.</span>
+                    </div>
                   </div>
                 </div>
 
@@ -752,6 +777,18 @@
                   <span id="ai-weather-text">Thời tiết</span>
                 </span>
               </div>
+
+              <div id="ai-confidence-advisory" class="ai-confidence-advisory" hidden></div>
+              <details id="ai-meas-meta-details" class="ai-meas-meta-details" hidden>
+                <summary class="ai-meas-meta-summary">
+                  <span class="ai-meas-meta-summary-left">
+                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                    <span>Minh bạch nguồn đo và chuẩn cảm biến</span>
+                  </span>
+                  <i class="fa-solid fa-chevron-down ai-meas-meta-chevron" aria-hidden="true"></i>
+                </summary>
+                <div id="ai-meas-meta-body" class="ai-meas-meta-body"></div>
+              </details>
             </article>
 
             <article class="surface-card ai-profile-card profile-empty" id="ai-profile-card">
@@ -761,7 +798,7 @@
                   <span class="pillar-badge badge-tot" id="ai-profile-level" style="display: none;">Thuận lợi</span>
                 </div>
                 <h3 class="profile-name" id="ai-profile-name" style="margin-top: 8px;">Đang xác định hồ sơ đất</h3>
-                <p class="profile-match" id="ai-profile-match" style="margin-top: 6px;">Đối chiếu tổ hợp chỉ số pH, EC, độ ẩm và NPK.</p>
+                <p class="profile-match" id="ai-profile-match" style="margin-top: 6px;">Đối chiếu tổ hợp chỉ số pH, EC, độ ẩm và nền đất khu vực.</p>
                 <div class="profile-tags" id="ai-profile-tags" style="display: none; margin-top: 12px;"></div>
               </div>
 
@@ -782,10 +819,28 @@
               <span class="pillar-badge badge-tot" id="ai-stage-score-badge">--/100</span>
             </div>
             <div id="ai-stage-hydraulics" style="font-size: 0.84rem; padding: 8px 10px; border-radius: 8px; background: var(--bg-subtle, #eef3f0); margin-bottom: 10px;"></div>
-            <div id="ai-stage-suggestion" hidden style="font-size: 0.84rem; padding: 8px 10px; border-radius: 8px; background: #e0f2fe; color: #075985; margin-bottom: 10px;"></div>
+            <div id="ai-stage-suggestion" class="ai-stage-suggestion" hidden>
+              <span id="ai-stage-suggestion-text"></span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-stage-suggestion-apply" hidden>Chuyển giai đoạn</button>
+            </div>
             <div id="ai-stage-warnings" hidden style="font-size: 0.84rem; padding: 8px 10px; border-radius: 8px; background: #fee2e2; color: #991b1b; margin-bottom: 10px;"></div>
             <div id="ai-stage-checks-grid" class="ai-pillars-grid"></div>
             <p id="ai-stage-npk-note" style="margin: 10px 0 0; font-size: 0.78rem; font-style: italic; color: var(--ink-secondary);"></p>
+          </article>
+
+          <!-- Đánh giá AI riêng cho loại cây đang trồng của lô -->
+          <article class="surface-card ai-target-crop-card" id="ai-target-crop-card" hidden>
+            <div class="ai-target-crop-head">
+              <div>
+                <div class="ai-target-crop-eyebrow">Đánh giá AI cho cây đang trồng</div>
+                <h3 class="ai-target-crop-title" id="ai-target-crop-title">--</h3>
+              </div>
+              <div class="ai-target-crop-score-box" id="ai-target-crop-score-box">
+                <span class="ai-target-crop-pct tabular-nums" id="ai-target-crop-pct">--%</span>
+                <span class="ai-target-crop-tier" id="ai-target-crop-tier">Phù hợp</span>
+              </div>
+            </div>
+            <p class="ai-target-crop-advisory" id="ai-target-crop-advisory"></p>
           </article>
         </section>
 
@@ -2111,16 +2166,16 @@
     <span>FastAPI, PostgreSQL 16 và cảm biến Modbus RTU</span>
   </footer>
 
-  <script src="/static/js/core.js?v=20261227a"></script>
-  <script src="/static/js/farmer_labels.js?v=20261227a"></script>
-  <script src="/static/js/telemetry.js?v=20261227a"></script>
-  <script src="/static/js/ai.js?v=20261227a"></script>
-  <script src="/static/js/map.js?v=20261227a"></script>
-  <script src="/static/js/wifi.js?v=20261227a"></script>
-  <script src="/static/js/landing.js?v=20261227a"></script>
-  <script src="/static/js/firebase_phone.js?v=20261227a"></script>
-  <script src="/static/js/auth.js?v=20261227a"></script>
-  <script src="/static/js/admin_confirm.js?v=20261227a"></script>
-  <script src="/static/js/admin.js?v=20261227a"></script>
+  <script src="/static/js/core.js?v=20261228a"></script>
+  <script src="/static/js/farmer_labels.js?v=20261228a"></script>
+  <script src="/static/js/telemetry.js?v=20261228a"></script>
+  <script src="/static/js/ai.js?v=20261228a"></script>
+  <script src="/static/js/map.js?v=20261228a"></script>
+  <script src="/static/js/wifi.js?v=20261228a"></script>
+  <script src="/static/js/landing.js?v=20261228a"></script>
+  <script src="/static/js/firebase_phone.js?v=20261228a"></script>
+  <script src="/static/js/auth.js?v=20261228a"></script>
+  <script src="/static/js/admin_confirm.js?v=20261228a"></script>
+  <script src="/static/js/admin.js?v=20261228a"></script>
 </body>
 </html>

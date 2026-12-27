@@ -455,3 +455,221 @@ def test_soil_texture_override_endpoint_and_zone_propagation(auth_client_and_dev
     assert ai_eval["soil_hydraulics"]["wp_vol_pct"] < 10.0
     assert ai_eval["soil_hydraulics"]["env_context"]["texture_source"] == "field_override"
     assert ai_eval["diagnostic_facts"]["soil_texture_override"] == "loamy_sand"
+
+
+def test_recommendations_ram_refresh_on_zone_soil_type_change_and_legacy_snapshot(
+    auth_client_and_device, monkeypatch
+):
+    from datetime import datetime, timezone
+    from app.modules.soil_ai.evaluator import SoilAIEvaluator
+    from app.modules.telemetry.models import TelemetryRecord
+
+    client, db_session, user, dev = auth_client_and_device
+
+    # 1. Tạo farm + zone chưa chọn soil_type (GPS Hòa Thắng, Bình Thuận)
+    farm = client.post(
+        "/api/v1/farms/",
+        json={"name": "Vườn Hòa Thắng", "latitude": 11.065, "longitude": 108.415},
+    ).json()
+    zone = client.post(
+        f"/api/v1/farms/{farm['id']}/zones",
+        json={"name": "Lô W3", "crop_type": "watermelon", "soil_type": None},
+    ).json()
+    zone_id = zone["id"]
+
+    # Tạo 1 bản ghi telemetry + AIEvaluation gốc (có sensor_guard bất thường N08A để verify bảo toàn)
+    rec = TelemetryRecord(
+        device_id=dev.device_id,
+        owner_user_id=user.id,
+        zone_id=zone_id,
+        moisture=13.5,
+        temperature=30.0,
+        ec=420.0,
+        ph=6.2,
+        nitrogen=40.0,
+        phosphorus=35.0,
+        potassium=130.0,
+        latitude=11.065,
+        longitude=108.415,
+        data_quality="VALID",
+        is_field_soil=True,
+        sample_count=10,
+    )
+    db_session.add(rec)
+    db_session.commit()
+    db_session.refresh(rec)
+
+    evaluator = SoilAIEvaluator.get_instance()
+    stuck_samples = [
+        {"moisture": 13.5, "temperature": 30.0, "ec_us": 420.0, "ph_raw": 6.2}
+        for _ in range(10)
+    ]
+    base_eval = evaluator.evaluate(
+        moisture=13.5,
+        temperature=30.0,
+        ec=420.0,
+        ph=6.2,
+        n=40.0,
+        p=35.0,
+        k=130.0,
+        latitude=11.065,
+        longitude=108.415,
+        raw_samples=stuck_samples,
+        target_crop_id="watermelon",
+        soil_texture_override=None,
+    )
+    orig_sg = dict(base_eval["sensor_guard"])
+    orig_anom = dict(base_eval["anomaly_detection"])
+
+    eval_row = AIEvaluation(
+        telemetry_id=rec.id,
+        device_id=dev.device_id,
+        owner_user_id=user.id,
+        health_code=base_eval["soil_health"]["code"],
+        health_score=base_eval["soil_health"]["health_score"],
+        soil_profile_code=base_eval["soil_profile"]["profile_code"],
+        risk_level=base_eval["risk_level"],
+        is_anomaly=bool(orig_anom["is_anomaly"]),
+        payload_snapshot={
+            "telemetry_id": rec.id,
+            "sample_count": 10,
+            "weather": {"temperature": 30.0, "humidity": 70.0, "rainfall": 0.0, "source": "mock"},
+            "telemetry": {
+                "moisture": 13.5,
+                "temperature": 30.0,
+                "ec": 420.0,
+                "ph": 6.2,
+                "nitrogen": 40.0,
+                "phosphorus": 35.0,
+                "potassium": 130.0,
+            },
+            "ai_evaluation": base_eval,
+        },
+    )
+    db_session.add(eval_row)
+    db_session.commit()
+    db_session.refresh(eval_row)
+
+    # 2. Đổi zone.soil_type sang chuỗi tự do không khớp preset -> KHÔNG gọi thừa predict_soil_quality
+    client.patch(
+        f"/api/v1/farms/zones/{zone_id}",
+        json={"soil_type": "Đất sỏi cơm tự do"},
+    )
+    predict_calls = []
+    orig_predict = evaluator.v2_engine.predict_soil_quality
+
+    def _spy_predict(*args, **kwargs):
+        predict_calls.append(kwargs.get("soil_texture_override"))
+        return orig_predict(*args, **kwargs)
+
+    monkeypatch.setattr(evaluator.v2_engine, "predict_soil_quality", _spy_predict)
+    res_legacy_txt = client.get(f"/api/v1/recommendations/{dev.device_id}?zone_id={zone_id}")
+    assert res_legacy_txt.status_code == 200
+    assert predict_calls == []
+
+    # 3. Đổi zone.soil_type sang 'loamy_sand' -> RAM refresh chạy đúng 1 lần, bảo toàn sensor_guard/anomaly_detection, không mutate DB
+    patch_res = client.patch(
+        f"/api/v1/farms/zones/{zone_id}",
+        json={"soil_type": "loamy_sand"},
+    )
+    assert patch_res.status_code == 200
+    res_ov = client.get(f"/api/v1/recommendations/{dev.device_id}?zone_id={zone_id}")
+    assert res_ov.status_code == 200
+    assert predict_calls == ["loamy_sand"]
+    ai_ov = res_ov.json()["ai_evaluation"]
+    assert ai_ov["soil_hydraulics"]["usda_texture"] == "loamy_sand"
+    assert ai_ov["soil_hydraulics"]["env_context"]["texture_source"] == "field_override"
+    assert ai_ov["soil_hydraulics"]["env_context"]["soil_texture_override"] == "loamy_sand"
+    assert ai_ov["diagnostic_facts"]["soil_texture_override"] == "loamy_sand"
+    assert ai_ov["measurement_metadata"]["lab_verified"]["soil_texture_overridden"] is True
+    assert "loamy_sand" in ai_ov["confidence_advisory_vi"]
+    assert ai_ov["sensor_guard"] == orig_sg
+    assert ai_ov["anomaly_detection"] == orig_anom
+    assert ai_ov["soil_health"]["label_vi"]
+    assert ai_ov["action_plan"]
+
+    # DB snapshot gốc không bị mutate
+    db_session.expire_all()
+    reloaded = db_session.query(AIEvaluation).filter(AIEvaluation.id == eval_row.id).first()
+    assert reloaded.payload_snapshot["ai_evaluation"]["soil_hydraulics"]["env_context"].get("soil_texture_override") is None
+
+    # 4. Mở vụ cây lâu năm (durian trồng năm hiện tại, giai đoạn flowering) -> trả planting_year & conflict AGE_TOO_YOUNG
+    cur_year = datetime.now(timezone.utc).year
+    s_res = client.post(
+        f"/api/v1/farms/zones/{zone_id}/seasons",
+        json={
+            "crop_id": "durian",
+            "current_stage": "flowering",
+            "planted_at": f"{cur_year}-01-01T00:00:00Z",
+        },
+    )
+    assert s_res.status_code == 201, s_res.text
+    assert s_res.json()["planting_year"] == cur_year
+
+    res_stage = client.get(f"/api/v1/recommendations/{dev.device_id}?zone_id={zone_id}")
+    assert res_stage.status_code == 200
+    ai_st = res_stage.json()["ai_evaluation"]
+    assert ai_st["active_season"]["planting_year"] == cur_year
+    sugg = ai_st["stage_soil_analysis"]["stage_suggestion"]
+    assert sugg is not None
+    assert sugg["conflict_type"] == "AGE_TOO_YOUNG_FOR_REPRODUCTIVE_STAGE"
+    assert sugg["planting_year"] == cur_year
+
+    # 5. Snapshot v1.2 cũ (thiếu measurement_metadata, diagnostic_facts, sensor_guard, soil_hydraulics) -> 0 crash
+    legacy_rec = TelemetryRecord(
+        device_id=dev.device_id,
+        owner_user_id=user.id,
+        zone_id=None,
+        moisture=55.0,
+        temperature=27.0,
+        ec=600.0,
+        ph=6.3,
+        data_quality="VALID",
+        is_field_soil=True,
+        sample_count=5,
+    )
+    db_session.add(legacy_rec)
+    db_session.commit()
+    db_session.refresh(legacy_rec)
+    legacy_eval = AIEvaluation(
+        telemetry_id=legacy_rec.id,
+        device_id=dev.device_id,
+        owner_user_id=user.id,
+        health_code="TOT",
+        health_score=84.0,
+        soil_profile_code="DAT_CHUA_NHE",
+        risk_level="LOW",
+        is_anomaly=False,
+        payload_snapshot={
+            "sample_count": 5,
+            "weather": {"temperature": 27.0, "humidity": 75.0, "rainfall": 2.0, "source": "mock"},
+            "telemetry": {"moisture": 55.0, "temperature": 27.0, "ec": 600.0, "ph": 6.3},
+            "ai_evaluation": {
+                "is_hardware_error": False,
+                "status": "SUCCESS",
+                "soil_health": {"code": "TOT", "label_vi": "Đất phì nhiêu tốt", "health_score": 84.0},
+                "risk_level": "LOW",
+                "primary_risk": "Thổ nhưỡng ổn định",
+                "overall_title": "Đất canh tác ổn định",
+                "overall_summary": "Snapshot v1.2 cũ.",
+                "soil_profile": {
+                    "profile_code": "DAT_CHUA_NHE",
+                    "profile_name": "Đất chua nhẹ",
+                    "common_match": "Đất phổ thông",
+                    "tags": [],
+                    "measurement_warnings": [],
+                },
+                "pillars": [],
+                "crop_recommendations": [],
+                "action_plan": [],
+            },
+        },
+    )
+    db_session.add(legacy_eval)
+    db_session.commit()
+
+    res_v12 = client.get(f"/api/v1/recommendations/{dev.device_id}")
+    assert res_v12.status_code == 200
+    ai_v12 = res_v12.json()["ai_evaluation"]
+    assert ai_v12["soil_health"]["health_score"] == 84.0
+    assert "measurement_metadata" not in ai_v12

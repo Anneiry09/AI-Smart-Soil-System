@@ -14,6 +14,7 @@ from app.modules.soil_ai.stage_agronomy import (
     StageAgronomyAnalyzer,
     normalize_growth_stage,
 )
+from app.modules.soil_ai.v2_engine import load_soil_texture_presets
 
 router = APIRouter(prefix="/soil-ai", tags=["Soil AI Evaluation"])
 
@@ -228,17 +229,30 @@ def evaluate_soil(
 
 @router.get(
     "/stages",
-    summary="Danh mục 7 giai đoạn sinh trưởng chuẩn (kèm cửa sổ ngày tham khảo nếu truyền crop_id)",
+    summary="Danh mục 7 giai đoạn sinh trưởng chuẩn (kèm mốc ngày tham khảo và 7 preset loại đất VN)",
 )
 def list_growth_stages(
     crop_id: Optional[str] = Query(None, description="Mã cây trồng (tùy chọn) để lấy thêm mốc ngày tham khảo"),
     current_user: User = Depends(get_current_user),
 ):
     analyzer = StageAgronomyAnalyzer.get_instance()
+    presets_raw = load_soil_texture_presets()
+    soil_texture_presets = [
+        {
+            "id": pid,
+            "label_vi": str(pdata.get("label_vi", pid)),
+            "aliases": list(pdata.get("aliases") or []),
+            "sand_pct": float(pdata.get("sand_pct", 0.0)),
+            "clay_pct": float(pdata.get("clay_pct", 0.0)),
+            "silt_pct": float(pdata.get("silt_pct", 0.0)),
+        }
+        for pid, pdata in presets_raw.items()
+    ]
     return {
         "version": analyzer.version,
         "stages": analyzer.list_stages(crop_id=crop_id),
         "npk_disclaimer_vi": analyzer.npk_disclaimer_vi,
+        "soil_texture_presets": soil_texture_presets,
     }
 
 

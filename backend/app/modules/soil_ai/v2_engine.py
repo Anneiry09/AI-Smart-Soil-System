@@ -1096,16 +1096,19 @@ class SoilV2Engine:
             ],
         }
 
-    def list_supported_crops(self) -> List[Dict[str, str]]:
+    def list_supported_crops(self) -> List[Dict[str, Any]]:
         """Trả về danh mục 29 cây trồng chuẩn mà Model 1 (Crop SDM v1.2) hỗ trợ."""
-        items: List[Dict[str, str]] = []
+        items: List[Dict[str, Any]] = []
         for cid in self.crop_ids:
             meta = self.crop_meta_by_id[cid]
+            risk_tier = get_crop_risk_tier(cid)
             items.append(
                 {
                     "crop_id": cid,
                     "name_vi": str(meta.get("name_vi", cid)),
                     "group": str(meta.get("group", "unknown")),
+                    "risk_tier": risk_tier,
+                    "is_perennial": risk_tier == "perennial_high_capex",
                 }
             )
         return items

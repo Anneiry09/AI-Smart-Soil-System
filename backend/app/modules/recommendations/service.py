@@ -243,9 +243,10 @@ def compute_ai_evaluation_for_device(
 
     target_crop_id: Optional[str] = None
     soil_texture_override: Optional[str] = None
+    effective_zone_id = latest_valid.zone_id if latest_valid.zone_id is not None else zone_id
     zone_row: Optional[Zone] = (
-        db.query(Zone).filter(Zone.id == latest_valid.zone_id).first()
-        if latest_valid.zone_id is not None
+        db.query(Zone).filter(Zone.id == effective_zone_id).first()
+        if effective_zone_id is not None
         else None
     )
     if zone_row is not None and zone_row.soil_type:
@@ -258,9 +259,9 @@ def compute_ai_evaluation_for_device(
             .filter(CropSeason.id == latest_valid.season_id)
             .first()
         )
-    if active_season is None and latest_valid.zone_id is not None:
+    if active_season is None and effective_zone_id is not None:
         active_season = get_active_season_for_zone(
-            db, latest_valid.zone_id, owner_user_id=owner_user_id
+            db, effective_zone_id, owner_user_id=owner_user_id
         )
     if active_season is not None:
         target_crop_id = active_season.crop_id
@@ -820,7 +821,7 @@ def run_and_persist_gemini_for_evaluation(
                 db.commit()
                 return "FAILED"
 
-            outcome = GeminiSoilAnalyzer.from_settings().analyze(gemini_input)
+            outcome = GeminiSoilAnalyzer.from_settings(bypass_cache=bool(force)).analyze(gemini_input)
             now_iso = datetime.now(timezone.utc).isoformat()
             if outcome.ok and outcome.evaluation is not None:
                 snap["gemini_evaluation"] = outcome.evaluation
@@ -830,6 +831,7 @@ def run_and_persist_gemini_for_evaluation(
                     "updated_at": now_iso,
                     "latency_ms": outcome.latency_ms,
                     "error": None,
+                    "from_cache": bool(outcome.from_cache),
                 }
                 final_status = "COMPLETED"
             else:
@@ -840,8 +842,9 @@ def run_and_persist_gemini_for_evaluation(
                     "updated_at": now_iso,
                     "latency_ms": outcome.latency_ms,
                     "error": outcome.error_message or "Không thể phân tích bằng Gemini AI.",
+                    "rate_limited": bool(outcome.rate_limited),
                 }
-                final_status = "FAILED"
+                final_status = "RATE_LIMITED" if outcome.rate_limited else "FAILED"
 
             eval_row.payload_snapshot = snap
             flag_modified(eval_row, "payload_snapshot")
@@ -864,6 +867,9 @@ def run_sequential_gemini_evaluations(
             continue
         seen.add(eval_id)
         try:
-            run_and_persist_gemini_for_evaluation(eval_id, db_bind, force=False)
+            res_status = run_and_persist_gemini_for_evaluation(eval_id, db_bind, force=False)
+            if res_status == "RATE_LIMITED":
+                logger.info("Stopping sequential Gemini batch early after HTTP 429 rate-limit guard.")
+                break
         except Exception as exc:  # pragma: no cover - defensive guard
             logger.warning("Sequential Gemini task failed for eval %s: %s", eval_id, exc)

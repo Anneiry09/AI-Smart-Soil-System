@@ -2,8 +2,106 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../models/ai_recommendation.dart';
 import '../theme/app_theme.dart';
+import '../utils/crop_catalog.dart';
 
 String actionStepKey(ActionStep step) => '${step.step}::${step.title}';
+
+const Map<String, String> _npkLockReasonLabelsVi = {
+  'DROUGHT_BELOW_WP': 'đất đang khô hạn dưới điểm héo',
+  'ACID_TOXICITY': 'đất chua nặng gây khóa dưỡng chất',
+  'SALINITY_EXCESS': 'đất nhiễm mặn / muối hòa tan cao',
+};
+
+StatusTone _resolveScoreTone(double score, String riskLevel) {
+  final riskTone = _riskTone(riskLevel);
+  final lower = riskLevel.toLowerCase();
+  if (lower.contains('crit') || lower.contains('high')) return StatusTone.danger;
+  if (lower.contains('med')) return StatusTone.warning;
+  if (lower.contains('low')) {
+    final s = score.round();
+    if (s >= 75) return StatusTone.optimal;
+    if (s >= 45) return StatusTone.warning;
+    return StatusTone.danger;
+  }
+  return riskTone;
+}
+
+class AiSensorGuardBanner extends StatelessWidget {
+  final AiRecommendation recommendation;
+
+  const AiSensorGuardBanner({super.key, required this.recommendation});
+
+  @override
+  Widget build(BuildContext context) {
+    if (!recommendation.hasSensorGuardAnomaly) {
+      return const SizedBox.shrink();
+    }
+    final sg = recommendation.sensorGuard;
+    final anom = recommendation.anomalyDetection;
+    final statusTitle = sensorGuardStatusLabelVi(sg?.status ?? anom?.guardStatus);
+    final parts = <String>[];
+    if (sg != null && sg.windowSize >= 2) {
+      final confPct = (sg.confidence * 100).round();
+      parts.add('Phát hiện trên chuỗi ${sg.windowSize} mẫu đo (độ tin cậy $confPct%).');
+    }
+    parts.add(
+      'Kiểm tra dây cắm đầu dò, rút que cắm lại vị trí khác và đo lại trước khi tưới hoặc bón phân.',
+    );
+
+    return Container(
+      key: const Key('ai-sensor-guard-banner'),
+      decoration: BoxDecoration(
+        color: AppColors.dangerBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.dangerBorder),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          decoration: const BoxDecoration(
+            border: Border(left: BorderSide(color: AppColors.dangerDot, width: 4)),
+          ),
+          padding: const EdgeInsets.all(13),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(
+                Icons.sensors_off_rounded,
+                color: AppColors.dangerDot,
+                size: 22,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      statusTitle,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.dangerInk,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      parts.join(' '),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: AppColors.inkPrimary,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 StatusTone _riskTone(String riskLevel) {
   final lower = riskLevel.toLowerCase();
@@ -97,11 +195,37 @@ class AiHardwareErrorBox extends StatelessWidget {
 }
 
 String _riskLabelVi(String? primaryRisk, String riskLevel) {
-  if (primaryRisk != null && primaryRisk.trim().isNotEmpty) return primaryRisk.trim();
+  if (primaryRisk != null && primaryRisk.trim().isNotEmpty) {
+    return humanizeSensorGuardText(primaryRisk.trim());
+  }
   final lower = riskLevel.toLowerCase();
   if (lower.contains('crit') || lower.contains('high')) return 'Rủi ro cao';
   if (lower.contains('med')) return 'Cần lưu ý';
   return 'Thổ nhưỡng ổn định';
+}
+
+String _buildNpkLockText(AiRecommendation rec) {
+  final stageReason = rec.stageSoilAnalysis?.npkLockReasonVi?.trim();
+  if (stageReason != null && stageReason.isNotEmpty) return stageReason;
+  final codes = rec.diagnosticFacts?.npkLockReasonCodes ?? const <String>[];
+  final reasons = codes
+      .map((c) => _npkLockReasonLabelsVi[c])
+      .whereType<String>()
+      .toList(growable: false);
+  if (reasons.isNotEmpty) {
+    return 'Tạm khóa bón phân NPK vì ${reasons.join('; ')}.';
+  }
+  return 'Tạm khóa bón phân NPK cho đến khi xử lý xong yếu tố giới hạn của đất.';
+}
+
+String _formatAdvisoryVi(AiRecommendation rec) {
+  final raw = rec.confidenceAdvisoryVi?.trim() ?? '';
+  if (raw.isEmpty) return '';
+  final ov = rec.soilHydraulics?.envContext?.soilTextureOverride;
+  if (ov != null && ov.isNotEmpty) {
+    return raw.replaceAll('($ov)', '(${SoilTypeCatalog.labelVi(ov)})');
+  }
+  return raw;
 }
 
 class AiHeroSummaryCard extends StatelessWidget {
@@ -113,13 +237,18 @@ class AiHeroSummaryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final score = (recommendation.healthScore ?? 0).clamp(0.0, 100.0);
     final scoreInt = score.round();
-    final Color scoreColor = scoreInt >= 75
-        ? AppColors.optimalDot
-        : (scoreInt >= 45 ? AppColors.warningDot : AppColors.dangerDot);
-    final Color scoreInk = scoreInt >= 75
-        ? AppColors.optimalInk
-        : (scoreInt >= 45 ? AppColors.warningInk : AppColors.dangerInk);
+    final scoreTone = _resolveScoreTone(score, recommendation.riskLevel);
+    final scorePalette = StatusPalette.of(scoreTone);
+    final Color scoreColor = scorePalette.dot;
+    final Color scoreInk = scorePalette.ink;
     final riskLabel = _riskLabelVi(recommendation.primaryRisk, recommendation.riskLevel);
+    final displayTitle = humanizeSensorGuardText(recommendation.overallTitle);
+    final displaySummary = humanizeSensorGuardText(recommendation.overallSummary);
+    final healthLabelVi = recommendation.healthLabelVi?.trim();
+    final showHealthLabel = healthLabelVi != null &&
+        healthLabelVi.isNotEmpty &&
+        healthLabelVi != displayTitle;
+    final advisoryText = _formatAdvisoryVi(recommendation);
     final profile = recommendation.soilProfile;
 
     return SurfaceCard(
@@ -131,6 +260,7 @@ class AiHeroSummaryCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               SizedBox(
+                key: const Key('ai-score-ring-box'),
                 width: 84,
                 height: 84,
                 child: CustomPaint(
@@ -145,6 +275,7 @@ class AiHeroSummaryCard extends StatelessWidget {
                       children: [
                         Text(
                           recommendation.healthScore != null ? '$scoreInt' : '--',
+                          key: const Key('ai-score-num-text'),
                           style: TextStyle(
                             fontSize: 24,
                             fontWeight: FontWeight.w700,
@@ -179,7 +310,7 @@ class AiHeroSummaryCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      recommendation.overallTitle,
+                      displayTitle,
                       style: const TextStyle(
                         fontSize: 15.5,
                         fontWeight: FontWeight.w700,
@@ -187,10 +318,23 @@ class AiHeroSummaryCard extends StatelessWidget {
                         height: 1.3,
                       ),
                     ),
-                    if (recommendation.overallSummary.isNotEmpty) ...[
+                    if (showHealthLabel) ...[
                       const SizedBox(height: 4),
                       Text(
-                        recommendation.overallSummary,
+                        healthLabelVi,
+                        key: const Key('ai-health-label-vi'),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: scoreInk,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                    if (displaySummary.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        displaySummary,
                         style: const TextStyle(
                           fontSize: 13,
                           color: AppColors.inkSecondary,
@@ -203,12 +347,75 @@ class AiHeroSummaryCard extends StatelessWidget {
               ),
             ],
           ),
+          if (recommendation.isNpkLocked) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const Key('ai-npk-lock-banner'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.warningBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.warningBorder),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.lock_outline_rounded,
+                    size: 16,
+                    color: AppColors.warningDot,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      _buildNpkLockText(recommendation),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.warningInk,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (profile != null) ...[
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 14),
               child: Divider(),
             ),
             _SoilProfileBand(profile: profile),
+          ],
+          if (advisoryText.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Row(
+              key: const Key('ai-confidence-advisory'),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(top: 1),
+                  child: Icon(
+                    Icons.info_outline_rounded,
+                    size: 15,
+                    color: AppColors.inkMuted,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    advisoryText,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.inkSecondary,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ],
         ],
       ),
@@ -319,7 +526,7 @@ class _SoilProfileBand extends StatelessWidget {
                     children: profile.measurementWarnings
                         .map(
                           (w) => Text(
-                            w,
+                            humanizeSensorGuardText(w),
                             style: const TextStyle(fontSize: 12, color: AppColors.warningInk),
                           ),
                         )
@@ -447,7 +654,7 @@ class AiActionAndCropsSection extends StatelessWidget {
                                       if (step.priorityVi.isNotEmpty)
                                         StatusPill(label: step.priorityVi, tone: tone),
                                       Text(
-                                        step.title,
+                                        humanizeSensorGuardText(step.title),
                                         style: TextStyle(
                                           fontSize: 13.5,
                                           fontWeight: FontWeight.w700,
@@ -460,7 +667,7 @@ class AiActionAndCropsSection extends StatelessWidget {
                                   if (step.detail.isNotEmpty) ...[
                                     const SizedBox(height: 4),
                                     Text(
-                                      step.detail,
+                                      humanizeSensorGuardText(step.detail),
                                       style: TextStyle(
                                         fontSize: 12.5,
                                         color: AppColors.inkSecondary,
@@ -751,6 +958,152 @@ class _ScoreRingPainter extends CustomPainter {
   }
 }
 
+class AiMeasurementMetadataExpansionCard extends StatelessWidget {
+  final MeasurementMetadata metadata;
+
+  const AiMeasurementMetadataExpansionCard({
+    super.key,
+    required this.metadata,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isOverride =
+        metadata.textureSource == 'field_override' &&
+        (metadata.soilTextureOverride?.isNotEmpty ?? false);
+    final texSummary = isOverride
+        ? 'Đất thực địa: ${SoilTypeCatalog.labelVi(metadata.soilTextureOverride)}'
+        : 'Tham chiếu theo GPS khu vực';
+    final subtitleText = metadata.drySoilEcArtifactRisk
+        ? '$texSummary · Lưu ý đất khô dễ tụt ảo EC'
+        : texSummary;
+    final distText = metadata.distanceKm != null
+        ? ' (cách tâm lưới ${metadata.distanceKm!.toStringAsFixed(1)} km)'
+        : '';
+    final npkLabText = metadata.npkIsLabVerified
+        ? 'Đã xác thực bằng mẫu phòng thí nghiệm'
+        : 'Chưa có mẫu phòng thí nghiệm (NPK que đo chỉ để tham khảo)';
+    final soilOvText =
+        metadata.soilTextureOverridden ? 'Đã chọn thủ công' : 'Tự động theo GPS';
+
+    return SurfaceCard(
+      key: const Key('ai-measurement-metadata-card'),
+      padding: EdgeInsets.zero,
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          key: const Key('ai-meas-meta-expansion'),
+          initiallyExpanded: false,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          leading: const Icon(
+            Icons.verified_outlined,
+            color: AppColors.water,
+            size: 20,
+          ),
+          title: const Text(
+            'Minh bạch nguồn đo & chuẩn cảm biến',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: AppColors.inkPrimary,
+            ),
+          ),
+          subtitle: Text(
+            subtitleText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12, color: AppColors.inkSecondary),
+          ),
+          children: [
+            _MetadataRow(
+              title: '1. Cảm biến đo tại chỗ',
+              body: [
+                if (metadata.vwcNoteVi?.isNotEmpty ?? false) metadata.vwcNoteVi!,
+                if (metadata.ecNoteVi?.isNotEmpty ?? false) metadata.ecNoteVi!,
+              ].join(' '),
+            ),
+            if (metadata.drySoilEcArtifactRisk) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: AppColors.warningBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.warningBorder),
+                ),
+                child: const Text(
+                  'Cảnh báo đo lúc đất khô: Độ ẩm đang rất thấp nên chỉ số EC có thể tụt thấp hơn thực tế; nên tưới ẩm ổn định rồi đo đối chiếu lại.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.warningInk,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            _MetadataRow(
+              title: '2. Nền đất tham chiếu',
+              body:
+                  '$texSummary$distText.${metadata.mapNoteVi?.isNotEmpty == true ? ' ${metadata.mapNoteVi}' : ''}',
+            ),
+            const SizedBox(height: 8),
+            _MetadataRow(
+              title: '3. Xác thực bổ sung',
+              body: 'Mẫu NPK: $npkLabText · Loại đất: $soilOvText.',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MetadataRow extends StatelessWidget {
+  final String title;
+  final String body;
+
+  const _MetadataRow({required this.title, required this.body});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AppColors.canvas,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: AppColors.inkPrimary,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            body,
+            style: const TextStyle(
+              fontSize: 12,
+              color: AppColors.inkSecondary,
+              height: 1.4,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Widget tổng hợp giữ tên AiDiagnosisCard để tương thích với các vị trí gọi đơn lẻ.
 class AiDiagnosisCard extends StatelessWidget {
   final AiRecommendation recommendation;
@@ -772,6 +1125,10 @@ class AiDiagnosisCard extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (recommendation.hasSensorGuardAnomaly) ...[
+          AiSensorGuardBanner(recommendation: recommendation),
+          const SizedBox(height: 12),
+        ],
         AiHeroSummaryCard(recommendation: recommendation),
         const SizedBox(height: 14),
         AiActionAndCropsSection(
@@ -782,6 +1139,12 @@ class AiDiagnosisCard extends StatelessWidget {
         if (recommendation.pillars.isNotEmpty) ...[
           const SizedBox(height: 14),
           AiPillarsExpansionCard(pillars: recommendation.pillars),
+        ],
+        if (recommendation.measurementMetadata != null) ...[
+          const SizedBox(height: 14),
+          AiMeasurementMetadataExpansionCard(
+            metadata: recommendation.measurementMetadata!,
+          ),
         ],
       ],
     );

@@ -107,6 +107,8 @@ def serialize_season_summary(
         if season.status == "ACTIVE"
         else None
     )
+    planted_utc = _ensure_utc(season.planted_at)
+    planting_year = planted_utc.year if planted_utc is not None else None
     return {
         "id": season.id,
         "zone_id": season.zone_id,
@@ -119,6 +121,7 @@ def serialize_season_summary(
         "current_stage_vi": str(stage_meta["label_vi"]),
         "current_stage_short_vi": str(stage_meta["short_label_vi"]),
         "planted_at": season.planted_at,
+        "planting_year": planting_year,
         "expected_harvest_at": season.expected_harvest_at,
         "stage_started_at": season.stage_started_at,
         "ended_at": season.ended_at,
@@ -167,6 +170,7 @@ def build_season_context_dict(
         "current_stage_vi": summary["current_stage_vi"],
         "current_stage_short_vi": summary["current_stage_short_vi"],
         "planted_at": season.planted_at.isoformat() if season.planted_at else None,
+        "planting_year": summary["planting_year"],
         "expected_harvest_at": season.expected_harvest_at.isoformat() if season.expected_harvest_at else None,
         "stage_started_at": season.stage_started_at.isoformat() if season.stage_started_at else None,
         "days_since_planting": summary["days_since_planting"],

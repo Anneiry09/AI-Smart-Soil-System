@@ -420,6 +420,7 @@ class _ZoneEditorFormSheetState extends State<_ZoneEditorFormSheet> {
   late final TextEditingController _nameCtrl;
   String? _selectedCropId;
   String? _selectedSoilType;
+  late List<SoilTypeOption> _soilTypeOptions;
   bool _isSaving = false;
   String? _errorText;
 
@@ -429,8 +430,10 @@ class _ZoneEditorFormSheetState extends State<_ZoneEditorFormSheet> {
     _nameCtrl = TextEditingController(text: widget.existingZone?.name ?? '');
     _selectedCropId =
         CropCatalog.normalizeKnownCropId(widget.existingZone?.cropType);
-    _selectedSoilType =
-        SoilTypeCatalog.normalizeKnownSoilType(widget.existingZone?.soilType);
+    final resolvedSoil =
+        SoilTypeCatalog.resolveForDropdown(widget.existingZone?.soilType);
+    _selectedSoilType = resolvedSoil.value;
+    _soilTypeOptions = resolvedSoil.options;
   }
 
   @override
@@ -565,7 +568,7 @@ class _ZoneEditorFormSheetState extends State<_ZoneEditorFormSheet> {
               decoration: const InputDecoration(
                 labelText: 'Loại đất thực địa (tùy chọn cho AI thủy lý)',
               ),
-              items: SoilTypeCatalog.allOptions
+              items: _soilTypeOptions
                   .map(
                     (opt) => DropdownMenuItem<String?>(
                       value: opt.soilTypeId,

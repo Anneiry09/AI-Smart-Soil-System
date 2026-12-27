@@ -70,6 +70,29 @@ class CropCatalog {
     return _byId[cleaned]?.nameVi ?? cleaned;
   }
 
+  /// 13 loại cây lâu năm (khớp 1:1 với nhóm `perennial_high_capex` ở Backend).
+  static const Set<String> perennialCropIds = {
+    'durian',
+    'coconut',
+    'rubber',
+    'cinnamon',
+    'coffee_robusta',
+    'coffee_arabica',
+    'pepper',
+    'orange',
+    'grapefruitetc',
+    'mango',
+    'avocado',
+    'tea',
+    'cashew',
+  };
+
+  /// Trả về `true` nếu mã cây thuộc nhóm cây lâu năm (cho phép nhập nhanh chỉ năm trồng).
+  static bool isPerennial(String? cropId) {
+    final normalized = normalizeKnownCropId(cropId);
+    return normalized != null && perennialCropIds.contains(normalized);
+  }
+
   /// Chuẩn hóa mã cây hợp lệ theo danh mục 29 cây (trả null nếu là Đất trống hoặc không thuộc danh mục).
   static String? normalizeKnownCropId(String? raw) {
     final cleaned = raw?.trim();
@@ -90,11 +113,24 @@ class CropCatalog {
 class SoilTypeOption {
   final String? soilTypeId;
   final String labelVi;
+  final List<String> aliases;
 
   const SoilTypeOption({
     required this.soilTypeId,
     required this.labelVi,
+    this.aliases = const [],
   });
+
+  factory SoilTypeOption.fromJson(Map<String, dynamic> json) {
+    final rawId = json['id']?.toString().trim();
+    return SoilTypeOption(
+      soilTypeId: (rawId != null && rawId.isNotEmpty) ? rawId : null,
+      labelVi: (json['label_vi'] ?? rawId ?? '').toString(),
+      aliases: ((json['aliases'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+    );
+  }
 }
 
 class SoilTypeCatalog {
@@ -104,36 +140,155 @@ class SoilTypeCatalog {
 
   static const List<SoilTypeOption> allOptions = [
     SoilTypeOption(soilTypeId: null, labelVi: autoLabelVi),
-    SoilTypeOption(soilTypeId: 'sand', labelVi: 'Đất cát / Cát ven biển'),
-    SoilTypeOption(soilTypeId: 'loamy_sand', labelVi: 'Đất cát pha thịt'),
-    SoilTypeOption(soilTypeId: 'sandy_loam', labelVi: 'Đất thịt pha cát / Đất xám nhẹ'),
-    SoilTypeOption(soilTypeId: 'loam', labelVi: 'Đất thịt trung bình'),
-    SoilTypeOption(soilTypeId: 'red_basalt', labelVi: 'Đất đỏ bazan'),
-    SoilTypeOption(soilTypeId: 'alluvial_clay', labelVi: 'Đất phù sa thịt sét'),
-    SoilTypeOption(soilTypeId: 'acid_sulfate', labelVi: 'Đất phèn / Phèn trũng'),
+    SoilTypeOption(
+      soilTypeId: 'sand',
+      labelVi: 'Đất cát / Cát ven biển',
+      aliases: ['sand', 'cat', 'dat cat', 'dat cat ven bien', 'cat trang'],
+    ),
+    SoilTypeOption(
+      soilTypeId: 'loamy_sand',
+      labelVi: 'Đất cát pha thịt',
+      aliases: ['loamy_sand', 'loamy sand', 'cat pha', 'dat cat pha', 'dat cat pha thit'],
+    ),
+    SoilTypeOption(
+      soilTypeId: 'sandy_loam',
+      labelVi: 'Đất thịt pha cát / Đất xám nhẹ',
+      aliases: ['sandy_loam', 'sandy loam', 'thit pha cat', 'dat thit pha cat', 'dat xam', 'dat xam bac mau'],
+    ),
+    SoilTypeOption(
+      soilTypeId: 'loam',
+      labelVi: 'Đất thịt trung bình',
+      aliases: ['loam', 'dat thit', 'thit trung binh', 'dat thit trung binh'],
+    ),
+    SoilTypeOption(
+      soilTypeId: 'red_basalt',
+      labelVi: 'Đất đỏ bazan',
+      aliases: ['red_basalt', 'red basalt', 'basalt', 'bazan', 'dat do', 'dat do bazan', 'ferralitic'],
+    ),
+    SoilTypeOption(
+      soilTypeId: 'alluvial_clay',
+      labelVi: 'Đất phù sa thịt sét',
+      aliases: ['alluvial_clay', 'alluvial', 'phu sa', 'dat phu sa', 'dat phu sa thit set', 'silty_clay', 'clay'],
+    ),
+    SoilTypeOption(
+      soilTypeId: 'acid_sulfate',
+      labelVi: 'Đất phèn / Phèn trũng',
+      aliases: ['acid_sulfate', 'acid sulfate', 'dat phen', 'phen', 'dat phen trung'],
+    ),
   ];
 
-  static final Map<String, SoilTypeOption> _byId = {
-    for (final opt in allOptions)
-      if (opt.soilTypeId != null) opt.soilTypeId!: opt,
-  };
+  static List<SoilTypeOption>? _dynamicOptions;
+
+  /// Danh sách tùy chọn hiện hành (ưu tiên metadata nạp từ backend, fallback tĩnh khi offline).
+  static List<SoilTypeOption> get currentOptions => _dynamicOptions ?? allOptions;
+
+  /// Cập nhật danh sách preset động từ `GET /api/v1/soil-ai/stages` (luôn giữ mục Auto đầu tiên).
+  static void updateFromMetadata(List<SoilTypeOption> presets) {
+    final valid = presets
+        .where((o) => o.soilTypeId != null && o.soilTypeId!.trim().isNotEmpty)
+        .toList(growable: false);
+    if (valid.isEmpty) return;
+    _dynamicOptions = <SoilTypeOption>[
+      const SoilTypeOption(soilTypeId: null, labelVi: autoLabelVi),
+      ...valid,
+    ];
+  }
+
+  static void resetToDefaults() {
+    _dynamicOptions = null;
+  }
+
+  static String _stripVietnameseDiacritics(String input) {
+    const map = <String, String>{
+      'à': 'a', 'á': 'a', 'ạ': 'a', 'ả': 'a', 'ã': 'a',
+      'â': 'a', 'ầ': 'a', 'ấ': 'a', 'ậ': 'a', 'ẩ': 'a', 'ẫ': 'a',
+      'ă': 'a', 'ằ': 'a', 'ắ': 'a', 'ặ': 'a', 'ẳ': 'a', 'ẵ': 'a',
+      'è': 'e', 'é': 'e', 'ẹ': 'e', 'ẻ': 'e', 'ẽ': 'e',
+      'ê': 'e', 'ề': 'e', 'ế': 'e', 'ệ': 'e', 'ể': 'e', 'ễ': 'e',
+      'ì': 'i', 'í': 'i', 'ị': 'i', 'ỉ': 'i', 'ĩ': 'i',
+      'ò': 'o', 'ó': 'o', 'ọ': 'o', 'ỏ': 'o', 'õ': 'o',
+      'ô': 'o', 'ồ': 'o', 'ố': 'o', 'ộ': 'o', 'ổ': 'o', 'ỗ': 'o',
+      'ơ': 'o', 'ờ': 'o', 'ớ': 'o', 'ợ': 'o', 'ở': 'o', 'ỡ': 'o',
+      'ù': 'u', 'ú': 'u', 'ụ': 'u', 'ủ': 'u', 'ũ': 'u',
+      'ư': 'u', 'ừ': 'u', 'ứ': 'u', 'ự': 'u', 'ử': 'u', 'ữ': 'u',
+      'ỳ': 'y', 'ý': 'y', 'ỵ': 'y', 'ỷ': 'y', 'ỹ': 'y',
+      'đ': 'd',
+    };
+    final buf = StringBuffer();
+    final lower = input.toLowerCase();
+    for (int i = 0; i < lower.length; i++) {
+      final ch = lower[i];
+      buf.write(map[ch] ?? ch);
+    }
+    return buf.toString();
+  }
+
+  static String _normalizeToken(String raw) {
+    return _stripVietnameseDiacritics(raw.trim())
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .trim();
+  }
 
   static String labelVi(String? soilTypeId) {
     final cleaned = soilTypeId?.trim();
     if (cleaned == null || cleaned.isEmpty) return autoLabelVi;
-    return _byId[cleaned]?.labelVi ?? cleaned;
+    final normalized = normalizeKnownSoilType(cleaned);
+    if (normalized != null) {
+      for (final opt in currentOptions) {
+        if (opt.soilTypeId == normalized) return opt.labelVi;
+      }
+    }
+    return cleaned;
   }
 
   static String? normalizeKnownSoilType(String? raw) {
     final cleaned = raw?.trim();
     if (cleaned == null || cleaned.isEmpty) return null;
-    if (_byId.containsKey(cleaned)) return cleaned;
-    final lower = cleaned.toLowerCase();
-    for (final opt in allOptions) {
-      if (opt.soilTypeId != null && opt.labelVi.toLowerCase() == lower) {
+    final opts = currentOptions;
+    for (final opt in opts) {
+      if (opt.soilTypeId != null && opt.soilTypeId == cleaned) {
         return opt.soilTypeId;
       }
     }
+    final token = _normalizeToken(cleaned);
+    if (token.isEmpty) return null;
+    for (final opt in opts) {
+      if (opt.soilTypeId == null) continue;
+      if (_normalizeToken(opt.soilTypeId!) == token ||
+          _normalizeToken(opt.labelVi) == token) {
+        return opt.soilTypeId;
+      }
+      for (final alias in opt.aliases) {
+        if (_normalizeToken(alias) == token) {
+          return opt.soilTypeId;
+        }
+      }
+    }
     return null;
+  }
+
+  /// Trả về giá trị và danh sách mục an toàn cho `DropdownButtonFormField<String?>`:
+  /// - Nếu là preset chuẩn hoặc alias tiếng Việt (vd "Đất thịt" -> "loam"): ánh xạ về ID chuẩn.
+  /// - Nếu là chuỗi tự do cũ lạ (vd "Đất sỏi cơm"): giữ nguyên giá trị bằng mục tạm `(giá trị cũ)`
+  ///   để không crash dropdown và không làm mất dữ liệu gốc khi người dùng chỉ sửa tên lô.
+  static ({String? value, List<SoilTypeOption> options}) resolveForDropdown(
+    String? raw,
+  ) {
+    final base = List<SoilTypeOption>.from(currentOptions);
+    final cleaned = raw?.trim();
+    if (cleaned == null || cleaned.isEmpty) {
+      return (value: null, options: base);
+    }
+    final normalized = normalizeKnownSoilType(cleaned);
+    if (normalized != null) {
+      return (value: normalized, options: base);
+    }
+    base.add(
+      SoilTypeOption(
+        soilTypeId: cleaned,
+        labelVi: '$cleaned (giá trị cũ)',
+      ),
+    );
+    return (value: cleaned, options: base);
   }
 }

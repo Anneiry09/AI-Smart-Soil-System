@@ -88,6 +88,13 @@ def _serialize_ai_summary(eval_row: AIEvaluation) -> Dict[str, Any]:
         if ai_eval.get("overall_summary")
         else None
     )
+    diag_facts = ai_eval.get("diagnostic_facts") if isinstance(ai_eval.get("diagnostic_facts"), dict) else {}
+    sg_meta = ai_eval.get("sensor_guard") if isinstance(ai_eval.get("sensor_guard"), dict) else {}
+    conf_adv = (
+        str(ai_eval.get("confidence_advisory_vi")).strip()
+        if ai_eval.get("confidence_advisory_vi")
+        else None
+    )
 
     return {
         "evaluation_id": eval_row.id,
@@ -99,6 +106,9 @@ def _serialize_ai_summary(eval_row: AIEvaluation) -> Dict[str, Any]:
         "risk_level": eval_row.risk_level,
         "overall_title": overall_title,
         "overall_summary": overall_summary,
+        "confidence_advisory_vi": conf_adv,
+        "npk_locked": bool(diag_facts.get("npk_locked")) if "npk_locked" in diag_facts else None,
+        "sensor_guard_status": str(sg_meta.get("status")) if sg_meta.get("status") else None,
         "recommended_crops": eval_row.recommended_crops,
         "action_plan": eval_row.action_plan,
     }

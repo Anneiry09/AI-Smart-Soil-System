@@ -98,6 +98,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   int? _rawTotalCount;
   bool _isLoadingRawPage = false;
   bool _hasLoadedRawOnce = false;
+  bool _hasLoadedSoilPresets = false;
   DeviceControlState? _controlState;
   bool _isControlBusy = false;
   bool _isStopDialogOpen = false;
@@ -1193,6 +1194,10 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         _isLoading = true;
         _errorMessage = null;
       });
+    }
+    if (!_hasLoadedSoilPresets && !_isOfflineMode) {
+      _hasLoadedSoilPresets = true;
+      unawaited(ApiService.fetchSoilTexturePresets());
     }
 
     final bool isFullLoad = !silent || _latestData == null;

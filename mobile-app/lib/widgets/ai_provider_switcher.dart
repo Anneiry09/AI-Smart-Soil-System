@@ -20,7 +20,7 @@ class AiProviderSwitcher extends StatelessWidget {
     final meta = geminiMeta;
     if (meta == null) return null;
     if (meta.isCompleted) return AppColors.optimalDot;
-    if (meta.isPending) return AppColors.warningDot;
+    if (meta.isPending || meta.rateLimited) return AppColors.warningDot;
     if (meta.isFailed) return AppColors.dangerDot;
     return AppColors.inkMuted;
   }

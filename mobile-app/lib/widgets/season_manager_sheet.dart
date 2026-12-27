@@ -53,6 +53,8 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
   String _newStage = 'seedling';
   final _nameCtrl = TextEditingController();
   DateTime? _plantedAt;
+  bool _useYearOnly = false;
+  final _plantingYearCtrl = TextEditingController();
 
   // Form kết thúc vụ
   final _yieldCtrl = TextEditingController();
@@ -78,6 +80,7 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
   void dispose() {
     _tabCtrl.dispose();
     _nameCtrl.dispose();
+    _plantingYearCtrl.dispose();
     _yieldCtrl.dispose();
     _completeNoteCtrl.dispose();
     super.dispose();
@@ -114,6 +117,23 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
       setState(() => _error = 'Vui lòng chọn loại cây trồng trước khi bắt đầu vụ mùa.');
       return;
     }
+    DateTime? effectivePlantedAt = _plantedAt;
+    if (_useYearOnly && CropCatalog.isPerennial(chosenCropId)) {
+      final rawYear = _plantingYearCtrl.text.trim();
+      if (rawYear.isEmpty) {
+        effectivePlantedAt = null;
+      } else {
+        final curYear = DateTime.now().year;
+        final parsedYear = int.tryParse(rawYear);
+        if (parsedYear == null || parsedYear < 1970 || parsedYear > curYear) {
+          setState(
+            () => _error = 'Năm trồng phải nằm trong khoảng 1970–$curYear.',
+          );
+          return;
+        }
+        effectivePlantedAt = DateTime.utc(parsedYear, 1, 1);
+      }
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -125,11 +145,13 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
         seasonName: _nameCtrl.text.trim().isEmpty ? null : _nameCtrl.text.trim(),
         variety: null,
         currentStage: _newStage,
-        plantedAt: _plantedAt,
+        plantedAt: effectivePlantedAt,
         closeExisting: _activeSeason != null,
       );
       _didMutate = true;
       _nameCtrl.clear();
+      _plantingYearCtrl.clear();
+      _useYearOnly = false;
       _plantedAt = null;
       await _loadAll();
     } catch (e) {
@@ -207,7 +229,7 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
     final picked = await showDatePicker(
       context: context,
       initialDate: _plantedAt ?? now,
-      firstDate: DateTime(now.year - 10),
+      firstDate: DateTime(1970),
       lastDate: now,
     );
     if (picked != null && mounted) {
@@ -373,7 +395,13 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
                   .toList(),
               onChanged: _busy
                   ? null
-                  : (v) => setState(() => _newCropId = v),
+                  : (v) => setState(() {
+                        _newCropId = v;
+                        if (!CropCatalog.isPerennial(v)) {
+                          _useYearOnly = false;
+                          _plantingYearCtrl.clear();
+                        }
+                      }),
             ),
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
@@ -405,16 +433,48 @@ class _SeasonManagerSheetBodyState extends State<_SeasonManagerSheetBody>
                 hintText: 'Ví dụ: Vụ Đông Xuân 2026',
               ),
             ),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: _busy ? null : _pickPlantedDate,
-              icon: const Icon(Icons.calendar_today_outlined, size: 17),
-              label: Text(
-                _plantedAt != null
-                    ? 'Ngày xuống giống: ${dateFmt.format(_plantedAt!)}'
-                    : 'Chọn ngày xuống giống (tùy chọn)',
+            if (CropCatalog.isPerennial(_newCropId)) ...[
+              const SizedBox(height: 6),
+              CheckboxListTile(
+                key: const Key('season-use-year-only-checkbox'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _useYearOnly,
+                onChanged: _busy
+                    ? null
+                    : (v) => setState(() => _useYearOnly = v == true),
+                title: const Text(
+                  'Chỉ nhập năm trồng (vd 2022) — cây lâu năm',
+                  style: TextStyle(fontSize: 13),
+                ),
               ),
-            ),
+            ],
+            const SizedBox(height: 8),
+            if (_useYearOnly && CropCatalog.isPerennial(_newCropId))
+              TextField(
+                key: const Key('season-planting-year-field'),
+                controller: _plantingYearCtrl,
+                enabled: !_busy,
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                decoration: InputDecoration(
+                  labelText: 'Năm trồng (1970–${DateTime.now().year})',
+                  hintText: 'Ví dụ: 2022',
+                  counterText: '',
+                ),
+              )
+            else
+              OutlinedButton.icon(
+                key: const Key('season-pick-planted-date-btn'),
+                onPressed: _busy ? null : _pickPlantedDate,
+                icon: const Icon(Icons.calendar_today_outlined, size: 17),
+                label: Text(
+                  _plantedAt != null
+                      ? 'Ngày xuống giống: ${dateFmt.format(_plantedAt!)} (Năm ${_plantedAt!.year})'
+                      : 'Chọn ngày xuống giống (tùy chọn)',
+                ),
+              ),
             const SizedBox(height: 14),
             ElevatedButton.icon(
               key: const Key('season-start-submit-btn'),

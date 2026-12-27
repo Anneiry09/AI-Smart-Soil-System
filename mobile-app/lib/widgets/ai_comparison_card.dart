@@ -22,6 +22,7 @@ class GeminiStatusPlaceholderCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final meta = geminiMeta;
     final isPending = (meta?.isPending ?? false) || isRetryingGemini;
+    final isRateLimited = meta?.rateLimited == true;
     final isFailed = meta?.isFailed ?? false;
     final isDisabled = meta?.isDisabled ?? false;
 
@@ -40,6 +41,14 @@ class GeminiStatusPlaceholderCard extends StatelessWidget {
       subtitle =
           'Máy chủ hiện chưa cấu hình GEMINI_API_KEY hoặc đang tắt chế độ phân tích Gemini.';
       tone = StatusTone.warning;
+    } else if (isRateLimited) {
+      title = 'Gemini AI đang tạm nghỉ chống quá tải (429)';
+      subtitle =
+          (meta?.error?.trim().isNotEmpty ?? false)
+              ? meta!.error!.trim()
+              : 'Hệ thống tạm nghỉ một lát do vượt giới hạn lưu lượng Gemini và vẫn giữ nguyên kết quả AI Nội bộ.';
+      ctaLabel = 'Thử lại sau';
+      tone = StatusTone.warning;
     } else if (isFailed) {
       title = 'Chưa nhận được kết quả từ Gemini AI';
       subtitle =
@@ -57,7 +66,9 @@ class GeminiStatusPlaceholderCard extends StatelessWidget {
     }
 
     return SurfaceCard(
+      key: const Key('gemini-status-placeholder-card'),
       padding: const EdgeInsets.all(16),
+      backgroundColor: isRateLimited ? AppColors.warningBg : AppColors.surface,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -74,9 +85,11 @@ class GeminiStatusPlaceholderCard extends StatelessWidget {
                 )
               else
                 Icon(
-                  isFailed
-                      ? Icons.error_outline_rounded
-                      : Icons.auto_awesome_outlined,
+                  isRateLimited
+                      ? Icons.hourglass_top_rounded
+                      : (isFailed
+                          ? Icons.error_outline_rounded
+                          : Icons.auto_awesome_outlined),
                   size: 20,
                   color: StatusPalette.of(tone).dot,
                 ),
@@ -412,13 +425,22 @@ class _CompareColumn extends StatelessWidget {
           const SizedBox(height: 8),
           StatusPill(
             label: (rec.primaryRisk?.trim().isNotEmpty ?? false)
-                ? rec.primaryRisk!.trim()
+                ? humanizeSensorGuardText(rec.primaryRisk!.trim())
                 : rec.riskLevel,
             tone: tone,
           ),
+          if (rec.isNpkLocked) ...[
+            const SizedBox(height: 6),
+            const StatusPill(
+              label: 'Tạm khóa NPK',
+              tone: StatusTone.warning,
+            ),
+          ],
           const SizedBox(height: 8),
           Text(
-            rec.soilProfile?.profileName ?? rec.overallTitle,
+            rec.soilProfile?.profileName ??
+                rec.healthLabelVi ??
+                humanizeSensorGuardText(rec.overallTitle),
             style: const TextStyle(
               fontSize: 12.5,
               fontWeight: FontWeight.w600,

@@ -312,6 +312,14 @@
         ? `<small class="map-popup-ec-note">${SD.escapeHtml(ecInfo.note)}</small>`
         : '';
 
+    const aiTitle =
+      point.ai_summary?.overall_title ||
+      point.ai_summary?.health_label_vi ||
+      '';
+    const aiProfile =
+      point.ai_summary?.profile_name && point.ai_summary.profile_name !== aiTitle
+        ? point.ai_summary.profile_name
+        : '';
     const profileTxt =
       point.ai_summary?.soil_profile_code ||
       point.ai_summary?.risk_level ||
@@ -319,7 +327,13 @@
     const aiHtml = point.ai_summary
       ? `<div class="map-popup-ai">Đánh giá đất: <b>${Math.round(
           point.ai_summary.health_score ?? 0
-        )}/100 điểm</b></div>`
+        )}/100 điểm</b>${
+          aiTitle ? `<div style="margin-top:2px;">${SD.escapeHtml(aiTitle)}</div>` : ''
+        }${
+          aiProfile
+            ? `<small style="color:var(--ink-secondary);">${SD.escapeHtml(aiProfile)}</small>`
+            : ''
+        }</div>`
       : '';
     void profileTxt;
 

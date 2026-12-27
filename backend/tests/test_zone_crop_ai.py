@@ -16,6 +16,52 @@ def test_soil_ai_crops_catalog_returns_29_crops(client, db_session):
     ids = {c["crop_id"]: c["name_vi"] for c in crops}
     assert ids["durian"] == "Sầu riêng"
     assert ids["rice"] == "Lúa nước"
+    by_id = {c["crop_id"]: c for c in crops}
+    assert by_id["durian"]["is_perennial"] is True
+    assert by_id["durian"]["risk_tier"] == "perennial_high_capex"
+    assert by_id["rice"]["is_perennial"] is False
+    assert by_id["watermelon"]["is_perennial"] is False
+
+
+def test_soil_ai_stages_returns_7_soil_texture_presets(client, db_session):
+    _, headers = create_auth_user(db_session, email="presets@smartsoil.vn")
+    resp = client.get("/api/v1/soil-ai/stages", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "stages" in body and len(body["stages"]) == 7
+    assert "soil_texture_presets" in body
+    presets = body["soil_texture_presets"]
+    assert len(presets) == 7
+    ids = [p["id"] for p in presets]
+    assert ids == [
+        "sand",
+        "loamy_sand",
+        "sandy_loam",
+        "loam",
+        "red_basalt",
+        "alluvial_clay",
+        "acid_sulfate",
+    ]
+    for p in presets:
+        assert isinstance(p["label_vi"], str) and p["label_vi"]
+        assert isinstance(p["aliases"], list) and len(p["aliases"]) >= 1
+        assert p["sand_pct"] >= 0 and p["clay_pct"] >= 0 and p["silt_pct"] >= 0
+
+
+def test_zone_create_normalizes_blank_soil_type(client, db_session):
+    _, headers = create_auth_user(db_session, email="zonecreate@smartsoil.vn")
+    farm = client.post(
+        "/api/v1/farms/",
+        headers=headers,
+        json={"name": "Vườn test"},
+    ).json()
+    res = client.post(
+        f"/api/v1/farms/{farm['id']}/zones",
+        headers=headers,
+        json={"name": "Lô trống đất", "soil_type": "   "},
+    )
+    assert res.status_code == 201
+    assert res.json()["soil_type"] is None
 
 
 def test_quick_zone_create_and_patch_crop_validation(client, db_session):

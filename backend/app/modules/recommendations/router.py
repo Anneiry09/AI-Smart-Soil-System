@@ -1,3 +1,4 @@
+import copy
 from datetime import datetime, timezone
 from typing import List, Optional
 
@@ -30,6 +31,7 @@ from app.modules.recommendations.service import (
 )
 from app.modules.soil_ai.evaluator import SoilAIEvaluator
 from app.modules.soil_ai.models import AIEvaluation, CareAction
+from app.modules.soil_ai.v2_engine import resolve_soil_texture_preset
 from app.modules.soil_ai.weather_service import get_weather_by_coords
 from app.modules.telemetry.models import TelemetryRecord
 
@@ -363,11 +365,11 @@ def get_recommendations_for_device(
             if lat_for_crop is None:
                 lat_for_crop, lon_for_crop = lat_f, lon_f
 
-        ai_eval_payload = dict(snap.get("ai_evaluation") or {})
+        ai_eval_payload = copy.deepcopy(snap.get("ai_evaluation") or {})
         active_zone = selected_zone
         if active_zone is None and latest_record.zone_id is not None:
             active_zone = db.query(Zone).filter(Zone.id == latest_record.zone_id).first()
-        if active_zone is not None:
+        if active_zone is not None and not ai_eval_payload.get("is_hardware_error"):
             evaluator = SoilAIEvaluator.get_instance()
             active_season = get_active_season_for_zone(
                 db, active_zone.id, owner_user_id=current_user.id
@@ -384,7 +386,72 @@ def get_recommendations_for_device(
             t_p = snap_tel.get("phosphorus", latest_record.phosphorus)
             t_k = snap_tel.get("potassium", latest_record.potassium)
 
+            if lat_for_crop is None or lon_for_crop is None:
+                lat_for_crop, lon_for_crop = resolve_farm_coords(
+                    db, device_id, owner_user_id=current_user.id
+                )
+
+            hydraulics_refreshed = False
             if evaluator.v2_engine is not None and evaluator.v2_engine.is_ready:
+                existing_hyd = (
+                    ai_eval_payload.get("soil_hydraulics")
+                    if isinstance(ai_eval_payload.get("soil_hydraulics"), dict)
+                    else None
+                )
+                existing_env = (
+                    existing_hyd.get("env_context")
+                    if existing_hyd is not None and isinstance(existing_hyd.get("env_context"), dict)
+                    else {}
+                )
+                resolved_zone_preset = resolve_soil_texture_preset(active_zone.soil_type)
+                desired_override_id = (
+                    resolved_zone_preset[0] if resolved_zone_preset is not None else None
+                )
+                resolved_snap_preset = resolve_soil_texture_preset(
+                    existing_env.get("soil_texture_override")
+                )
+                snap_override_id = (
+                    resolved_snap_preset[0] if resolved_snap_preset is not None else None
+                )
+
+                if desired_override_id != snap_override_id:
+                    sq = evaluator.v2_engine.predict_soil_quality(
+                        moisture=t_moist,
+                        temperature=t_temp,
+                        ec_us=t_ec,
+                        ph=t_ph,
+                        lat=lat_for_crop,
+                        lon=lon_for_crop,
+                        soil_texture_override=desired_override_id,
+                    )
+                    all_shap = list(sq.get("shap_attributions", []))
+                    ai_eval_payload["shap_top_factors"] = [
+                        f for f in all_shap if abs(float(f.get("shap_value", 0.0))) > 1e-4
+                    ][:5]
+                    ai_eval_payload["soil_hydraulics"] = {
+                        "usda_texture": sq["usda_texture"],
+                        "usda_texture_vi": sq["usda_texture_vi"],
+                        "fc_vol_pct": sq["fc_vol_pct"],
+                        "wp_vol_pct": sq["wp_vol_pct"],
+                        "awc_vol_pct": sq["awc_vol_pct"],
+                        "madp_vol_pct": sq["madp_vol_pct"],
+                        "moisture_status": sq["moisture_status"],
+                        "moisture_status_vi": sq["moisture_status_vi"],
+                        "sqi_score": sq["sqi_score"],
+                        "sqi_tier": sq["sqi_tier"],
+                        "sqi_field_pred": sq["sqi_field_pred"],
+                        "bdod_gcm3": sq["bdod_gcm3"],
+                        "soc_gkg": sq["soc_gkg"],
+                        "cec_cmolkg": sq["cec_cmolkg"],
+                        "env_context": sq["env_context"],
+                        "shap_attributions": all_shap,
+                    }
+                    if not isinstance(ai_eval_payload.get("soil_health"), dict):
+                        ai_eval_payload["soil_health"] = {
+                            "model_version": evaluator.v2_engine.soil_model_version,
+                        }
+                    hydraulics_refreshed = True
+
                 ai_eval_payload["target_crop_evaluation"] = (
                     evaluator.v2_engine.evaluate_target_crop(
                         crop_id=effective_crop_id,
@@ -407,6 +474,20 @@ def get_recommendations_for_device(
                     target_crop_id=active_season.crop_id,
                     growth_stage=active_season.current_stage,
                     season_context=build_season_context_dict(active_season),
+                )
+            elif hydraulics_refreshed:
+                evaluator.apply_stage_overlay(
+                    ai_eval_payload,
+                    moisture=t_moist,
+                    temperature=t_temp,
+                    ec=t_ec,
+                    ph=t_ph,
+                    n=float(t_n) if t_n is not None else None,
+                    p=float(t_p) if t_p is not None else None,
+                    k=float(t_k) if t_k is not None else None,
+                    target_crop_id=active_zone.crop_type,
+                    growth_stage=None,
+                    season_context=None,
                 )
             else:
                 ai_eval_payload["active_season"] = None

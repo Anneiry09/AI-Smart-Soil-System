@@ -30,6 +30,28 @@
     nutrition_npk: 'fa-seedling',
   };
 
+  const SENSOR_GUARD_LABELS_VI = {
+    DRIFT_OR_STUCK_SENSOR: 'Tín hiệu đầu dò bị treo hoặc trôi bất thường',
+    IN_AIR: 'Đầu dò nghi đang ở ngoài không khí hoặc chưa cắm ngập đất',
+    WATER_OR_FAULT: 'Nghi ngập nước bão hòa hoặc lỗi tiếp xúc đầu dò',
+  };
+
+  const NPK_LOCK_REASON_LABELS_VI = {
+    DROUGHT_BELOW_WP: 'đất đang khô hạn dưới điểm héo',
+    ACID_TOXICITY: 'đất chua nặng gây khóa dưỡng chất',
+    SALINITY_EXCESS: 'đất nhiễm mặn / muối hòa tan cao',
+  };
+
+  const FALLBACK_SOIL_PRESET_LABELS = {
+    sand: 'Đất cát / Cát ven biển',
+    loamy_sand: 'Đất cát pha thịt',
+    sandy_loam: 'Đất thịt pha cát / Đất xám nhẹ',
+    loam: 'Đất thịt trung bình',
+    red_basalt: 'Đất đỏ bazan',
+    alluvial_clay: 'Đất phù sa thịt sét',
+    acid_sulfate: 'Đất phèn / Phèn trũng',
+  };
+
   const SCORE_RING_CIRCUMFERENCE = 2 * Math.PI * 48;
   const AI_PROVIDER_STORAGE_KEY = 'smartsoil_ai_provider_mode';
   const MAX_GEMINI_POLL_ATTEMPTS = 8;
@@ -47,13 +69,135 @@
   let providerControlsBound = false;
   let geminiPollTimer = null;
   let geminiPollAttempts = 0;
+  let geminiCooldownTimer = null;
+  let geminiCooldownUntil = 0;
   let isRetryingGemini = false;
   let cachedZones = [];
   let cachedStages = [];
   let cachedCrops = [];
+  let cachedSoilPresets = [];
   let selectedZoneId = null;
+  let latestSuggestedStage = null;
   let seasonControlsBound = false;
   let sessionEpoch = 0;
+
+  function normalizeViToken(raw) {
+    if (raw == null) return '';
+    return String(raw)
+      .trim()
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'd')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  function resolveSoilPresetId(raw) {
+    const token = normalizeViToken(raw);
+    if (!token) return null;
+    for (const p of cachedSoilPresets) {
+      if (normalizeViToken(p.id) === token || normalizeViToken(p.label_vi) === token) {
+        return p.id;
+      }
+      if (Array.isArray(p.aliases)) {
+        for (const a of p.aliases) {
+          if (normalizeViToken(a) === token) return p.id;
+        }
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(FALLBACK_SOIL_PRESET_LABELS, token)) {
+      return token;
+    }
+    return null;
+  }
+
+  function getSoilPresetLabelVi(raw) {
+    if (raw == null || String(raw).trim() === '') return 'Tự động theo vị trí';
+    const pid = resolveSoilPresetId(raw);
+    if (pid) {
+      const found = cachedSoilPresets.find((p) => p.id === pid);
+      if (found && found.label_vi) return found.label_vi;
+      if (FALLBACK_SOIL_PRESET_LABELS[pid]) return FALLBACK_SOIL_PRESET_LABELS[pid];
+    }
+    return String(raw).trim();
+  }
+
+  function parseRetryAfterSeconds(rawHeader) {
+    if (!rawHeader) return null;
+    const trimmed = String(rawHeader).trim();
+    if (!trimmed) return null;
+    if (/^\d+$/.test(trimmed)) {
+      const secs = Number.parseInt(trimmed, 10);
+      return Number.isFinite(secs) && secs > 0 ? Math.min(secs, 300) : null;
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (!Number.isNaN(parsedDate)) {
+      const diffSec = Math.ceil((parsedDate - Date.now()) / 1000);
+      return diffSec > 0 ? Math.min(diffSec, 300) : null;
+    }
+    return null;
+  }
+
+  function humanizeSensorGuardText(raw) {
+    if (raw == null) return '';
+    return String(raw)
+      .replace(/DRIFT_OR_STUCK_SENSOR/g, 'tín hiệu cảm biến bị treo/trôi')
+      .replace(/\bIN_AIR\b/g, 'đầu dò ngoài không khí')
+      .replace(/WATER_OR_FAULT/g, 'ngập nước bão hòa hoặc lỗi đầu dò');
+  }
+
+  function resolveScoreRingClass(score, riskLevel) {
+    const risk = String(riskLevel || '').toLowerCase();
+    if (risk.includes('crit') || risk.includes('high')) return 'score-low';
+    if (risk.includes('med')) return 'score-mid';
+    if (score >= 75) return 'score-high';
+    if (score >= 45) return 'score-mid';
+    return 'score-low';
+  }
+
+  function showGeminiFeedback(msg, isError) {
+    const el = document.getElementById('ai-gemini-feedback');
+    if (!el) return;
+    if (!msg) {
+      el.hidden = true;
+      el.textContent = '';
+      el.classList.remove('is-error');
+      return;
+    }
+    el.hidden = false;
+    el.classList.toggle('is-error', Boolean(isError));
+    el.textContent = msg;
+  }
+
+  function clearGeminiCooldown() {
+    if (geminiCooldownTimer) {
+      window.clearInterval(geminiCooldownTimer);
+      geminiCooldownTimer = null;
+    }
+    geminiCooldownUntil = 0;
+  }
+
+  function startGeminiCooldown(seconds, baseMessage) {
+    clearGeminiCooldown();
+    const safeSec = Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 15;
+    geminiCooldownUntil = Date.now() + safeSec * 1000;
+    showGeminiFeedback(
+      baseMessage ||
+        `Gemini AI đang tạm nghỉ chống quá tải (vui lòng chờ khoảng ${safeSec} giây). Hệ thống vẫn giữ nguyên kết quả AI Nội bộ.`,
+      false
+    );
+    if (latestDiagnosticData) updateGeminiStatusBar(latestDiagnosticData);
+    geminiCooldownTimer = window.setInterval(() => {
+      const remain = Math.ceil((geminiCooldownUntil - Date.now()) / 1000);
+      if (remain <= 0) {
+        clearGeminiCooldown();
+        showGeminiFeedback('', false);
+        if (latestDiagnosticData) updateGeminiStatusBar(latestDiagnosticData);
+      }
+    }, 1000);
+  }
 
   function formatAITime(rawTime) {
     if (!rawTime) return '--:--:--';
@@ -124,9 +268,9 @@
         <div class="plan-step-content">
           <div class="plan-step-head">
             <span class="step-badge ${badgeClass}">${SD.escapeHtml(s.priority_vi)}</span>
-            <span class="plan-step-title">${SD.escapeHtml(s.title)}</span>
+            <span class="plan-step-title">${SD.escapeHtml(humanizeSensorGuardText(s.title))}</span>
           </div>
-          <div class="plan-step-detail">${SD.escapeHtml(s.detail)}</div>
+          <div class="plan-step-detail">${SD.escapeHtml(humanizeSensorGuardText(s.detail))}</div>
         </div>
         <span class="step-check-btn" title="${
           isDone ? 'Bỏ đánh dấu hoàn thành' : 'Đánh dấu đã hoàn thành'
@@ -194,7 +338,7 @@
       warnList.replaceChildren();
       warnings.forEach((w) => {
         const li = document.createElement('li');
-        li.textContent = w;
+        li.textContent = humanizeSensorGuardText(w);
         warnList.appendChild(li);
       });
       warnBox.style.display = warnings.length > 0 ? 'flex' : 'none';
@@ -347,16 +491,19 @@
   function updateGeminiStatusBar(data) {
     const meta = data?.gemini_meta || null;
     const status = String(meta?.status || '').toUpperCase();
+    const isRateLimited = Boolean(meta?.rate_limited);
+    const inCooldown = geminiCooldownUntil > Date.now();
     const pill = document.getElementById('ai-gemini-status-pill');
     const dot = document.getElementById('ai-gemini-dot');
     const retryBtn = document.getElementById('btn-retry-gemini');
+    const placeholderBtn = document.getElementById('btn-placeholder-retry-gemini');
     const evalId = data?.evaluation_id;
 
     if (dot) {
       dot.hidden = !status;
       dot.className = 'ai-provider-dot';
       if (status === 'COMPLETED') dot.classList.add('dot-ok');
-      else if (status === 'PENDING') dot.classList.add('dot-pending');
+      else if (status === 'PENDING' || isRateLimited || inCooldown) dot.classList.add('dot-pending');
       else if (status === 'FAILED') dot.classList.add('dot-fail');
     }
 
@@ -367,6 +514,9 @@
       } else if (status === 'PENDING' || isRetryingGemini) {
         pill.className = 'metric-badge badge-warning';
         pill.textContent = `Gemini AI (${meta?.model || 'Gemini'}) · Đang phân tích...`;
+      } else if (isRateLimited || inCooldown) {
+        pill.className = 'metric-badge badge-warning';
+        pill.textContent = 'Gemini AI · Tạm nghỉ (429)';
       } else if (status === 'FAILED') {
         pill.className = 'metric-badge badge-danger';
         pill.textContent = 'Gemini AI · Lỗi kết nối';
@@ -386,6 +536,7 @@
         status !== 'DISABLED' &&
         !isRetryingGemini;
       retryBtn.hidden = !canTrigger;
+      retryBtn.disabled = inCooldown;
       const span = retryBtn.querySelector('span');
       if (span) {
         span.textContent =
@@ -395,6 +546,9 @@
               ? 'Thử lại Gemini'
               : 'Phân tích bằng Gemini';
       }
+    }
+    if (placeholderBtn) {
+      placeholderBtn.disabled = inCooldown || isRetryingGemini;
     }
   }
 
@@ -410,35 +564,44 @@
     const status = String(meta?.status || '').toUpperCase();
     const isPending = status === 'PENDING' || isRetryingGemini;
     const isDisabled = status === 'DISABLED';
+    const isRateLimited = Boolean(meta?.rate_limited) || geminiCooldownUntil > Date.now();
     const isFailed = status === 'FAILED';
 
     if (icon) {
       icon.className = isPending
         ? 'fa-solid fa-spinner fa-spin'
-        : isFailed
-          ? 'fa-solid fa-triangle-exclamation'
-          : 'fa-solid fa-wand-magic-sparkles';
+        : isRateLimited
+          ? 'fa-solid fa-hourglass-half'
+          : isFailed
+            ? 'fa-solid fa-triangle-exclamation'
+            : 'fa-solid fa-wand-magic-sparkles';
     }
     if (titleEl) {
       titleEl.textContent = isPending
         ? 'Gemini AI đang phân tích mẫu đất...'
         : isDisabled
           ? 'Gemini AI chưa được bật trên máy chủ'
-          : isFailed
-            ? 'Không nhận được phản hồi từ Gemini AI'
-            : 'Bản ghi này chưa có kết quả Gemini AI';
+          : isRateLimited
+            ? 'Gemini AI đang tạm nghỉ chống quá tải (429)'
+            : isFailed
+              ? 'Không nhận được phản hồi từ Gemini AI'
+              : 'Bản ghi này chưa có kết quả Gemini AI';
     }
     if (textEl) {
       textEl.textContent = isPending
         ? `Kết quả từ ${meta?.model || 'Gemini'} sẽ tự động hiển thị sau vài giây.`
         : isDisabled
           ? 'Máy chủ chưa cấu hình GEMINI_API_KEY hoặc đang tắt Gemini AI.'
-          : isFailed
-            ? meta?.error || 'Quá thời gian chờ hoặc lỗi kết nối tới Gemini AI.'
-            : 'Bản ghi được tạo trước khi bật Gemini AI. Bạn có thể bấm nút bên dưới để chạy ngay.';
+          : isRateLimited
+            ? meta?.error ||
+              'Hệ thống tạm nghỉ một lát do vượt giới hạn lưu lượng Gemini và vẫn giữ nguyên kết quả AI Nội bộ.'
+            : isFailed
+              ? meta?.error || 'Quá thời gian chờ hoặc lỗi kết nối tới Gemini AI.'
+              : 'Bản ghi được tạo trước khi bật Gemini AI. Bạn có thể bấm nút bên dưới để chạy ngay.';
     }
     if (btn) {
       btn.hidden = isPending || isDisabled || data?.evaluation_id == null;
+      btn.disabled = geminiCooldownUntil > Date.now() || isRetryingGemini;
       const span = btn.querySelector('span');
       if (span) span.textContent = isFailed ? 'Thử phân tích lại' : 'Phân tích bằng Gemini';
     }
@@ -489,6 +652,12 @@
       }
       const sc = aiObj.soil_health?.health_score != null ? `${Math.round(Number(aiObj.soil_health.health_score))}/100` : '--';
       const stageSc = aiObj.stage_soil_analysis?.stage_score != null ? `${Math.round(Number(aiObj.stage_soil_analysis.stage_score))}/100` : '--';
+      const healthLabel = aiObj.soil_health?.label_vi || '';
+      const npkLockedBadge =
+        aiObj.diagnostic_facts?.npk_locked === true ||
+        aiObj.stage_soil_analysis?.npk_locked === true
+          ? '<div><span>Khuyến cáo phân bón:</span> <strong>Tạm khóa bón phân NPK</strong></div>'
+          : '';
       const cropsHtml = (aiObj.crop_recommendations || [])
         .slice(0, 3)
         .map((c) => `<li>${SD.escapeHtml(c.crop_vi)} (${Math.round(Number(c.confidence_percent || 0))}%)</li>`)
@@ -509,8 +678,10 @@
           </div>
           <div class="ai-compare-kv">
             <div><span>Mức rủi ro:</span> <strong>${SD.escapeHtml(aiObj.primary_risk || aiObj.risk_level || '--')}</strong></div>
+            ${healthLabel ? `<div><span>Tình trạng nền đất:</span> <strong>${SD.escapeHtml(healthLabel)}</strong></div>` : ''}
             <div><span>Hồ sơ đất:</span> <strong>${SD.escapeHtml(aiObj.soil_profile?.profile_name || aiObj.overall_title || '--')}</strong></div>
             <div><span>Điểm giai đoạn:</span> <strong>${SD.escapeHtml(stageSc)}</strong></div>
+            ${npkLockedBadge}
           </div>
           <div class="ai-compare-list-block">
             <h5>Top 3 cây trồng gợi ý</h5>
@@ -551,8 +722,9 @@
 
   async function retryGeminiAnalysis() {
     const evalId = latestDiagnosticData?.evaluation_id;
-    if (!evalId || isRetryingGemini) return;
+    if (!evalId || isRetryingGemini || geminiCooldownUntil > Date.now()) return;
     isRetryingGemini = true;
+    showGeminiFeedback('', false);
     updateGeminiStatusBar(latestDiagnosticData);
     try {
       const res = await SD.authFetch(
@@ -560,9 +732,26 @@
         { method: 'POST' }
       );
       const body = await res.json().catch(() => ({}));
+      if (res.status === 429) {
+        const retrySec = parseRetryAfterSeconds(
+          res.headers && typeof res.headers.get === 'function'
+            ? res.headers.get('Retry-After')
+            : null
+        );
+        const detailMsg =
+          typeof body.detail === 'string' && body.detail.trim()
+            ? `${body.detail.trim()} Hệ thống vẫn giữ nguyên kết quả AI Nội bộ.`
+            : retrySec != null
+              ? `Gemini AI đang tạm nghỉ chống quá tải (vui lòng thử lại sau ${retrySec} giây). Hệ thống vẫn giữ nguyên kết quả AI Nội bộ.`
+              : 'Gemini AI đang tạm nghỉ chống quá tải. Vui lòng thử lại sau ít giây — hệ thống vẫn giữ nguyên kết quả AI Nội bộ.';
+        startGeminiCooldown(retrySec || 15, detailMsg);
+        return;
+      }
       if (!res.ok) {
         throw new Error(body.detail || 'Không thể gửi yêu cầu phân tích Gemini AI.');
       }
+      clearGeminiCooldown();
+      showGeminiFeedback('', false);
       if (latestDiagnosticData) {
         latestDiagnosticData = {
           ...latestDiagnosticData,
@@ -574,7 +763,7 @@
       if (latestDiagnosticData) renderAIDiagnostic(latestDiagnosticData);
       if (devId) scheduleGeminiPoll(devId);
     } catch (err) {
-      showSeasonMsg(err.message || 'Lỗi khi yêu cầu Gemini AI phân tích', true);
+      showGeminiFeedback(err.message || 'Lỗi khi yêu cầu Gemini AI phân tích.', true);
     } finally {
       isRetryingGemini = false;
       if (latestDiagnosticData) updateGeminiStatusBar(latestDiagnosticData);
@@ -600,14 +789,182 @@
     if (placeholderBtn) placeholderBtn.addEventListener('click', retryGeminiAnalysis);
   }
 
+  function renderSensorGuardBanner(ai) {
+    const banner = document.getElementById('ai-sensor-guard-banner');
+    const titleEl = document.getElementById('ai-sensor-guard-title');
+    const detailEl = document.getElementById('ai-sensor-guard-detail');
+    if (!banner) return;
+
+    const sg = ai?.sensor_guard && typeof ai.sensor_guard === 'object' ? ai.sensor_guard : null;
+    const anom =
+      ai?.anomaly_detection && typeof ai.anomaly_detection === 'object'
+        ? ai.anomaly_detection
+        : null;
+    const isAnomaly = Boolean(anom?.is_anomaly === true || (sg && sg.is_valid_soil === false));
+
+    if (!isAnomaly) {
+      banner.hidden = true;
+      return;
+    }
+
+    const rawStatus = String(sg?.status || anom?.guard_status || '').toUpperCase();
+    const friendlyTitle =
+      SENSOR_GUARD_LABELS_VI[rawStatus] || 'Tín hiệu cảm biến bất thường cần kiểm tra lại';
+    const parts = [];
+    if (sg && Number.isFinite(Number(sg.window_size)) && Number(sg.window_size) >= 2) {
+      const confPct = Number.isFinite(Number(sg.confidence))
+        ? ` (độ tin cậy ${Math.round(Number(sg.confidence) * 100)}%)`
+        : '';
+      parts.push(`Phát hiện trên chuỗi ${Math.round(Number(sg.window_size))} mẫu đo${confPct}.`);
+    }
+    parts.push(
+      'Vui lòng kiểm tra kết nối đầu dò, rút que cắm lại vị trí khác và đo lại trước khi tưới hoặc bón phân.'
+    );
+
+    if (titleEl) titleEl.textContent = friendlyTitle;
+    if (detailEl) detailEl.textContent = parts.join(' ');
+    banner.hidden = false;
+  }
+
+  function renderNpkLockBanner(ai) {
+    const banner = document.getElementById('ai-npk-lock-banner');
+    const textEl = document.getElementById('ai-npk-lock-text');
+    if (!banner || !textEl) return;
+
+    const facts =
+      ai?.diagnostic_facts && typeof ai.diagnostic_facts === 'object' ? ai.diagnostic_facts : null;
+    const stage =
+      ai?.stage_soil_analysis && typeof ai.stage_soil_analysis === 'object'
+        ? ai.stage_soil_analysis
+        : null;
+    const locked = Boolean(facts?.npk_locked === true || stage?.npk_locked === true);
+
+    if (!locked) {
+      banner.hidden = true;
+      textEl.textContent = '';
+      return;
+    }
+
+    if (stage?.npk_lock_reason_vi) {
+      textEl.textContent = stage.npk_lock_reason_vi;
+    } else {
+      const codes = Array.isArray(facts?.npk_lock_reason_codes)
+        ? facts.npk_lock_reason_codes
+        : [];
+      const reasons = codes
+        .map((c) => NPK_LOCK_REASON_LABELS_VI[c])
+        .filter(Boolean);
+      textEl.textContent =
+        reasons.length > 0
+          ? `Tạm khóa bón phân NPK vì ${reasons.join('; ')}. Hãy xử lý nguyên nhân gốc trước khi bón phân.`
+          : 'Tạm khóa bón phân NPK cho đến khi xử lý xong yếu tố giới hạn của đất.';
+    }
+    banner.hidden = false;
+  }
+
+  function renderMeasurementMetadata(ai) {
+    const advEl = document.getElementById('ai-confidence-advisory');
+    if (advEl) {
+      const advText =
+        typeof ai?.confidence_advisory_vi === 'string'
+          ? ai.confidence_advisory_vi.trim()
+          : '';
+      if (advText) {
+        const texOv = ai?.soil_hydraulics?.env_context?.soil_texture_override;
+        const displayAdv = texOv
+          ? advText.replace(`(${texOv})`, `(${getSoilPresetLabelVi(texOv)})`)
+          : advText;
+        advEl.textContent = displayAdv;
+        advEl.hidden = false;
+      } else {
+        advEl.hidden = true;
+        advEl.textContent = '';
+      }
+    }
+
+    const detailsEl = document.getElementById('ai-meas-meta-details');
+    const bodyEl = document.getElementById('ai-meas-meta-body');
+    if (!detailsEl || !bodyEl) return;
+
+    const mm =
+      ai?.measurement_metadata && typeof ai.measurement_metadata === 'object'
+        ? ai.measurement_metadata
+        : null;
+    if (!mm) {
+      detailsEl.hidden = true;
+      detailsEl.open = false;
+      bodyEl.innerHTML = '';
+      return;
+    }
+
+    const sensor = mm.sensor_in_situ && typeof mm.sensor_in_situ === 'object' ? mm.sensor_in_situ : {};
+    const priors = mm.map_priors && typeof mm.map_priors === 'object' ? mm.map_priors : {};
+    const lab = mm.lab_verified && typeof mm.lab_verified === 'object' ? mm.lab_verified : {};
+
+    const dryRiskHtml = sensor.dry_soil_ec_artifact_risk
+      ? '<div><strong>Cảnh báo đo lúc đất khô:</strong> Độ ẩm đang rất thấp nên chỉ số độ dẫn điện có thể tụt thấp hơn thực tế; nên tưới ẩm ổn định rồi đo đối chiếu lại.</div>'
+      : '';
+    const texSrcText =
+      priors.texture_source === 'field_override' && priors.soil_texture_override
+        ? `Đã chọn loại đất thực địa (${getSoilPresetLabelVi(priors.soil_texture_override)})`
+        : 'Tự động theo nền đất khu vực';
+    const distText =
+      priors.distance_km != null && Number.isFinite(Number(priors.distance_km))
+        ? ` · cách tâm lưới ${Number(priors.distance_km).toFixed(1)} km`
+        : '';
+    const npkLabText = lab.npk_is_lab_verified
+      ? 'Đã xác thực bằng mẫu phòng thí nghiệm'
+      : 'Chưa có mẫu phòng thí nghiệm (chỉ số NPK trên que đo chỉ mang tính tham khảo)';
+    const soilOvText = lab.soil_texture_overridden ? 'Đã chọn thủ công' : 'Tự động theo vị trí';
+
+    bodyEl.innerHTML = `
+      <div><strong>1. Cảm biến đo tại chỗ:</strong> ${SD.escapeHtml(sensor.vwc_note_vi || '')} ${SD.escapeHtml(sensor.ec_note_vi || '')}</div>
+      ${dryRiskHtml}
+      <div><strong>2. Nền đất tham chiếu:</strong> ${SD.escapeHtml(texSrcText)}${SD.escapeHtml(distText)}. ${SD.escapeHtml(priors.note_vi || '')}</div>
+      <div><strong>3. Xác thực bổ sung:</strong> Mẫu phân tích NPK: ${SD.escapeHtml(npkLabText)} · Loại đất: ${SD.escapeHtml(soilOvText)}.</div>
+    `;
+    detailsEl.hidden = false;
+  }
+
+  function renderTargetCropEvaluation(tce) {
+    const card = document.getElementById('ai-target-crop-card');
+    if (!card) return;
+    if (!tce || !tce.crop_vi) {
+      card.hidden = true;
+      return;
+    }
+    const titleEl = document.getElementById('ai-target-crop-title');
+    const pctEl = document.getElementById('ai-target-crop-pct');
+    const tierEl = document.getElementById('ai-target-crop-tier');
+    const advEl = document.getElementById('ai-target-crop-advisory');
+
+    const tier = String(tce.recommendation_tier || 'MODERATE_SUITABILITY').toUpperCase();
+    card.className = 'surface-card ai-target-crop-card';
+    if (tier === 'MODERATE_SUITABILITY') card.classList.add('tier-warn');
+    else if (tier !== 'HIGH_SUITABILITY') card.classList.add('tier-danger');
+
+    const pct = Number.isFinite(Number(tce.confidence_percent))
+      ? Math.max(0, Math.min(100, Number(tce.confidence_percent)))
+      : 0;
+    if (titleEl) {
+      titleEl.textContent = `${tce.crop_vi}${tce.tier_label_vi ? ` · ${tce.tier_label_vi}` : ''}`;
+    }
+    if (pctEl) pctEl.textContent = `${pct.toFixed(1)}%`;
+    if (tierEl) tierEl.textContent = 'Phù hợp';
+    if (advEl) advEl.textContent = tce.advisory_vi || '';
+    card.hidden = false;
+  }
+
   function renderAIDiagnostic(data) {
     bindProviderControls();
     latestDiagnosticData = data;
     const errorBox = document.getElementById('ai-error-box');
+    const sgBanner = document.getElementById('ai-sensor-guard-banner');
     const diagBody = document.getElementById('ai-diag-body');
     const actionSection = document.getElementById('ai-action-crops-section');
     const deepAnalysis = document.getElementById('ai-deep-analysis');
     const stageCard = document.getElementById('ai-stage-analysis-card');
+    const targetCropCard = document.getElementById('ai-target-crop-card');
     const compareSection = document.getElementById('ai-compare-section');
     const geminiPlaceholder = document.getElementById('ai-gemini-placeholder');
     const providerBar = document.getElementById('ai-provider-switcher');
@@ -640,8 +997,11 @@
 
     if (internalAi.is_hardware_error) {
       if (providerBar) providerBar.hidden = true;
+      if (sgBanner) sgBanner.hidden = true;
       if (compareSection) compareSection.hidden = true;
       if (geminiPlaceholder) geminiPlaceholder.hidden = true;
+      if (stageCard) stageCard.hidden = true;
+      if (targetCropCard) targetCropCard.hidden = true;
       if (errorBox) errorBox.style.display = 'flex';
       if (diagBody) diagBody.style.display = 'none';
       if (actionSection) actionSection.style.display = 'none';
@@ -660,8 +1020,10 @@
     if (errorBox) errorBox.style.display = 'none';
 
     if (activeProviderMode === 'compare') {
+      if (sgBanner) sgBanner.hidden = true;
       if (diagBody) diagBody.style.display = 'none';
       if (stageCard) stageCard.hidden = true;
+      if (targetCropCard) targetCropCard.hidden = true;
       if (actionSection) actionSection.style.display = 'none';
       if (deepAnalysis) deepAnalysis.style.display = 'none';
       if (geminiPlaceholder) geminiPlaceholder.hidden = true;
@@ -673,8 +1035,10 @@
 
     const ai = activeProviderMode === 'gemini' ? data.gemini_evaluation : internalAi;
     if (activeProviderMode === 'gemini' && !ai) {
+      if (sgBanner) sgBanner.hidden = true;
       if (diagBody) diagBody.style.display = 'none';
       if (stageCard) stageCard.hidden = true;
+      if (targetCropCard) targetCropCard.hidden = true;
       if (actionSection) actionSection.style.display = 'none';
       if (deepAnalysis) deepAnalysis.style.display = 'none';
       renderGeminiPlaceholder(data);
@@ -685,6 +1049,8 @@
     if (diagBody) diagBody.style.display = '';
     if (actionSection) actionSection.style.display = '';
     if (deepAnalysis) deepAnalysis.style.display = '';
+
+    renderSensorGuardBanner(activeProviderMode === 'gemini' ? null : ai);
 
     const meta = ai.analysis_meta || {};
     const sampleCount = meta.sample_count || data.sample_count || 1;
@@ -704,11 +1070,9 @@
     const scoreNum = document.getElementById('ai-score-num');
     if (scoreNum) scoreNum.textContent = String(score);
 
+    const ringClass = resolveScoreRingClass(score, ai.risk_level);
     if (scoreRing) {
-      scoreRing.className = 'ai-score-ring';
-      if (score >= 75) scoreRing.classList.add('score-high');
-      else if (score >= 45) scoreRing.classList.add('score-mid');
-      else scoreRing.classList.add('score-low');
+      scoreRing.className = `ai-score-ring ${ringClass}`;
     }
 
     if (scoreArc) {
@@ -724,7 +1088,9 @@
       if (riskLvl.includes('crit') || riskLvl.includes('high')) riskTag.classList.add('risk-high');
       else if (riskLvl.includes('med')) riskTag.classList.add('risk-med');
       else riskTag.classList.add('risk-low');
-      riskTag.textContent = ai.primary_risk || health.label_vi || 'Thổ nhưỡng ổn định';
+      riskTag.textContent = humanizeSensorGuardText(
+        ai.primary_risk || health.label_vi || 'Thổ nhưỡng ổn định'
+      );
     }
 
     const anomalyPill = document.getElementById('ai-anomaly-pill');
@@ -732,23 +1098,47 @@
     if (anomalyPill && anomalyText) {
       if (ai.anomaly_detection?.is_anomaly === true) {
         anomalyPill.style.display = 'inline-flex';
-        anomalyText.textContent = ai.anomaly_detection.note || 'Cảnh báo bất thường tổ hợp chỉ số';
+        const rawGuard = String(
+          ai.sensor_guard?.status || ai.anomaly_detection?.guard_status || ''
+        ).toUpperCase();
+        anomalyText.textContent =
+          SENSOR_GUARD_LABELS_VI[rawGuard] || 'Cảnh báo bất thường tín hiệu cảm biến';
       } else {
         anomalyPill.style.display = 'none';
       }
     }
 
     const titleEl = document.getElementById('ai-overall-title');
+    const healthLabelEl = document.getElementById('ai-health-label-vi');
     const summaryEl = document.getElementById('ai-overall-summary');
-    if (titleEl) titleEl.textContent = ai.overall_title || 'Đánh giá thổ nhưỡng tổng thể';
-    if (summaryEl) summaryEl.textContent = ai.overall_summary || '';
+    const overallTitle = humanizeSensorGuardText(
+      ai.overall_title || 'Đánh giá thổ nhưỡng tổng thể'
+    );
+    if (titleEl) titleEl.textContent = overallTitle;
+    if (healthLabelEl) {
+      const lbl = typeof health.label_vi === 'string' ? health.label_vi.trim() : '';
+      if (lbl && lbl !== overallTitle) {
+        healthLabelEl.textContent = lbl;
+        healthLabelEl.className = 'ai-health-label-vi';
+        if (ringClass === 'score-low') healthLabelEl.classList.add('tone-danger');
+        else if (ringClass === 'score-mid') healthLabelEl.classList.add('tone-warn');
+        healthLabelEl.hidden = false;
+      } else {
+        healthLabelEl.hidden = true;
+        healthLabelEl.textContent = '';
+      }
+    }
+    if (summaryEl) summaryEl.textContent = humanizeSensorGuardText(ai.overall_summary || '');
 
+    renderNpkLockBanner(ai);
+    renderMeasurementMetadata(activeProviderMode === 'gemini' ? null : ai);
     renderSoilProfile(ai.soil_profile);
     renderStageAnalysis(
       ai.stage_soil_analysis,
       ai.active_season || internalAi.active_season,
       ai.soil_hydraulics || internalAi.soil_hydraulics
     );
+    renderTargetCropEvaluation(ai.target_crop_evaluation || null);
     renderPillars(ai.pillars || []);
 
     const shapFactors =
@@ -799,16 +1189,42 @@
       const wp = hydraulics?.wp_vol_pct != null ? Number(hydraulics.wp_vol_pct).toFixed(0) : '--';
       const tMin = stage.target_moisture_min_pct != null ? Number(stage.target_moisture_min_pct).toFixed(0) : '--';
       const tMax = stage.target_moisture_max_pct != null ? Number(stage.target_moisture_max_pct).toFixed(0) : '--';
-      hydEl.textContent = `Nền ${tex} (FC ${fc}% / WP ${wp}%) · Mục tiêu ẩm giai đoạn: ${tMin}–${tMax}% (${Math.round(Number(stage.paw_pct || 0))}% nước hữu hiệu AWC)`;
+      const envCtx = hydraulics?.env_context && typeof hydraulics.env_context === 'object' ? hydraulics.env_context : null;
+      const texSourceTag =
+        envCtx && envCtx.texture_source === 'field_override' && envCtx.soil_texture_override
+          ? ` · Đất thực địa: ${getSoilPresetLabelVi(envCtx.soil_texture_override)}`
+          : envCtx
+            ? ' · Tự động theo vị trí'
+            : '';
+      hydEl.textContent = `Nền ${tex} (FC ${fc}% / WP ${wp}%)${texSourceTag} · Mục tiêu ẩm giai đoạn: ${tMin}–${tMax}% (${Math.round(Number(stage.paw_pct || 0))}% nước hữu hiệu AWC)`;
     }
 
     if (suggEl) {
       const sugg = stage.stage_suggestion;
+      const suggTextEl = document.getElementById('ai-stage-suggestion-text');
+      const suggBtn = document.getElementById('btn-stage-suggestion-apply');
       if (sugg && sugg.note_vi) {
+        const isConflict = sugg.conflict_type === 'AGE_TOO_YOUNG_FOR_REPRODUCTIVE_STAGE';
         suggEl.hidden = false;
-        suggEl.textContent = `Gợi ý theo ngày trồng: ${sugg.note_vi}`;
+        suggEl.classList.toggle('is-conflict', isConflict);
+        const prefix = isConflict ? 'Cảnh báo tuổi cây: ' : 'Gợi ý theo ngày trồng: ';
+        if (suggTextEl) suggTextEl.textContent = `${prefix}${sugg.note_vi}`;
+        else suggEl.textContent = `${prefix}${sugg.note_vi}`;
+        latestSuggestedStage = sugg.suggested_stage || null;
+        if (suggBtn) {
+          const z = getSelectedZoneObj();
+          const canApply = Boolean(latestSuggestedStage && z && z.active_season);
+          suggBtn.hidden = !canApply;
+          if (canApply) {
+            suggBtn.textContent = `Chuyển sang ${sugg.suggested_stage_vi || latestSuggestedStage}`;
+          }
+        }
       } else {
+        latestSuggestedStage = null;
         suggEl.hidden = true;
+        suggEl.classList.remove('is-conflict');
+        if (suggTextEl) suggTextEl.textContent = '';
+        if (suggBtn) suggBtn.hidden = true;
       }
     }
 
@@ -867,6 +1283,75 @@
     return cachedZones.find((z) => String(z.id) === String(selectedZoneId)) || null;
   }
 
+  function syncZoneSoilTypeSelect(zoneObj) {
+    const soilSel = document.getElementById('ai-zone-soil-type-select');
+    if (!soilSel) return;
+    if (!zoneObj) {
+      soilSel.hidden = true;
+      return;
+    }
+    const presets =
+      cachedSoilPresets.length > 0
+        ? cachedSoilPresets
+        : Object.keys(FALLBACK_SOIL_PRESET_LABELS).map((id) => ({
+            id,
+            label_vi: FALLBACK_SOIL_PRESET_LABELS[id],
+          }));
+
+    const rawSoil = zoneObj.soil_type ? String(zoneObj.soil_type).trim() : '';
+    const resolvedId = rawSoil ? resolveSoilPresetId(rawSoil) : null;
+    const isUnknownLegacy = Boolean(rawSoil && !resolvedId);
+
+    const options = [
+      '<option value="">Loại đất: Tự động theo vị trí</option>',
+      ...presets.map(
+        (p) =>
+          `<option value="${SD.escapeHtml(p.id)}">Loại đất: ${SD.escapeHtml(p.label_vi)}</option>`
+      ),
+    ];
+    if (isUnknownLegacy) {
+      options.push(
+        `<option value="${SD.escapeHtml(rawSoil)}">Loại đất: ${SD.escapeHtml(rawSoil)} (giá trị cũ)</option>`
+      );
+    }
+    soilSel.innerHTML = options.join('');
+    soilSel.value = resolvedId || (isUnknownLegacy ? rawSoil : '');
+    soilSel.hidden = false;
+  }
+
+  function syncSeasonPlantedYearUi() {
+    const cropId = (document.getElementById('season-new-crop')?.value || '').trim();
+    const cropObj = cachedCrops.find((c) => c.crop_id === cropId) || null;
+    const isPerennial = Boolean(cropObj && cropObj.is_perennial === true);
+    const yearWrap = document.getElementById('season-new-year-wrap');
+    const useYearChk = document.getElementById('season-use-year-only');
+    const yearInput = document.getElementById('season-new-year');
+    const dateInput = document.getElementById('season-new-planted');
+    const curYear = new Date().getFullYear();
+
+    if (dateInput) {
+      dateInput.min = '1970-01-01';
+      dateInput.max = new Date().toISOString().slice(0, 10);
+    }
+    if (yearInput) {
+      yearInput.max = String(curYear);
+    }
+    if (!yearWrap) return;
+
+    if (!isPerennial) {
+      yearWrap.hidden = true;
+      if (useYearChk) useYearChk.checked = false;
+      if (yearInput) yearInput.hidden = true;
+      if (dateInput) dateInput.hidden = false;
+      return;
+    }
+
+    yearWrap.hidden = false;
+    const yearOnly = Boolean(useYearChk && useYearChk.checked);
+    if (yearInput) yearInput.hidden = !yearOnly;
+    if (dateInput) dateInput.hidden = yearOnly;
+  }
+
   function syncSeasonBarUi() {
     const zoneSel = document.getElementById('ai-zone-select');
     const pill = document.getElementById('ai-season-status-pill');
@@ -878,6 +1363,7 @@
       zoneSel.value = String(selectedZoneId);
     }
     const z = getSelectedZoneObj();
+    syncZoneSoilTypeSelect(z);
     const active = z?.active_season || null;
     if (pill) {
       if (active) {
@@ -935,6 +1421,9 @@
       if (stagesRes && stagesRes.ok) {
         const body = await stagesRes.json();
         cachedStages = Array.isArray(body.stages) ? body.stages : [];
+        if (Array.isArray(body.soil_texture_presets) && body.soil_texture_presets.length > 0) {
+          cachedSoilPresets = body.soil_texture_presets;
+        }
         const optionsHtml = cachedStages
           .map((s) => `<option value="${SD.escapeHtml(s.stage)}">${SD.escapeHtml(s.label_vi)}</option>`)
           .join('');
@@ -969,8 +1458,12 @@
     seasonControlsBound = true;
 
     const zoneSel = document.getElementById('ai-zone-select');
+    const soilTypeSel = document.getElementById('ai-zone-soil-type-select');
     const btnApplyStage = document.getElementById('btn-season-apply-stage');
+    const btnSuggApply = document.getElementById('btn-stage-suggestion-apply');
     const btnOpenForm = document.getElementById('btn-season-open-form');
+    const cropSelNew = document.getElementById('season-new-crop');
+    const useYearChk = document.getElementById('season-use-year-only');
     const btnCreateSubmit = document.getElementById('btn-season-create-submit');
     const btnCreateCancel = document.getElementById('btn-season-create-cancel');
     const btnComplete = document.getElementById('btn-season-complete');
@@ -987,33 +1480,88 @@
       });
     }
 
-    if (btnApplyStage) {
-      btnApplyStage.addEventListener('click', async () => {
+    if (soilTypeSel) {
+      soilTypeSel.addEventListener('change', async () => {
         const z = getSelectedZoneObj();
-        const stageSel = document.getElementById('ai-stage-select');
-        if (!z || !z.active_season || !stageSel) return;
+        if (!z) return;
+        const nextVal = soilTypeSel.value || '';
         try {
-          showSeasonMsg('Đang cập nhật giai đoạn...', false);
-          const res = await SD.authFetch(
-            `/api/v1/farms/zones/${z.id}/seasons/${z.active_season.id}/stage`,
-            {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ stage: stageSel.value }),
-            }
-          );
+          showSeasonMsg('Đang cập nhật loại đất cho lô vườn...', false);
+          const res = await SD.authFetch(`/api/v1/farms/zones/${encodeURIComponent(z.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ soil_type: nextVal }),
+          });
           if (!res.ok) {
             const errBody = await res.json().catch(() => ({}));
-            throw new Error(errBody.detail || 'Không thể chuyển giai đoạn');
+            throw new Error(errBody.detail || 'Không thể cập nhật loại đất');
           }
-          await loadSeasonMetadataAndZones();
+          const updatedZone = await res.json();
+          cachedZones = cachedZones.map((item) =>
+            String(item.id) === String(z.id)
+              ? { ...item, soil_type: updatedZone.soil_type }
+              : item
+          );
+          syncSeasonBarUi();
           const devId = SD.getActiveDeviceId && SD.getActiveDeviceId();
           if (devId) await fetchAIDiagnostic(devId);
-          showSeasonMsg('Đã chuyển giai đoạn và cập nhật phân tích AI.', false);
+          showSeasonMsg(
+            `Đã cập nhật loại đất sang «${getSoilPresetLabelVi(updatedZone.soil_type)}» và làm mới chẩn đoán AI.`,
+            false
+          );
         } catch (err) {
-          showSeasonMsg(err.message || 'Lỗi chuyển giai đoạn', true);
+          syncSeasonBarUi();
+          showSeasonMsg(err.message || 'Lỗi cập nhật loại đất', true);
         }
       });
+    }
+
+    async function applyStageTransition(targetStage) {
+      const z = getSelectedZoneObj();
+      if (!z || !z.active_season || !targetStage) return;
+      try {
+        showSeasonMsg('Đang cập nhật giai đoạn...', false);
+        const res = await SD.authFetch(
+          `/api/v1/farms/zones/${z.id}/seasons/${z.active_season.id}/stage`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stage: targetStage }),
+          }
+        );
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.detail || 'Không thể chuyển giai đoạn');
+        }
+        await loadSeasonMetadataAndZones();
+        const devId = SD.getActiveDeviceId && SD.getActiveDeviceId();
+        if (devId) await fetchAIDiagnostic(devId);
+        showSeasonMsg('Đã chuyển giai đoạn và cập nhật phân tích AI.', false);
+      } catch (err) {
+        showSeasonMsg(err.message || 'Lỗi chuyển giai đoạn', true);
+      }
+    }
+
+    if (btnApplyStage) {
+      btnApplyStage.addEventListener('click', async () => {
+        const stageSel = document.getElementById('ai-stage-select');
+        if (!stageSel) return;
+        await applyStageTransition(stageSel.value);
+      });
+    }
+
+    if (btnSuggApply) {
+      btnSuggApply.addEventListener('click', async () => {
+        if (!latestSuggestedStage) return;
+        await applyStageTransition(latestSuggestedStage);
+      });
+    }
+
+    if (cropSelNew) {
+      cropSelNew.addEventListener('change', syncSeasonPlantedYearUi);
+    }
+    if (useYearChk) {
+      useYearChk.addEventListener('change', syncSeasonPlantedYearUi);
     }
 
     if (btnOpenForm) {
@@ -1024,6 +1572,7 @@
         const z = getSelectedZoneObj();
         const cropSel = document.getElementById('season-new-crop');
         if (cropSel) cropSel.value = z?.crop_type || '';
+        syncSeasonPlantedYearUi();
       });
     }
 
@@ -1048,13 +1597,33 @@
         }
         const stage = document.getElementById('season-new-stage')?.value || 'seedling';
         const name = document.getElementById('season-new-name')?.value?.trim() || null;
-        const plantedDate = document.getElementById('season-new-planted')?.value || '';
+        const cropObj = cachedCrops.find((c) => c.crop_id === cropId) || null;
+        const useYearOnly = Boolean(
+          cropObj?.is_perennial === true &&
+            document.getElementById('season-use-year-only')?.checked
+        );
+        let plantedAtIso = null;
+        if (useYearOnly) {
+          const rawYear = (document.getElementById('season-new-year')?.value || '').trim();
+          if (rawYear) {
+            const yr = Number.parseInt(rawYear, 10);
+            const curYr = new Date().getFullYear();
+            if (!Number.isFinite(yr) || yr < 1970 || yr > curYr) {
+              showSeasonMsg(`Năm trồng phải nằm trong khoảng 1970–${curYr}.`, true);
+              return;
+            }
+            plantedAtIso = `${yr}-01-01T00:00:00Z`;
+          }
+        } else {
+          const plantedDate = document.getElementById('season-new-planted')?.value || '';
+          plantedAtIso = plantedDate ? `${plantedDate}T00:00:00Z` : null;
+        }
         const payload = {
           crop_id: cropId,
           current_stage: stage,
           season_name: name,
           variety: null,
-          planted_at: plantedDate ? `${plantedDate}T00:00:00Z` : null,
+          planted_at: plantedAtIso,
           close_existing: Boolean(z.active_season),
         };
         try {
@@ -1200,10 +1769,37 @@
 
   function clearDiagnosticView() {
     clearGeminiPoll();
+    clearGeminiCooldown();
+    showGeminiFeedback('', false);
     latestDiagnosticData = null;
     latestActionSteps = [];
+    latestSuggestedStage = null;
     completedActionSteps.clear();
     isRetryingGemini = false;
+
+    const sgBanner = document.getElementById('ai-sensor-guard-banner');
+    if (sgBanner) sgBanner.hidden = true;
+    const healthLabelEl = document.getElementById('ai-health-label-vi');
+    if (healthLabelEl) {
+      healthLabelEl.hidden = true;
+      healthLabelEl.textContent = '';
+    }
+    const npkBanner = document.getElementById('ai-npk-lock-banner');
+    if (npkBanner) npkBanner.hidden = true;
+    const confAdv = document.getElementById('ai-confidence-advisory');
+    if (confAdv) {
+      confAdv.hidden = true;
+      confAdv.textContent = '';
+    }
+    const mmDetails = document.getElementById('ai-meas-meta-details');
+    if (mmDetails) {
+      mmDetails.hidden = true;
+      mmDetails.open = false;
+    }
+    const mmBody = document.getElementById('ai-meas-meta-body');
+    if (mmBody) mmBody.innerHTML = '';
+    const targetCropCard = document.getElementById('ai-target-crop-card');
+    if (targetCropCard) targetCropCard.hidden = true;
 
     const stageCard = document.getElementById('ai-stage-analysis-card');
     if (stageCard) stageCard.hidden = true;
@@ -1217,8 +1813,12 @@
     const suggEl = document.getElementById('ai-stage-suggestion');
     if (suggEl) {
       suggEl.hidden = true;
-      suggEl.textContent = '';
+      suggEl.classList.remove('is-conflict');
     }
+    const suggTextEl = document.getElementById('ai-stage-suggestion-text');
+    if (suggTextEl) suggTextEl.textContent = '';
+    const suggBtn = document.getElementById('btn-stage-suggestion-apply');
+    if (suggBtn) suggBtn.hidden = true;
     const hydEl = document.getElementById('ai-stage-hydraulics');
     if (hydEl) hydEl.textContent = '';
     const npkNoteEl = document.getElementById('ai-stage-npk-note');

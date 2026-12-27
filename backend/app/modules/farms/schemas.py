@@ -30,7 +30,7 @@ class ZoneCreate(BaseModel):
     soil_type: Optional[str] = Field(None, max_length=60)
     notes: Optional[str] = None
 
-    @field_validator("crop_type")
+    @field_validator("crop_type", "soil_type")
     @classmethod
     def _normalize_crop_type(cls, v: Optional[str]) -> Optional[str]:
         if v is None:
@@ -99,6 +99,7 @@ class CropSeasonSummary(BaseModel):
     current_stage_vi: str
     current_stage_short_vi: str
     planted_at: Optional[datetime] = None
+    planting_year: Optional[int] = None
     expected_harvest_at: Optional[datetime] = None
     stage_started_at: datetime
     ended_at: Optional[datetime] = None
