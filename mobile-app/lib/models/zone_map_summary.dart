@@ -66,6 +66,7 @@ class FarmZoneItem {
   final String farmName;
   final String name;
   final String? cropType;
+  final String? soilType;
   final double? areaM2;
   final Map<String, dynamic>? boundaryGeojson;
   final CropSeasonSummary? activeSeason;
@@ -76,6 +77,7 @@ class FarmZoneItem {
     required this.farmName,
     required this.name,
     this.cropType,
+    this.soilType,
     this.areaM2,
     this.boundaryGeojson,
     this.activeSeason,
@@ -102,6 +104,7 @@ class FarmZoneItem {
     final farmId = (json['farm_id'] as num).toInt();
     final rawBoundary = json['boundary_geojson'];
     final rawCrop = json['crop_type']?.toString().trim();
+    final rawSoil = json['soil_type']?.toString().trim();
     final rawSeason = json['active_season'];
     return FarmZoneItem(
       id: (json['id'] as num).toInt(),
@@ -109,6 +112,7 @@ class FarmZoneItem {
       farmName: (json['farm_name'] ?? 'Vườn #$farmId').toString(),
       name: (json['name'] ?? 'Lô #${json['id']}').toString(),
       cropType: (rawCrop != null && rawCrop.isNotEmpty) ? rawCrop : null,
+      soilType: (rawSoil != null && rawSoil.isNotEmpty) ? rawSoil : null,
       areaM2: (json['area_m2'] as num?)?.toDouble(),
       boundaryGeojson: rawBoundary is Map
           ? Map<String, dynamic>.from(rawBoundary)
@@ -125,6 +129,7 @@ class FarmZoneItem {
         'farm_name': farmName,
         'name': name,
         if (cropType != null) 'crop_type': cropType,
+        if (soilType != null) 'soil_type': soilType,
         if (areaM2 != null) 'area_m2': areaM2,
         if (boundaryGeojson != null) 'boundary_geojson': boundaryGeojson,
         if (activeSeason != null) 'active_season': activeSeason!.toJson(),

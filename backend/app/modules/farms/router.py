@@ -207,6 +207,7 @@ def create_quick_zone(
         farm_id=farm.id,
         name=payload.name,
         crop_type=validated_crop,
+        soil_type=payload.soil_type,
     )
     db.add(zone)
     db.commit()
@@ -246,6 +247,8 @@ def update_zone(
         validated_crop = _validate_supported_crop_type(payload.crop_type)
         zone.crop_type = validated_crop
         sync_zone_crop_change_with_season(db, zone, current_user, validated_crop)
+    if "soil_type" in fields:
+        zone.soil_type = payload.soil_type
     if "notes" in fields:
         zone.notes = payload.notes
     db.commit()

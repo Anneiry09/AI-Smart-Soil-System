@@ -650,15 +650,21 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       selectedZoneId: _selectedZoneId,
       requireForMeasure: requireForMeasure,
       isOfflineMode: _isOfflineMode,
-      onCreateZone: (name, cropType) async {
-        return ApiService.createQuickZone(name, cropType: cropType);
+      onCreateZone: (name, cropType, soilType) async {
+        return ApiService.createQuickZone(
+          name,
+          cropType: cropType,
+          soilType: soilType,
+        );
       },
-      onUpdateZone: (zoneId, name, cropType) async {
+      onUpdateZone: (zoneId, name, cropType, soilType) async {
         final existing = _zones.where((z) => z.id == zoneId).firstOrNull;
         return ApiService.updateZone(
           zoneId: zoneId,
           name: name,
           cropType: cropType,
+          soilType: soilType,
+          updateSoilType: true,
           farmName: existing?.farmName ?? 'Vườn của tôi',
         );
       },

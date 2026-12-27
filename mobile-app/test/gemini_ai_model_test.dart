@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_soil_app/models/ai_recommendation.dart';
+import 'package:smart_soil_app/models/zone_map_summary.dart';
 import 'package:smart_soil_app/services/offline_local_store.dart';
+import 'package:smart_soil_app/utils/crop_catalog.dart';
 
 void main() {
   group('AiRecommendation Dual-AI parsing', () {
@@ -121,6 +123,26 @@ void main() {
       await store.saveSelectedZoneId(7, 22);
       expect(await store.loadSelectedZoneId(7), 22);
       expect(await store.loadAiProviderMode(7), AiProviderMode.compare);
+    });
+  });
+
+  group('SoilTypeCatalog & FarmZoneItem soilType', () {
+    test('parses and round-trips soil_type presets matching backend', () {
+      expect(SoilTypeCatalog.allOptions.length, 8); // null + 7 presets
+      expect(SoilTypeCatalog.normalizeKnownSoilType('loamy_sand'), 'loamy_sand');
+      expect(SoilTypeCatalog.labelVi('acid_sulfate'), 'Đất phèn / Phèn trũng');
+      expect(SoilTypeCatalog.labelVi(null), 'Tự động theo GPS');
+
+      final zone = FarmZoneItem.fromJson({
+        'id': 3,
+        'farm_id': 1,
+        'farm_name': 'Vườn Hòa Thắng',
+        'name': 'Lô cát biển',
+        'crop_type': 'watermelon',
+        'soil_type': 'loamy_sand',
+      });
+      expect(zone.soilType, 'loamy_sand');
+      expect(zone.toJson()['soil_type'], 'loamy_sand');
     });
   });
 }

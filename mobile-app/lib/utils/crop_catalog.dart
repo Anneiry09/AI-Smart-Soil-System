@@ -84,3 +84,56 @@ class CropCatalog {
     return null;
   }
 }
+
+/// Danh mục 7 nhóm loại đất thực địa đồng bộ 1:1 với `soil_texture_presets` ở backend
+/// (kèm tùy chọn null = Tự động theo GPS / SoilGrids).
+class SoilTypeOption {
+  final String? soilTypeId;
+  final String labelVi;
+
+  const SoilTypeOption({
+    required this.soilTypeId,
+    required this.labelVi,
+  });
+}
+
+class SoilTypeCatalog {
+  SoilTypeCatalog._();
+
+  static const String autoLabelVi = 'Tự động theo GPS';
+
+  static const List<SoilTypeOption> allOptions = [
+    SoilTypeOption(soilTypeId: null, labelVi: autoLabelVi),
+    SoilTypeOption(soilTypeId: 'sand', labelVi: 'Đất cát / Cát ven biển'),
+    SoilTypeOption(soilTypeId: 'loamy_sand', labelVi: 'Đất cát pha thịt'),
+    SoilTypeOption(soilTypeId: 'sandy_loam', labelVi: 'Đất thịt pha cát / Đất xám nhẹ'),
+    SoilTypeOption(soilTypeId: 'loam', labelVi: 'Đất thịt trung bình'),
+    SoilTypeOption(soilTypeId: 'red_basalt', labelVi: 'Đất đỏ bazan'),
+    SoilTypeOption(soilTypeId: 'alluvial_clay', labelVi: 'Đất phù sa thịt sét'),
+    SoilTypeOption(soilTypeId: 'acid_sulfate', labelVi: 'Đất phèn / Phèn trũng'),
+  ];
+
+  static final Map<String, SoilTypeOption> _byId = {
+    for (final opt in allOptions)
+      if (opt.soilTypeId != null) opt.soilTypeId!: opt,
+  };
+
+  static String labelVi(String? soilTypeId) {
+    final cleaned = soilTypeId?.trim();
+    if (cleaned == null || cleaned.isEmpty) return autoLabelVi;
+    return _byId[cleaned]?.labelVi ?? cleaned;
+  }
+
+  static String? normalizeKnownSoilType(String? raw) {
+    final cleaned = raw?.trim();
+    if (cleaned == null || cleaned.isEmpty) return null;
+    if (_byId.containsKey(cleaned)) return cleaned;
+    final lower = cleaned.toLowerCase();
+    for (final opt in allOptions) {
+      if (opt.soilTypeId != null && opt.labelVi.toLowerCase() == lower) {
+        return opt.soilTypeId;
+      }
+    }
+    return null;
+  }
+}

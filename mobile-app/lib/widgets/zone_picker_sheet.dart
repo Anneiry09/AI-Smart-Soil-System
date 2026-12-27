@@ -36,8 +36,14 @@ Future<FarmZoneItem?> showZonePickerSheet(
   int? selectedZoneId,
   bool requireForMeasure = false,
   bool isOfflineMode = false,
-  Future<FarmZoneItem> Function(String name, String? cropType)? onCreateZone,
-  Future<FarmZoneItem> Function(int zoneId, String name, String? cropType)?
+  Future<FarmZoneItem> Function(String name, String? cropType, String? soilType)?
+      onCreateZone,
+  Future<FarmZoneItem> Function(
+    int zoneId,
+    String name,
+    String? cropType,
+    String? soilType,
+  )?
       onUpdateZone,
 }) {
   return showModalBottomSheet<FarmZoneItem>(
@@ -66,7 +72,12 @@ Future<FarmZoneItem?> showZonePickerSheet(
 Future<FarmZoneItem?> showEditZoneCropSheet(
   BuildContext context, {
   required FarmZoneItem zone,
-  Future<FarmZoneItem> Function(int zoneId, String name, String? cropType)?
+  Future<FarmZoneItem> Function(
+    int zoneId,
+    String name,
+    String? cropType,
+    String? soilType,
+  )?
       onUpdateZone,
 }) {
   return showModalBottomSheet<FarmZoneItem>(
@@ -82,14 +93,16 @@ Future<FarmZoneItem?> showEditZoneCropSheet(
       child: _ZoneEditorFormSheet(
         existingZone: zone,
         submitLabel: 'Lưu thay đổi',
-        onSubmit: (name, cropId) async {
+        onSubmit: (name, cropId, soilType) async {
           if (onUpdateZone != null) {
-            return onUpdateZone(zone.id, name, cropId);
+            return onUpdateZone(zone.id, name, cropId, soilType);
           }
           return ApiService.updateZone(
             zoneId: zone.id,
             name: name,
             cropType: cropId,
+            soilType: soilType,
+            updateSoilType: true,
             farmName: zone.farmName,
           );
         },
@@ -103,9 +116,18 @@ class _ZonePickerSheetBody extends StatefulWidget {
   final int? selectedZoneId;
   final bool requireForMeasure;
   final bool isOfflineMode;
-  final Future<FarmZoneItem> Function(String name, String? cropType)?
+  final Future<FarmZoneItem> Function(
+    String name,
+    String? cropType,
+    String? soilType,
+  )?
       onCreateZone;
-  final Future<FarmZoneItem> Function(int zoneId, String name, String? cropType)?
+  final Future<FarmZoneItem> Function(
+    int zoneId,
+    String name,
+    String? cropType,
+    String? soilType,
+  )?
       onUpdateZone;
 
   const _ZonePickerSheetBody({
@@ -152,21 +174,27 @@ class _ZonePickerSheetBodyState extends State<_ZonePickerSheetBody> {
             : (widget.requireForMeasure
                 ? 'Lưu lô & Bắt đầu đo ngay'
                 : 'Lưu lô vườn'),
-        onSubmit: (name, cropId) async {
+        onSubmit: (name, cropId, soilType) async {
           if (editing != null) {
             final updated = widget.onUpdateZone != null
-                ? await widget.onUpdateZone!(editing.id, name, cropId)
+                ? await widget.onUpdateZone!(editing.id, name, cropId, soilType)
                 : await ApiService.updateZone(
                     zoneId: editing.id,
                     name: name,
                     cropType: cropId,
+                    soilType: soilType,
+                    updateSoilType: true,
                     farmName: editing.farmName,
                   );
             return updated;
           }
           final created = widget.onCreateZone != null
-              ? await widget.onCreateZone!(name, cropId)
-              : await ApiService.createQuickZone(name, cropType: cropId);
+              ? await widget.onCreateZone!(name, cropId, soilType)
+              : await ApiService.createQuickZone(
+                  name,
+                  cropType: cropId,
+                  soilType: soilType,
+                );
           return created;
         },
       );
@@ -302,7 +330,9 @@ class _ZonePickerSheetBodyState extends State<_ZonePickerSheetBody> {
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      'Cây trồng: ${CropCatalog.fullLabel(z.cropType)}',
+                                      z.soilType != null
+                                          ? 'Cây: ${CropCatalog.shortLabel(z.cropType)} · Đất: ${SoilTypeCatalog.labelVi(z.soilType)}'
+                                          : 'Cây trồng: ${CropCatalog.fullLabel(z.cropType)}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
@@ -369,7 +399,11 @@ class _ZoneEditorFormSheet extends StatefulWidget {
   final FarmZoneItem? existingZone;
   final VoidCallback? onBack;
   final String submitLabel;
-  final Future<FarmZoneItem> Function(String name, String? cropId) onSubmit;
+  final Future<FarmZoneItem> Function(
+    String name,
+    String? cropId,
+    String? soilType,
+  ) onSubmit;
 
   const _ZoneEditorFormSheet({
     this.existingZone,
@@ -385,6 +419,7 @@ class _ZoneEditorFormSheet extends StatefulWidget {
 class _ZoneEditorFormSheetState extends State<_ZoneEditorFormSheet> {
   late final TextEditingController _nameCtrl;
   String? _selectedCropId;
+  String? _selectedSoilType;
   bool _isSaving = false;
   String? _errorText;
 
@@ -394,6 +429,8 @@ class _ZoneEditorFormSheetState extends State<_ZoneEditorFormSheet> {
     _nameCtrl = TextEditingController(text: widget.existingZone?.name ?? '');
     _selectedCropId =
         CropCatalog.normalizeKnownCropId(widget.existingZone?.cropType);
+    _selectedSoilType =
+        SoilTypeCatalog.normalizeKnownSoilType(widget.existingZone?.soilType);
   }
 
   @override
@@ -413,7 +450,8 @@ class _ZoneEditorFormSheetState extends State<_ZoneEditorFormSheet> {
       _errorText = null;
     });
     try {
-      final saved = await widget.onSubmit(name, _selectedCropId);
+      final saved =
+          await widget.onSubmit(name, _selectedCropId, _selectedSoilType);
       if (mounted) {
         Navigator.of(context).pop(saved);
       }
@@ -514,6 +552,38 @@ class _ZoneEditorFormSheetState extends State<_ZoneEditorFormSheet> {
             const SizedBox(height: 6),
             const Text(
               'Chọn "Đất trống" nếu bạn chưa trồng gì để AI gợi ý cây phù hợp nhất.',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: AppColors.inkSecondary,
+              ),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String?>(
+              key: const Key('zone-editor-soil-type-dropdown'),
+              initialValue: _selectedSoilType,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Loại đất thực địa (tùy chọn cho AI thủy lý)',
+              ),
+              items: SoilTypeCatalog.allOptions
+                  .map(
+                    (opt) => DropdownMenuItem<String?>(
+                      value: opt.soilTypeId,
+                      child: Text(
+                        opt.labelVi,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  )
+                  .toList(),
+              onChanged: _isSaving
+                  ? null
+                  : (val) => setState(() => _selectedSoilType = val),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Để "Tự động theo GPS" hoặc chọn sát nền đất vườn (đặc biệt đất cát ven biển / đất phèn) để AI tính FC/WP chuẩn hơn.',
               style: TextStyle(
                 fontSize: 12.5,
                 color: AppColors.inkSecondary,

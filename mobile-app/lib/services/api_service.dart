@@ -1012,8 +1012,10 @@ class ApiService {
   static Future<FarmZoneItem> createQuickZone(
     String zoneName, {
     String? cropType,
+    String? soilType,
   }) async {
     final cleanedCrop = cropType?.trim();
+    final cleanedSoil = soilType?.trim();
     final quickRes = await _authorizedRequest(
       (root, headers) => _client.post(
         Uri.parse('$root/farms/zones/quick'),
@@ -1022,6 +1024,8 @@ class ApiService {
           'name': zoneName.trim(),
           'crop_type':
               (cleanedCrop != null && cleanedCrop.isNotEmpty) ? cleanedCrop : null,
+          'soil_type':
+              (cleanedSoil != null && cleanedSoil.isNotEmpty) ? cleanedSoil : null,
         }),
       ),
       jsonContent: true,
@@ -1074,6 +1078,8 @@ class ApiService {
           'name': zoneName.trim(),
           if (cleanedCrop != null && cleanedCrop.isNotEmpty)
             'crop_type': cleanedCrop,
+          if (cleanedSoil != null && cleanedSoil.isNotEmpty)
+            'soil_type': cleanedSoil,
         }),
       ),
       jsonContent: true,
@@ -1088,6 +1094,7 @@ class ApiService {
       farmName: farmName,
       name: (zMap['name'] ?? zoneName.trim()).toString(),
       cropType: zMap['crop_type']?.toString(),
+      soilType: zMap['soil_type']?.toString(),
     );
   }
 
@@ -1096,6 +1103,8 @@ class ApiService {
     String? name,
     String? cropType,
     bool updateCropType = true,
+    String? soilType,
+    bool updateSoilType = false,
     String farmName = 'Vườn của tôi',
   }) async {
     final payload = <String, dynamic>{};
@@ -1106,6 +1115,11 @@ class ApiService {
       final cleaned = cropType?.trim();
       payload['crop_type'] =
           (cleaned != null && cleaned.isNotEmpty) ? cleaned : '';
+    }
+    if (updateSoilType) {
+      final cleanedSoil = soilType?.trim();
+      payload['soil_type'] =
+          (cleanedSoil != null && cleanedSoil.isNotEmpty) ? cleanedSoil : '';
     }
     final res = await _authorizedRequest(
       (root, headers) => _client.patch(
