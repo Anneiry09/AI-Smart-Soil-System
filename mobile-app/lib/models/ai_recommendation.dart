@@ -1,5 +1,60 @@
 import 'crop_season.dart';
 
+enum AiProviderMode {
+  internal('internal', 'AI Nội bộ'),
+  gemini('gemini', 'Gemini AI'),
+  compare('compare', 'So sánh');
+
+  final String wireValue;
+  final String labelVi;
+
+  const AiProviderMode(this.wireValue, this.labelVi);
+
+  static AiProviderMode fromWireValue(String? raw) {
+    final norm = (raw ?? '').trim().toLowerCase();
+    for (final mode in AiProviderMode.values) {
+      if (mode.wireValue == norm) return mode;
+    }
+    return AiProviderMode.internal;
+  }
+}
+
+class GeminiMeta {
+  final String status; // PENDING | COMPLETED | FAILED | DISABLED
+  final String? model;
+  final DateTime? updatedAt;
+  final int? latencyMs;
+  final String? error;
+
+  const GeminiMeta({
+    required this.status,
+    this.model,
+    this.updatedAt,
+    this.latencyMs,
+    this.error,
+  });
+
+  bool get isPending => status.toUpperCase() == 'PENDING';
+  bool get isCompleted => status.toUpperCase() == 'COMPLETED';
+  bool get isFailed => status.toUpperCase() == 'FAILED';
+  bool get isDisabled => status.toUpperCase() == 'DISABLED';
+
+  factory GeminiMeta.fromJson(Map<String, dynamic> json) {
+    DateTime? parsedDt;
+    final rawTs = json['updated_at']?.toString().trim();
+    if (rawTs != null && rawTs.isNotEmpty) {
+      parsedDt = DateTime.tryParse(rawTs);
+    }
+    return GeminiMeta(
+      status: (json['status'] ?? 'DISABLED').toString().trim().toUpperCase(),
+      model: json['model']?.toString(),
+      updatedAt: parsedDt,
+      latencyMs: (json['latency_ms'] as num?)?.toInt(),
+      error: json['error']?.toString(),
+    );
+  }
+}
+
 class SoilPillar {
   final String key;
   final String title;
@@ -163,6 +218,7 @@ class TargetCropEvaluation {
 class AiRecommendation {
   final int? evaluationId;
   final String deviceId;
+  final String provider;
   final bool isHardwareError;
   final String overallTitle;
   final String overallSummary;
@@ -180,10 +236,13 @@ class AiRecommendation {
   final List<SoilPillar> pillars;
   final List<CropSuggestion> topCrops;
   final List<ActionStep> actionPlan;
+  final GeminiMeta? geminiMeta;
+  final AiRecommendation? geminiRecommendation;
 
   AiRecommendation({
     this.evaluationId,
     required this.deviceId,
+    this.provider = 'internal',
     required this.isHardwareError,
     required this.overallTitle,
     this.overallSummary = '',
@@ -201,17 +260,57 @@ class AiRecommendation {
     required this.pillars,
     required this.topCrops,
     required this.actionPlan,
+    this.geminiMeta,
+    this.geminiRecommendation,
   });
 
-  factory AiRecommendation.fromJson(Map<String, dynamic> json) {
-    final ai = (json['ai_evaluation'] as Map<String, dynamic>?) ?? {};
+  AiRecommendation copyWithGemini({
+    GeminiMeta? geminiMeta,
+    AiRecommendation? geminiRecommendation,
+  }) {
+    return AiRecommendation(
+      evaluationId: evaluationId,
+      deviceId: deviceId,
+      provider: provider,
+      isHardwareError: isHardwareError,
+      overallTitle: overallTitle,
+      overallSummary: overallSummary,
+      primaryRisk: primaryRisk,
+      riskLevel: riskLevel,
+      healthScore: healthScore,
+      healthCode: healthCode,
+      prerequisiteNote: prerequisiteNote,
+      soilProfile: soilProfile,
+      targetCropEvaluation: targetCropEvaluation,
+      activeSeason: activeSeason,
+      stageSoilAnalysis: stageSoilAnalysis,
+      soilHydraulics: soilHydraulics,
+      faultReasons: faultReasons,
+      pillars: pillars,
+      topCrops: topCrops,
+      actionPlan: actionPlan,
+      geminiMeta: geminiMeta ?? this.geminiMeta,
+      geminiRecommendation: geminiRecommendation ?? this.geminiRecommendation,
+    );
+  }
+
+  factory AiRecommendation.fromEvaluationMap(
+    Map<String, dynamic> ai, {
+    int? evaluationId,
+    required String deviceId,
+    String defaultProvider = 'internal',
+    GeminiMeta? geminiMeta,
+    AiRecommendation? geminiRecommendation,
+  }) {
     final health = (ai['soil_health'] as Map<String, dynamic>?) ?? {};
     final isErr = ai['is_hardware_error'] == true;
-    final rawCrops = (ai['crop_recommendations'] as List?) ?? (ai['top_crops'] as List?) ?? const [];
+    final rawCrops =
+        (ai['crop_recommendations'] as List?) ?? (ai['top_crops'] as List?) ?? const [];
     final rawProfile = ai['soil_profile'] is Map
         ? Map<String, dynamic>.from(ai['soil_profile'] as Map)
         : null;
-    final parsedProfile = (rawProfile != null && (rawProfile['profile_name']?.toString().isNotEmpty ?? false))
+    final parsedProfile = (rawProfile != null &&
+            (rawProfile['profile_name']?.toString().isNotEmpty ?? false))
         ? SoilProfileSummary.fromJson(rawProfile)
         : null;
     final rawTargetCrop = ai['target_crop_evaluation'] is Map
@@ -241,8 +340,9 @@ class AiRecommendation {
     final parsedHyd = rawHyd != null ? SoilHydraulicsSummary.fromJson(rawHyd) : null;
 
     return AiRecommendation(
-      evaluationId: (json['evaluation_id'] as num?)?.toInt(),
-      deviceId: json['device_id']?.toString() ?? '',
+      evaluationId: evaluationId,
+      deviceId: deviceId,
+      provider: (ai['provider'] ?? defaultProvider).toString(),
       isHardwareError: isErr,
       overallTitle: (ai['overall_title'] ?? ai['message'] ?? 'Chẩn đoán đất AI').toString(),
       overallSummary: ai['overall_summary']?.toString() ?? '',
@@ -256,7 +356,8 @@ class AiRecommendation {
       activeSeason: parsedSeason,
       stageSoilAnalysis: parsedStage,
       soilHydraulics: parsedHyd,
-      faultReasons: ((ai['fault_reasons'] as List?) ?? const []).map((e) => e.toString()).toList(),
+      faultReasons:
+          ((ai['fault_reasons'] as List?) ?? const []).map((e) => e.toString()).toList(),
       pillars: ((ai['pillars'] as List?) ?? const [])
           .map((e) => SoilPillar.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
@@ -266,6 +367,40 @@ class AiRecommendation {
       actionPlan: ((ai['action_plan'] as List?) ?? const [])
           .map((e) => ActionStep.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
+      geminiMeta: geminiMeta,
+      geminiRecommendation: geminiRecommendation,
+    );
+  }
+
+  factory AiRecommendation.fromJson(Map<String, dynamic> json) {
+    final ai = (json['ai_evaluation'] as Map<String, dynamic>?) ?? {};
+    final evalId = (json['evaluation_id'] as num?)?.toInt();
+    final devId = json['device_id']?.toString() ?? '';
+
+    final rawGemMeta = json['gemini_meta'] is Map
+        ? Map<String, dynamic>.from(json['gemini_meta'] as Map)
+        : null;
+    final parsedGemMeta = rawGemMeta != null ? GeminiMeta.fromJson(rawGemMeta) : null;
+
+    final rawGemEval = json['gemini_evaluation'] is Map
+        ? Map<String, dynamic>.from(json['gemini_evaluation'] as Map)
+        : null;
+    final parsedGemRec = rawGemEval != null
+        ? AiRecommendation.fromEvaluationMap(
+            rawGemEval,
+            evaluationId: evalId,
+            deviceId: devId,
+            defaultProvider: 'gemini',
+          )
+        : null;
+
+    return AiRecommendation.fromEvaluationMap(
+      ai,
+      evaluationId: evalId,
+      deviceId: devId,
+      defaultProvider: 'internal',
+      geminiMeta: parsedGemMeta,
+      geminiRecommendation: parsedGemRec,
     );
   }
 }

@@ -31,8 +31,23 @@
   };
 
   const SCORE_RING_CIRCUMFERENCE = 2 * Math.PI * 48;
+  const AI_PROVIDER_STORAGE_KEY = 'smartsoil_ai_provider_mode';
+  const MAX_GEMINI_POLL_ATTEMPTS = 8;
+  const GEMINI_POLL_INTERVAL_MS = 2500;
   const completedActionSteps = new Set();
   let latestActionSteps = [];
+  let latestDiagnosticData = null;
+  let activeProviderMode = (function () {
+    try {
+      const saved = window.localStorage.getItem(AI_PROVIDER_STORAGE_KEY);
+      if (saved === 'internal' || saved === 'gemini' || saved === 'compare') return saved;
+    } catch (_) {}
+    return 'internal';
+  })();
+  let providerControlsBound = false;
+  let geminiPollTimer = null;
+  let geminiPollAttempts = 0;
+  let isRetryingGemini = false;
   let cachedZones = [];
   let cachedStages = [];
   let cachedCrops = [];
@@ -296,16 +311,317 @@
       .join('');
   }
 
+  function clearGeminiPoll() {
+    if (geminiPollTimer) {
+      window.clearTimeout(geminiPollTimer);
+      geminiPollTimer = null;
+    }
+    geminiPollAttempts = 0;
+  }
+
+  function scheduleGeminiPoll(deviceId) {
+    if (!deviceId || geminiPollTimer) return;
+    if (geminiPollAttempts >= MAX_GEMINI_POLL_ATTEMPTS) {
+      clearGeminiPoll();
+      return;
+    }
+    geminiPollTimer = window.setTimeout(async () => {
+      geminiPollTimer = null;
+      geminiPollAttempts += 1;
+      await fetchAIDiagnostic(deviceId);
+    }, GEMINI_POLL_INTERVAL_MS);
+  }
+
+  function updateProviderButtonsUi() {
+    const switcher = document.getElementById('ai-provider-switcher');
+    if (!switcher) return;
+    switcher.querySelectorAll('[data-ai-provider]').forEach((btn) => {
+      const mode = btn.getAttribute('data-ai-provider');
+      const isActive = mode === activeProviderMode;
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-selected', String(isActive));
+    });
+  }
+
+  function updateGeminiStatusBar(data) {
+    const meta = data?.gemini_meta || null;
+    const status = String(meta?.status || '').toUpperCase();
+    const pill = document.getElementById('ai-gemini-status-pill');
+    const dot = document.getElementById('ai-gemini-dot');
+    const retryBtn = document.getElementById('btn-retry-gemini');
+    const evalId = data?.evaluation_id;
+
+    if (dot) {
+      dot.hidden = !status;
+      dot.className = 'ai-provider-dot';
+      if (status === 'COMPLETED') dot.classList.add('dot-ok');
+      else if (status === 'PENDING') dot.classList.add('dot-pending');
+      else if (status === 'FAILED') dot.classList.add('dot-fail');
+    }
+
+    if (pill) {
+      if (status === 'COMPLETED') {
+        pill.className = 'metric-badge badge-optimal';
+        pill.textContent = `Gemini AI (${meta.model || 'Gemini'}) · Sẵn sàng`;
+      } else if (status === 'PENDING' || isRetryingGemini) {
+        pill.className = 'metric-badge badge-warning';
+        pill.textContent = `Gemini AI (${meta?.model || 'Gemini'}) · Đang phân tích...`;
+      } else if (status === 'FAILED') {
+        pill.className = 'metric-badge badge-danger';
+        pill.textContent = 'Gemini AI · Lỗi kết nối';
+      } else if (status === 'DISABLED') {
+        pill.className = 'metric-badge badge-neutral';
+        pill.textContent = 'Gemini AI · Chưa bật';
+      } else {
+        pill.className = 'metric-badge badge-neutral';
+        pill.textContent = 'Gemini AI · Chưa phân tích';
+      }
+    }
+
+    if (retryBtn) {
+      const canTrigger =
+        evalId != null &&
+        status !== 'PENDING' &&
+        status !== 'DISABLED' &&
+        !isRetryingGemini;
+      retryBtn.hidden = !canTrigger;
+      const span = retryBtn.querySelector('span');
+      if (span) {
+        span.textContent =
+          status === 'COMPLETED'
+            ? 'Chạy lại Gemini'
+            : status === 'FAILED'
+              ? 'Thử lại Gemini'
+              : 'Phân tích bằng Gemini';
+      }
+    }
+  }
+
+  function renderGeminiPlaceholder(data) {
+    const box = document.getElementById('ai-gemini-placeholder');
+    const icon = document.getElementById('ai-gemini-placeholder-icon');
+    const titleEl = document.getElementById('ai-gemini-placeholder-title');
+    const textEl = document.getElementById('ai-gemini-placeholder-text');
+    const btn = document.getElementById('btn-placeholder-retry-gemini');
+    if (!box) return;
+
+    const meta = data?.gemini_meta || null;
+    const status = String(meta?.status || '').toUpperCase();
+    const isPending = status === 'PENDING' || isRetryingGemini;
+    const isDisabled = status === 'DISABLED';
+    const isFailed = status === 'FAILED';
+
+    if (icon) {
+      icon.className = isPending
+        ? 'fa-solid fa-spinner fa-spin'
+        : isFailed
+          ? 'fa-solid fa-triangle-exclamation'
+          : 'fa-solid fa-wand-magic-sparkles';
+    }
+    if (titleEl) {
+      titleEl.textContent = isPending
+        ? 'Gemini AI đang phân tích mẫu đất...'
+        : isDisabled
+          ? 'Gemini AI chưa được bật trên máy chủ'
+          : isFailed
+            ? 'Không nhận được phản hồi từ Gemini AI'
+            : 'Bản ghi này chưa có kết quả Gemini AI';
+    }
+    if (textEl) {
+      textEl.textContent = isPending
+        ? `Kết quả từ ${meta?.model || 'Gemini'} sẽ tự động hiển thị sau vài giây.`
+        : isDisabled
+          ? 'Máy chủ chưa cấu hình GEMINI_API_KEY hoặc đang tắt Gemini AI.'
+          : isFailed
+            ? meta?.error || 'Quá thời gian chờ hoặc lỗi kết nối tới Gemini AI.'
+            : 'Bản ghi được tạo trước khi bật Gemini AI. Bạn có thể bấm nút bên dưới để chạy ngay.';
+    }
+    if (btn) {
+      btn.hidden = isPending || isDisabled || data?.evaluation_id == null;
+      const span = btn.querySelector('span');
+      if (span) span.textContent = isFailed ? 'Thử phân tích lại' : 'Phân tích bằng Gemini';
+    }
+    box.hidden = false;
+  }
+
+  function renderComparisonView(data) {
+    const container = document.getElementById('ai-compare-section');
+    if (!container) return;
+    const internal = data?.ai_evaluation;
+    const gem = data?.gemini_evaluation;
+    const meta = data?.gemini_meta;
+    if (!internal) {
+      container.hidden = true;
+      return;
+    }
+
+    const intScore = internal.soil_health?.health_score != null ? Math.round(Number(internal.soil_health.health_score)) : null;
+    const gemScore = gem?.soil_health?.health_score != null ? Math.round(Number(gem.soil_health.health_score)) : null;
+    const deltaText =
+      intScore != null && gemScore != null
+        ? `Chênh lệch: Δ ${Math.abs(intScore - gemScore)} điểm`
+        : 'Đang chờ kết quả Gemini AI';
+
+    const buildColHtml = (label, sub, aiObj, isMissing) => {
+      if (isMissing || !aiObj) {
+        const status = String(meta?.status || '').toUpperCase();
+        const msg =
+          status === 'PENDING' || isRetryingGemini
+            ? 'Gemini AI đang phân tích, kết quả sẽ tự cập nhật sau vài giây...'
+            : status === 'FAILED'
+              ? meta?.error || 'Lỗi khi gọi Gemini AI.'
+              : status === 'DISABLED'
+                ? 'Gemini AI chưa được bật trên máy chủ.'
+                : 'Chưa có kết quả phân tích Gemini cho bản ghi này.';
+        return `
+          <article class="surface-card ai-compare-col">
+            <div class="ai-compare-col-head">
+              <div>
+                <h4>${SD.escapeHtml(label)}</h4>
+                <span class="ai-compare-sub">${SD.escapeHtml(sub)}</span>
+              </div>
+              <span class="ai-compare-score">--</span>
+            </div>
+            <p class="ai-compare-empty">${SD.escapeHtml(msg)}</p>
+          </article>
+        `;
+      }
+      const sc = aiObj.soil_health?.health_score != null ? `${Math.round(Number(aiObj.soil_health.health_score))}/100` : '--';
+      const stageSc = aiObj.stage_soil_analysis?.stage_score != null ? `${Math.round(Number(aiObj.stage_soil_analysis.stage_score))}/100` : '--';
+      const cropsHtml = (aiObj.crop_recommendations || [])
+        .slice(0, 3)
+        .map((c) => `<li>${SD.escapeHtml(c.crop_vi)} (${Math.round(Number(c.confidence_percent || 0))}%)</li>`)
+        .join('') || '<li>Chưa có dữ liệu</li>';
+      const stepsHtml = (aiObj.action_plan || [])
+        .slice(0, 3)
+        .map((s) => `<li><strong>Bước ${SD.escapeHtml(s.step)}:</strong> ${SD.escapeHtml(s.title)}</li>`)
+        .join('') || '<li>Không có cảnh báo đặc biệt</li>';
+
+      return `
+        <article class="surface-card ai-compare-col">
+          <div class="ai-compare-col-head">
+            <div>
+              <h4>${SD.escapeHtml(label)}</h4>
+              <span class="ai-compare-sub">${SD.escapeHtml(sub)}</span>
+            </div>
+            <span class="ai-compare-score">${SD.escapeHtml(sc)}</span>
+          </div>
+          <div class="ai-compare-kv">
+            <div><span>Mức rủi ro:</span> <strong>${SD.escapeHtml(aiObj.primary_risk || aiObj.risk_level || '--')}</strong></div>
+            <div><span>Hồ sơ đất:</span> <strong>${SD.escapeHtml(aiObj.soil_profile?.profile_name || aiObj.overall_title || '--')}</strong></div>
+            <div><span>Điểm giai đoạn:</span> <strong>${SD.escapeHtml(stageSc)}</strong></div>
+          </div>
+          <div class="ai-compare-list-block">
+            <h5>Top 3 cây trồng gợi ý</h5>
+            <ul>${cropsHtml}</ul>
+          </div>
+          <div class="ai-compare-list-block">
+            <h5>Phác đồ ưu tiên</h5>
+            <ul>${stepsHtml}</ul>
+          </div>
+        </article>
+      `;
+    };
+
+    container.innerHTML = `
+      <div class="ai-compare-banner">
+        <strong>So sánh song song: AI Nội bộ vs Gemini AI</strong>
+        <span class="metric-badge badge-neutral">${SD.escapeHtml(deltaText)}</span>
+      </div>
+      <div class="ai-compare-grid">
+        ${buildColHtml('AI Nội bộ', 'Soil AI v2 (Tự train)', internal, false)}
+        ${buildColHtml('Gemini AI', meta?.model || 'Gemini API', gem, !gem)}
+      </div>
+    `;
+    container.hidden = false;
+  }
+
+  function setProviderMode(mode) {
+    if (mode !== 'internal' && mode !== 'gemini' && mode !== 'compare') return;
+    activeProviderMode = mode;
+    try {
+      window.localStorage.setItem(AI_PROVIDER_STORAGE_KEY, mode);
+    } catch (_) {}
+    updateProviderButtonsUi();
+    if (latestDiagnosticData) {
+      renderAIDiagnostic(latestDiagnosticData);
+    }
+  }
+
+  async function retryGeminiAnalysis() {
+    const evalId = latestDiagnosticData?.evaluation_id;
+    if (!evalId || isRetryingGemini) return;
+    isRetryingGemini = true;
+    updateGeminiStatusBar(latestDiagnosticData);
+    try {
+      const res = await SD.authFetch(
+        `/api/v1/recommendations/${encodeURIComponent(evalId)}/gemini-analyze`,
+        { method: 'POST' }
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body.detail || 'Không thể gửi yêu cầu phân tích Gemini AI.');
+      }
+      if (latestDiagnosticData) {
+        latestDiagnosticData = {
+          ...latestDiagnosticData,
+          gemini_meta: body.gemini_meta || { status: 'PENDING' },
+        };
+      }
+      clearGeminiPoll();
+      const devId = latestDiagnosticData?.device_id || (SD.getActiveDeviceId && SD.getActiveDeviceId());
+      if (latestDiagnosticData) renderAIDiagnostic(latestDiagnosticData);
+      if (devId) scheduleGeminiPoll(devId);
+    } catch (err) {
+      showSeasonMsg(err.message || 'Lỗi khi yêu cầu Gemini AI phân tích', true);
+    } finally {
+      isRetryingGemini = false;
+      if (latestDiagnosticData) updateGeminiStatusBar(latestDiagnosticData);
+    }
+  }
+
+  function bindProviderControls() {
+    if (providerControlsBound) return;
+    providerControlsBound = true;
+    updateProviderButtonsUi();
+
+    const switcher = document.getElementById('ai-provider-switcher');
+    if (switcher) {
+      switcher.querySelectorAll('[data-ai-provider]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          setProviderMode(btn.getAttribute('data-ai-provider'));
+        });
+      });
+    }
+    const retryBtn = document.getElementById('btn-retry-gemini');
+    if (retryBtn) retryBtn.addEventListener('click', retryGeminiAnalysis);
+    const placeholderBtn = document.getElementById('btn-placeholder-retry-gemini');
+    if (placeholderBtn) placeholderBtn.addEventListener('click', retryGeminiAnalysis);
+  }
+
   function renderAIDiagnostic(data) {
+    bindProviderControls();
+    latestDiagnosticData = data;
     const errorBox = document.getElementById('ai-error-box');
     const diagBody = document.getElementById('ai-diag-body');
     const actionSection = document.getElementById('ai-action-crops-section');
     const deepAnalysis = document.getElementById('ai-deep-analysis');
+    const stageCard = document.getElementById('ai-stage-analysis-card');
+    const compareSection = document.getElementById('ai-compare-section');
+    const geminiPlaceholder = document.getElementById('ai-gemini-placeholder');
+    const providerBar = document.getElementById('ai-provider-switcher');
     const metaText = document.getElementById('ai-meta-text');
     const wBadge = document.getElementById('ai-weather-badge');
     const wText = document.getElementById('ai-weather-text');
-    const ai = data?.ai_evaluation;
-    if (!ai) return;
+    const internalAi = data?.ai_evaluation;
+    if (!internalAi) return;
+
+    updateGeminiStatusBar(data);
+    if (String(data?.gemini_meta?.status || '').toUpperCase() === 'PENDING') {
+      scheduleGeminiPoll(data.device_id);
+    } else {
+      clearGeminiPoll();
+    }
 
     if (wBadge && wText) {
       if (data.weather) {
@@ -321,7 +637,10 @@
       }
     }
 
-    if (ai.is_hardware_error) {
+    if (internalAi.is_hardware_error) {
+      if (providerBar) providerBar.hidden = true;
+      if (compareSection) compareSection.hidden = true;
+      if (geminiPlaceholder) geminiPlaceholder.hidden = true;
       if (errorBox) errorBox.style.display = 'flex';
       if (diagBody) diagBody.style.display = 'none';
       if (actionSection) actionSection.style.display = 'none';
@@ -329,14 +648,39 @@
       if (metaText) metaText.textContent = 'Phát hiện sự cố cảm biến RS485 (Lớp 0)';
       const reasonsList = document.getElementById('ai-error-reasons');
       if (reasonsList) {
-        reasonsList.innerHTML = (ai.fault_reasons || [])
+        reasonsList.innerHTML = (internalAi.fault_reasons || [])
           .map((r) => `<li>${SD.escapeHtml(r)}</li>`)
           .join('');
       }
       return;
     }
 
+    if (providerBar) providerBar.hidden = false;
     if (errorBox) errorBox.style.display = 'none';
+
+    if (activeProviderMode === 'compare') {
+      if (diagBody) diagBody.style.display = 'none';
+      if (stageCard) stageCard.hidden = true;
+      if (actionSection) actionSection.style.display = 'none';
+      if (deepAnalysis) deepAnalysis.style.display = 'none';
+      if (geminiPlaceholder) geminiPlaceholder.hidden = true;
+      renderComparisonView(data);
+      return;
+    }
+
+    if (compareSection) compareSection.hidden = true;
+
+    const ai = activeProviderMode === 'gemini' ? data.gemini_evaluation : internalAi;
+    if (activeProviderMode === 'gemini' && !ai) {
+      if (diagBody) diagBody.style.display = 'none';
+      if (stageCard) stageCard.hidden = true;
+      if (actionSection) actionSection.style.display = 'none';
+      if (deepAnalysis) deepAnalysis.style.display = 'none';
+      renderGeminiPlaceholder(data);
+      return;
+    }
+
+    if (geminiPlaceholder) geminiPlaceholder.hidden = true;
     if (diagBody) diagBody.style.display = '';
     if (actionSection) actionSection.style.display = '';
     if (deepAnalysis) deepAnalysis.style.display = '';
@@ -344,7 +688,12 @@
     const meta = ai.analysis_meta || {};
     const sampleCount = meta.sample_count || data.sample_count || 1;
     const timeStr = formatAITime(meta.analyzed_at || data.measured_at || new Date());
-    if (metaText) metaText.textContent = `Trung vị ${sampleCount} mẫu lúc ${timeStr}`;
+    if (metaText) {
+      metaText.textContent =
+        activeProviderMode === 'gemini'
+          ? `Gemini AI (${data.gemini_meta?.model || meta.model || 'Gemini'}) · ${timeStr}`
+          : `Trung vị ${sampleCount} mẫu lúc ${timeStr}`;
+    }
 
     const health = ai.soil_health || {};
     const rawScore = Number(health.health_score ?? 50);
@@ -394,13 +743,19 @@
     if (summaryEl) summaryEl.textContent = ai.overall_summary || '';
 
     renderSoilProfile(ai.soil_profile);
-    renderStageAnalysis(ai.stage_soil_analysis, ai.active_season, ai.soil_hydraulics);
+    renderStageAnalysis(
+      ai.stage_soil_analysis,
+      ai.active_season || internalAi.active_season,
+      ai.soil_hydraulics || internalAi.soil_hydraulics
+    );
     renderPillars(ai.pillars || []);
 
     const shapFactors =
-      (health && (health.top_influencing_factors || health.shap_top_factors)) ||
-      ai.shap_top_factors ||
-      [];
+      activeProviderMode === 'gemini'
+        ? []
+        : (health && (health.top_influencing_factors || health.shap_top_factors)) ||
+          ai.shap_top_factors ||
+          [];
     renderShapFactors(shapFactors);
     renderCropList(ai.crop_recommendations || [], ai.crop_prerequisite_note);
     renderActionPlan(ai.action_plan || []);
@@ -856,6 +1211,8 @@
     renderSoilProfile,
     renderActionPlan,
     reanalyzeAI,
+    setProviderMode,
+    retryGeminiAnalysis,
   };
 
   SD.ai = api;

@@ -4,7 +4,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from sqlalchemy import desc
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.config import settings
 from app.modules.farms.models import CropSeason, Device, Farm, Zone
 from app.modules.farms.seasons_service import (
     build_season_context_dict,
@@ -12,11 +14,51 @@ from app.modules.farms.seasons_service import (
     resolve_season_for_timestamp,
 )
 from app.modules.soil_ai.evaluator import SoilAIEvaluator
+from app.modules.soil_ai.gemini_client import GeminiSoilAnalyzer, GeminiSoilInput
 from app.modules.soil_ai.models import AIEvaluation
+from app.modules.soil_ai.stage_agronomy import StageAgronomyAnalyzer
 from app.modules.soil_ai.weather_service import DEFAULT_LATITUDE, DEFAULT_LONGITUDE, get_weather_by_coords
 from app.modules.telemetry.models import RawTelemetryRecord, TelemetryRecord
 
 logger = logging.getLogger("recommendations.service")
+
+
+def _gemini_stale_pending_seconds() -> int:
+    return max(45, int(settings.GEMINI_TIMEOUT_SECONDS * 2))
+
+
+def build_initial_gemini_meta(enabled: Optional[bool] = None) -> Dict[str, Any]:
+    """Khởi tạo metadata trạng thái Gemini để lưu trong AIEvaluation.payload_snapshot."""
+    is_enabled = settings.gemini_ai_enabled if enabled is None else bool(enabled)
+    return {
+        "status": "PENDING" if is_enabled else "DISABLED",
+        "model": settings.GEMINI_MODEL if is_enabled else None,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "latency_ms": None,
+        "error": None,
+    }
+
+
+def is_gemini_pending_stale(
+    meta: Optional[Dict[str, Any]],
+    now: Optional[datetime] = None,
+) -> bool:
+    """Trả về True nếu trạng thái PENDING đã quá ngưỡng timeout (vd sau khi VPS restart)."""
+    if not isinstance(meta, dict):
+        return False
+    if str(meta.get("status") or "").upper() != "PENDING":
+        return False
+    raw_ts = meta.get("updated_at")
+    if not raw_ts:
+        return True
+    try:
+        dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return True
+    ref_now = now or datetime.now(timezone.utc)
+    return (ref_now - dt).total_seconds() >= _gemini_stale_pending_seconds()
 
 
 def resolve_farm_coords(
@@ -306,6 +348,9 @@ def run_and_persist_ai_evaluation(
             soil_profile = ai_res.get("soil_profile") or {}
             anomaly = ai_res.get("anomaly_detection") or {}
 
+            computed["gemini_meta"] = build_initial_gemini_meta()
+            computed["gemini_evaluation"] = None
+
             eval_row = AIEvaluation(
                 telemetry_id=telemetry_id,
                 device_id=device_id,
@@ -327,9 +372,15 @@ def run_and_persist_ai_evaluation(
             )
             db.add(eval_row)
             db.commit()
+            db.refresh(eval_row)
+            eval_id = eval_row.id
         except Exception as exc:
             logger.warning("Background AI evaluation failed for telemetry %s: %s", telemetry_id, exc)
             db.rollback()
+            return
+
+    if settings.gemini_ai_enabled:
+        run_and_persist_gemini_for_evaluation(eval_id, db_bind, force=False)
 
 
 def compute_ai_evaluation_for_single_record(
@@ -497,6 +548,9 @@ def evaluate_and_persist_single_record_ai_in_session(
     elif eval_created_at.tzinfo is None:
         eval_created_at = eval_created_at.replace(tzinfo=timezone.utc)
 
+    computed["gemini_meta"] = build_initial_gemini_meta()
+    computed["gemini_evaluation"] = None
+
     eval_row = AIEvaluation(
         telemetry_id=record.id,
         device_id=record.device_id,
@@ -575,3 +629,235 @@ def run_sequential_offline_ai_evaluations(
             owner_user_id=owner_user_id,
             weather_cache=weather_cache,
         )
+
+
+def _build_gemini_input_for_evaluation(
+    db: Session,
+    eval_row: AIEvaluation,
+) -> Optional[GeminiSoilInput]:
+    """Thu thập dữ liệu đầu vào thực địa ĐỘC LẬP 100% (không đọc ai_evaluation nội bộ)."""
+    snap = eval_row.payload_snapshot or {}
+    snap_tel = snap.get("telemetry") if isinstance(snap.get("telemetry"), dict) else {}
+
+    record: Optional[TelemetryRecord] = None
+    if eval_row.telemetry_id is not None:
+        record = (
+            db.query(TelemetryRecord)
+            .filter(TelemetryRecord.id == eval_row.telemetry_id)
+            .first()
+        )
+
+    if record is not None:
+        cal = record.calibrated_data if isinstance(record.calibrated_data, dict) else {}
+        moisture = float(cal.get("moisture") if cal.get("moisture") is not None else record.moisture)
+        temperature = float(cal.get("temperature") if cal.get("temperature") is not None else record.temperature)
+        ec = float(cal.get("ec") if cal.get("ec") is not None else record.ec)
+        ph = float(cal.get("ph") if cal.get("ph") is not None else record.ph)
+        n_val = cal.get("nitrogen") if record.nitrogen is not None else None
+        p_val = cal.get("phosphorus") if record.phosphorus is not None else None
+        k_val = cal.get("potassium") if record.potassium is not None else None
+        nitrogen = float(n_val) if n_val is not None else (float(record.nitrogen) if record.nitrogen is not None else None)
+        phosphorus = float(p_val) if p_val is not None else (float(record.phosphorus) if record.phosphorus is not None else None)
+        potassium = float(k_val) if k_val is not None else (float(record.potassium) if record.potassium is not None else None)
+        lat = float(record.latitude) if record.latitude is not None else None
+        lon = float(record.longitude) if record.longitude is not None else None
+        measured_at = record.created_at.isoformat() if record.created_at is not None else None
+        zone_id = record.zone_id
+    elif snap_tel:
+        moisture = float(snap_tel.get("moisture", 0.0))
+        temperature = float(snap_tel.get("temperature", 0.0))
+        ec = float(snap_tel.get("ec", 0.0))
+        ph = float(snap_tel.get("ph", 7.0))
+        nitrogen = float(snap_tel["nitrogen"]) if snap_tel.get("nitrogen") is not None else None
+        phosphorus = float(snap_tel["phosphorus"]) if snap_tel.get("phosphorus") is not None else None
+        potassium = float(snap_tel["potassium"]) if snap_tel.get("potassium") is not None else None
+        lat, lon = None, None
+        measured_at = eval_row.created_at.isoformat() if eval_row.created_at is not None else None
+        zone_id = None
+    else:
+        return None
+
+    if lat is None or lon is None:
+        lat, lon = resolve_farm_coords(
+            db,
+            eval_row.device_id,
+            owner_user_id=eval_row.owner_user_id,
+        )
+
+    zone_row: Optional[Zone] = (
+        db.query(Zone).filter(Zone.id == zone_id).first() if zone_id is not None else None
+    )
+    season_row: Optional[CropSeason] = (
+        db.query(CropSeason).filter(CropSeason.id == eval_row.season_id).first()
+        if eval_row.season_id is not None
+        else None
+    )
+    if season_row is None and zone_row is not None:
+        season_row = get_active_season_for_zone(
+            db, zone_row.id, owner_user_id=eval_row.owner_user_id
+        )
+
+    target_crop_id: Optional[str] = (
+        season_row.crop_id
+        if season_row is not None
+        else (zone_row.crop_type if zone_row is not None else None)
+    )
+    growth_stage = (
+        eval_row.growth_stage
+        or (season_row.current_stage if season_row is not None else None)
+    )
+    soil_texture_override = (
+        zone_row.soil_type if zone_row is not None and zone_row.soil_type else None
+    )
+
+    days_since_planting: Optional[int] = None
+    planting_year: Optional[int] = None
+    if season_row is not None and season_row.planted_at is not None:
+        planted_dt = season_row.planted_at
+        if planted_dt.tzinfo is None:
+            planted_dt = planted_dt.replace(tzinfo=timezone.utc)
+        planting_year = planted_dt.year
+        ref_dt = (
+            record.created_at
+            if record is not None and record.created_at is not None
+            else datetime.now(timezone.utc)
+        )
+        if ref_dt.tzinfo is None:
+            ref_dt = ref_dt.replace(tzinfo=timezone.utc)
+        days_since_planting = max(0, (ref_dt - planted_dt).days)
+
+    target_crop_vi: Optional[str] = None
+    growth_stage_vi: Optional[str] = None
+    try:
+        stage_analyzer = StageAgronomyAnalyzer.get_instance()
+        if target_crop_id:
+            crop_meta = stage_analyzer.crops.get(target_crop_id)
+            if isinstance(crop_meta, dict):
+                target_crop_vi = crop_meta.get("name_vi")
+        if growth_stage:
+            st_meta = stage_analyzer.stage_catalog.get(growth_stage)
+            if isinstance(st_meta, dict):
+                growth_stage_vi = st_meta.get("label_vi")
+    except Exception:
+        pass
+
+    weather = snap.get("weather") if isinstance(snap.get("weather"), dict) else eval_row.weather_snapshot
+    return GeminiSoilInput(
+        moisture=moisture,
+        temperature=temperature,
+        ec=ec,
+        ph=ph,
+        nitrogen=nitrogen,
+        phosphorus=phosphorus,
+        potassium=potassium,
+        npk_is_lab_verified=False,
+        latitude=lat,
+        longitude=lon,
+        weather=weather,
+        target_crop_id=target_crop_id,
+        target_crop_vi=target_crop_vi,
+        growth_stage=growth_stage,
+        growth_stage_vi=growth_stage_vi,
+        days_since_planting=days_since_planting,
+        planting_year=planting_year,
+        soil_texture_override=soil_texture_override,
+        sample_count=int(snap.get("sample_count") or 1),
+        measured_at=measured_at,
+    )
+
+
+def run_and_persist_gemini_for_evaluation(
+    evaluation_id: int,
+    db_bind: Any,
+    force: bool = False,
+) -> str:
+    """
+    Chạy phân tích Gemini AI cho 1 AIEvaluation đã lưu và cập nhật trực tiếp vào
+    payload_snapshot['gemini_evaluation'] + payload_snapshot['gemini_meta'] (flag_modified).
+    """
+    SessionFactory = sessionmaker(autocommit=False, autoflush=False, bind=db_bind)
+    with SessionFactory() as db:
+        try:
+            eval_row = (
+                db.query(AIEvaluation)
+                .filter(AIEvaluation.id == evaluation_id)
+                .first()
+            )
+            if eval_row is None:
+                return "SKIPPED"
+
+            snap = dict(eval_row.payload_snapshot or {})
+            existing_meta = snap.get("gemini_meta") if isinstance(snap.get("gemini_meta"), dict) else None
+            existing_status = str((existing_meta or {}).get("status") or "").upper()
+
+            if not settings.gemini_ai_enabled:
+                snap["gemini_meta"] = build_initial_gemini_meta(enabled=False)
+                eval_row.payload_snapshot = snap
+                flag_modified(eval_row, "payload_snapshot")
+                db.commit()
+                return "DISABLED"
+
+            if not force and existing_status == "COMPLETED" and isinstance(snap.get("gemini_evaluation"), dict):
+                return "SKIPPED"
+
+            gemini_input = _build_gemini_input_for_evaluation(db, eval_row)
+            if gemini_input is None:
+                snap["gemini_meta"] = {
+                    "status": "FAILED",
+                    "model": settings.GEMINI_MODEL,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "latency_ms": 0,
+                    "error": "Thiếu dữ liệu cảm biến nguồn để chạy Gemini AI.",
+                }
+                eval_row.payload_snapshot = snap
+                flag_modified(eval_row, "payload_snapshot")
+                db.commit()
+                return "FAILED"
+
+            outcome = GeminiSoilAnalyzer.from_settings().analyze(gemini_input)
+            now_iso = datetime.now(timezone.utc).isoformat()
+            if outcome.ok and outcome.evaluation is not None:
+                snap["gemini_evaluation"] = outcome.evaluation
+                snap["gemini_meta"] = {
+                    "status": "COMPLETED",
+                    "model": outcome.model_used,
+                    "updated_at": now_iso,
+                    "latency_ms": outcome.latency_ms,
+                    "error": None,
+                }
+                final_status = "COMPLETED"
+            else:
+                snap["gemini_evaluation"] = None
+                snap["gemini_meta"] = {
+                    "status": "FAILED",
+                    "model": outcome.model_used,
+                    "updated_at": now_iso,
+                    "latency_ms": outcome.latency_ms,
+                    "error": outcome.error_message or "Không thể phân tích bằng Gemini AI.",
+                }
+                final_status = "FAILED"
+
+            eval_row.payload_snapshot = snap
+            flag_modified(eval_row, "payload_snapshot")
+            db.commit()
+            return final_status
+        except Exception as exc:
+            logger.warning("Gemini evaluation persistence failed for eval %s: %s", evaluation_id, exc)
+            db.rollback()
+            return "FAILED"
+
+
+def run_sequential_gemini_evaluations(
+    evaluation_ids: List[int],
+    db_bind: Any,
+) -> None:
+    """Chạy tuần tự Gemini cho danh sách lô đồng bộ offline để tránh nghẽn VPS và rate-limit."""
+    seen: set[int] = set()
+    for eval_id in evaluation_ids:
+        if eval_id in seen:
+            continue
+        seen.add(eval_id)
+        try:
+            run_and_persist_gemini_for_evaluation(eval_id, db_bind, force=False)
+        except Exception as exc:  # pragma: no cover - defensive guard
+            logger.warning("Sequential Gemini task failed for eval %s: %s", eval_id, exc)

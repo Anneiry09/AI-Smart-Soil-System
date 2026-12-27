@@ -955,6 +955,24 @@ class ApiService {
     return null;
   }
 
+  static Future<GeminiMeta?> triggerGeminiAnalysis(int evaluationId) async {
+    final res = await _authorizedRequest(
+      (root, headers) => _client.post(
+        Uri.parse('$root/recommendations/$evaluationId/gemini-analyze'),
+        headers: headers,
+      ),
+    );
+    if (res.statusCode == 200 || res.statusCode == 202) {
+      final body = Map<String, dynamic>.from(_decodeBody(res) as Map);
+      final rawMeta = body['gemini_meta'];
+      if (rawMeta is Map) {
+        return GeminiMeta.fromJson(Map<String, dynamic>.from(rawMeta));
+      }
+      return const GeminiMeta(status: 'PENDING');
+    }
+    throw Exception(_extractError(res, 'Không thể yêu cầu Gemini AI phân tích'));
+  }
+
   static Future<List<MeasurementSession>> fetchSessions({
     required String deviceId,
   }) async {

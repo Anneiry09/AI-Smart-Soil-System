@@ -1,11 +1,13 @@
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.modules.auth.dependencies import assert_zone_owner, get_current_user
 from app.modules.auth.models import User
@@ -20,8 +22,11 @@ from app.modules.recommendations.schemas import (
     CareActionResponse,
 )
 from app.modules.recommendations.service import (
+    build_initial_gemini_meta,
     compute_ai_evaluation_for_device,
+    is_gemini_pending_stale,
     resolve_farm_coords,
+    run_and_persist_gemini_for_evaluation,
 )
 from app.modules.soil_ai.evaluator import SoilAIEvaluator
 from app.modules.soil_ai.models import AIEvaluation, CareAction
@@ -111,6 +116,84 @@ def list_care_actions(
         .limit(50)
         .all()
     )
+
+
+@router.post(
+    "/{evaluation_id}/gemini-analyze",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Kích hoạt hoặc thử phân tích lại bản ghi đánh giá AI bằng Gemini AI",
+)
+def trigger_gemini_analysis_for_evaluation(
+    evaluation_id: int,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    eval_row = (
+        db.query(AIEvaluation)
+        .filter(AIEvaluation.id == evaluation_id)
+        .first()
+    )
+    if eval_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy bản ghi đánh giá AI.",
+        )
+    if eval_row.owner_user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không có quyền chạy phân tích Gemini cho bản ghi của tài khoản khác.",
+        )
+    if not settings.gemini_ai_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Gemini AI hiện chưa được bật hoặc chưa cấu hình GEMINI_API_KEY trên máy chủ.",
+        )
+
+    snap = dict(eval_row.payload_snapshot or {})
+    existing_meta = snap.get("gemini_meta") if isinstance(snap.get("gemini_meta"), dict) else None
+    now_dt = datetime.now(timezone.utc)
+
+    if existing_meta:
+        existing_status = str(existing_meta.get("status") or "").upper()
+        if existing_status == "PENDING" and not is_gemini_pending_stale(existing_meta, now=now_dt):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Gemini AI đang xử lý bản ghi này, vui lòng chờ vài giây.",
+            )
+        raw_ts = existing_meta.get("updated_at")
+        if raw_ts and existing_status != "PENDING":
+            try:
+                last_dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                elapsed = (now_dt - last_dt).total_seconds()
+                if 0 <= elapsed < settings.GEMINI_RETRY_COOLDOWN_SECONDS:
+                    wait_s = max(1, int(settings.GEMINI_RETRY_COOLDOWN_SECONDS - elapsed))
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail=f"Vui lòng chờ khoảng {wait_s} giây trước khi yêu cầu Gemini phân tích lại.",
+                    )
+            except ValueError:
+                pass
+
+    pending_meta = build_initial_gemini_meta(enabled=True)
+    snap["gemini_meta"] = pending_meta
+    eval_row.payload_snapshot = snap
+    flag_modified(eval_row, "payload_snapshot")
+    db.commit()
+
+    background_tasks.add_task(
+        run_and_persist_gemini_for_evaluation,
+        eval_row.id,
+        db.get_bind(),
+        True,
+    )
+    return {
+        "evaluation_id": eval_row.id,
+        "gemini_meta": pending_meta,
+        "message": "Đã gửi yêu cầu phân tích tới Gemini AI.",
+    }
 
 
 @router.get(
@@ -324,6 +407,8 @@ def get_recommendations_for_device(
             "weather": snap_weather,
             "telemetry": snap.get("telemetry"),
             "ai_evaluation": ai_eval_payload,
+            "gemini_meta": snap.get("gemini_meta"),
+            "gemini_evaluation": snap.get("gemini_evaluation"),
         }
 
     # Read-only fallback nếu chưa có snapshot nào trong DB
@@ -364,4 +449,6 @@ def get_recommendations_for_device(
         "weather": computed["weather"],
         "telemetry": computed["telemetry"],
         "ai_evaluation": computed["ai_evaluation"],
+        "gemini_meta": None,
+        "gemini_evaluation": None,
     }

@@ -94,6 +94,34 @@ class Settings:
     OTP_MAX_ATTEMPTS: int = int(os.getenv("OTP_MAX_ATTEMPTS", "").strip() or "5")
     OTP_MAX_SENDS_PER_HOUR: int = int(os.getenv("OTP_MAX_SENDS_PER_HOUR", "").strip() or "5")
 
+    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
+    GEMINI_MODEL: str = (
+        os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
+        or "gemini-3-flash-preview"
+    )
+    GEMINI_FALLBACK_MODEL: str = (
+        os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash").strip()
+        or "gemini-2.5-flash"
+    )
+    _GEMINI_ENABLED_RAW: str = os.getenv("GEMINI_AI_ENABLED", "").strip().lower()
+    GEMINI_AI_ENABLED: Optional[bool] = (
+        None
+        if _GEMINI_ENABLED_RAW == ""
+        else _GEMINI_ENABLED_RAW in ("1", "true", "yes", "on")
+    )
+    GEMINI_TIMEOUT_SECONDS: float = float(
+        os.getenv("GEMINI_TIMEOUT_SECONDS", "").strip() or "20"
+    )
+    GEMINI_RETRY_COOLDOWN_SECONDS: int = int(
+        os.getenv("GEMINI_RETRY_COOLDOWN_SECONDS", "").strip() or "15"
+    )
+
+    @property
+    def gemini_ai_enabled(self) -> bool:
+        if self.GEMINI_AI_ENABLED is False:
+            return False
+        return bool(self.GEMINI_API_KEY)
+
     @property
     def email_otp_enabled(self) -> bool:
         return bool(self.SMTP_USERNAME and self.SMTP_PASSWORD)

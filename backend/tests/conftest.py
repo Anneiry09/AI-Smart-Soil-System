@@ -66,6 +66,7 @@ if not os.environ.get("JWT_SECRET_KEY", "").strip():
     os.environ["JWT_SECRET_KEY"] = "pytest-smart-soil-jwt-secret-key-32bytes!"
 os.environ["ADMIN_SEED_EMAIL"] = ""
 os.environ["ADMIN_SEED_PASSWORD"] = ""
+os.environ["GEMINI_AI_ENABLED"] = "false"
 
 from app.core.config import settings  # noqa: E402
 from app.core.database import Base, engine as app_engine, get_db  # noqa: E402

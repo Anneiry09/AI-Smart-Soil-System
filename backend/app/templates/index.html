@@ -663,6 +663,46 @@
 
         <!-- Tầng 1: Điểm sức khỏe AI & Đặc tính đất -->
         <section id="ai-diagnostic-container">
+          <!-- Bộ chọn nguồn phân tích AI (AI Nội bộ | Gemini AI | So sánh 2 bên) -->
+          <div class="surface-card ai-provider-bar" id="ai-provider-switcher">
+            <div class="ai-provider-tabs" role="tablist" aria-label="Chọn nguồn phân tích AI">
+              <button type="button" class="ai-provider-btn is-active" data-ai-provider="internal" role="tab" aria-selected="true">
+                <i class="fa-solid fa-microchip" aria-hidden="true"></i>
+                <span>AI Nội bộ</span>
+              </button>
+              <button type="button" class="ai-provider-btn" data-ai-provider="gemini" role="tab" aria-selected="false">
+                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                <span>Gemini AI</span>
+                <span class="ai-provider-dot" id="ai-gemini-dot" hidden></span>
+              </button>
+              <button type="button" class="ai-provider-btn" data-ai-provider="compare" role="tab" aria-selected="false">
+                <i class="fa-solid fa-code-compare" aria-hidden="true"></i>
+                <span>So sánh 2 bên</span>
+              </button>
+            </div>
+            <div class="ai-provider-status-wrap" id="ai-gemini-status-bar">
+              <span class="metric-badge badge-neutral" id="ai-gemini-status-pill">Gemini AI: Chưa có dữ liệu</span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-retry-gemini" hidden>
+                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                <span>Phân tích bằng Gemini</span>
+              </button>
+            </div>
+          </div>
+
+          <article class="surface-card ai-gemini-placeholder" id="ai-gemini-placeholder" hidden>
+            <div class="ai-gemini-placeholder-head">
+              <i class="fa-solid fa-wand-magic-sparkles" id="ai-gemini-placeholder-icon" aria-hidden="true"></i>
+              <strong id="ai-gemini-placeholder-title">Chưa có kết quả từ Gemini AI</strong>
+            </div>
+            <p id="ai-gemini-placeholder-text">Bản ghi này chưa được Gemini AI phân tích.</p>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-placeholder-retry-gemini" hidden>
+              <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+              <span>Phân tích bằng Gemini</span>
+            </button>
+          </article>
+
+          <section id="ai-compare-section" class="ai-compare-section" hidden></section>
+
           <div class="hero-grid" id="ai-diag-body">
             <article class="surface-card ai-overview-card">
               <div class="ai-overview-top">

@@ -8,11 +8,15 @@ from sqlalchemy import desc, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.modules.auth.models import User
 from app.modules.farms.boundary_service import auto_rebuild_zone_boundary_if_unlocked
 from app.modules.farms.models import Device, Farm, Zone
 from app.modules.farms.seasons_service import resolve_season_id_for_timestamp
-from app.modules.recommendations.service import evaluate_and_persist_single_record_ai_in_session
+from app.modules.recommendations.service import (
+    evaluate_and_persist_single_record_ai_in_session,
+    run_sequential_gemini_evaluations,
+)
 from app.modules.soil_ai.models import AIEvaluation
 from app.modules.telemetry.control_service import (
     MAX_AUTO_GPS_ACCURACY_M,
@@ -124,6 +128,7 @@ def _sync_single_offline_batch(
     item: OfflineBatchSyncItem,
     current_user: User,
     weather_cache: Optional[Dict[Tuple[float, float], Dict[str, Any]]] = None,
+    gemini_eval_ids: Optional[List[int]] = None,
 ) -> OfflineSyncItemResult:
     now = datetime.now(timezone.utc)
     batch_uuid = item.client_batch_uuid
@@ -394,6 +399,8 @@ def _sync_single_offline_batch(
                     weather_cache=weather_cache,
                 )
                 ai_score, ai_code, ai_title = _extract_ai_sync_fields(eval_row)
+                if eval_row is not None and gemini_eval_ids is not None:
+                    gemini_eval_ids.append(eval_row.id)
             except Exception as ai_exc:
                 logger.warning(
                     "Synchronous offline AI evaluation failed for telemetry %s (batch %s already committed): %s",
@@ -448,12 +455,12 @@ def sync_offline_batches(
     background_tasks: BackgroundTasks,
 ) -> OfflineSyncResponse:
     """Đồng bộ idempotent danh sách lô đo BLE offline theo đúng thứ tự thời gian đo và chấm AI ngay."""
-    _ = background_tasks
     indexed = list(enumerate(payload.batches))
     indexed.sort(key=lambda pair: (_normalize_utc(pair[1].measured_at), pair[0]))
 
     results_by_idx: List[Optional[OfflineSyncItemResult]] = [None] * len(payload.batches)
     weather_cache: Dict[Tuple[float, float], Dict[str, Any]] = {}
+    gemini_eval_ids: List[int] = []
 
     for orig_idx, item in indexed:
         results_by_idx[orig_idx] = _sync_single_offline_batch(
@@ -461,6 +468,14 @@ def sync_offline_batches(
             item,
             current_user,
             weather_cache=weather_cache,
+            gemini_eval_ids=gemini_eval_ids,
+        )
+
+    if settings.gemini_ai_enabled and gemini_eval_ids:
+        background_tasks.add_task(
+            run_sequential_gemini_evaluations,
+            list(gemini_eval_ids),
+            db.get_bind(),
         )
 
     ordered_results: List[OfflineSyncItemResult] = [r for r in results_by_idx if r is not None]

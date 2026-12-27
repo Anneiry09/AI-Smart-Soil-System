@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../models/ai_recommendation.dart';
 import '../models/offline_models.dart';
 
 /// Lưu trữ cache và hàng đợi đo offline dạng JSON nguyên tử, tách riêng theo `userId`.
@@ -226,25 +227,52 @@ class OfflineLocalStore {
 
   String _prefsFileName(int userId) => 'user_ui_prefs_u$userId.json';
 
+  Future<Map<String, dynamic>> _readPrefsUnlocked(int userId) async {
+    final raw = await _readRawText(_prefsFileName(userId));
+    if (raw == null || raw.trim().isEmpty) return <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return <String, dynamic>{};
+  }
+
   Future<void> saveSelectedZoneId(int userId, int? zoneId) {
     final key = _prefsFileName(userId);
     return _synchronized(key, () async {
-      await _atomicWriteJson(key, {'selected_zone_id': zoneId});
+      final prefs = await _readPrefsUnlocked(userId);
+      prefs['selected_zone_id'] = zoneId;
+      await _atomicWriteJson(key, prefs);
     });
   }
 
   Future<int?> loadSelectedZoneId(int userId) {
     final key = _prefsFileName(userId);
     return _synchronized(key, () async {
-      final raw = await _readRawText(key);
-      if (raw == null || raw.trim().isEmpty) return null;
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is Map && decoded['selected_zone_id'] is num) {
-          return (decoded['selected_zone_id'] as num).toInt();
-        }
-      } catch (_) {}
+      final prefs = await _readPrefsUnlocked(userId);
+      if (prefs['selected_zone_id'] is num) {
+        return (prefs['selected_zone_id'] as num).toInt();
+      }
       return null;
+    });
+  }
+
+  Future<void> saveAiProviderMode(int userId, AiProviderMode mode) {
+    final key = _prefsFileName(userId);
+    return _synchronized(key, () async {
+      final prefs = await _readPrefsUnlocked(userId);
+      prefs['ai_provider_mode'] = mode.wireValue;
+      await _atomicWriteJson(key, prefs);
+    });
+  }
+
+  Future<AiProviderMode> loadAiProviderMode(int userId) {
+    final key = _prefsFileName(userId);
+    return _synchronized(key, () async {
+      final prefs = await _readPrefsUnlocked(userId);
+      return AiProviderMode.fromWireValue(prefs['ai_provider_mode']?.toString());
     });
   }
 }

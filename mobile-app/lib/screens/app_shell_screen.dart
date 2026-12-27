@@ -104,6 +104,11 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   bool _isStopDialogOpen = false;
   String _defaultEnvironmentLabel = 'Đất trồng thực tế';
   AiRecommendation? _aiRecommendation;
+  AiProviderMode _aiProviderMode = AiProviderMode.internal;
+  bool _isRetryingGemini = false;
+  Timer? _geminiPollTimer;
+  int _geminiPollAttempts = 0;
+  static const int _maxGeminiPollAttempts = 8;
   WifiOverview? _wifiOverview;
   bool _isWifiBusy = false;
   bool _isLoading = false;
@@ -271,7 +276,105 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     }
     _autoRefreshTimer?.cancel();
     _autoRefreshTimer = null;
+    _cancelGeminiPolling();
     super.dispose();
+  }
+
+  void _cancelGeminiPolling() {
+    _geminiPollTimer?.cancel();
+    _geminiPollTimer = null;
+    _geminiPollAttempts = 0;
+  }
+
+  void _syncGeminiPollingFor(AiRecommendation? rec) {
+    if (!widget.enableAutoFetch || _isOfflineMode) {
+      _cancelGeminiPolling();
+      return;
+    }
+    if (rec?.geminiMeta?.isPending != true) {
+      _cancelGeminiPolling();
+      return;
+    }
+    if (_geminiPollTimer != null) return;
+    _geminiPollAttempts = 0;
+    _geminiPollTimer = Timer.periodic(const Duration(milliseconds: 2500), (timer) {
+      if (!mounted) {
+        _cancelGeminiPolling();
+        return;
+      }
+      _geminiPollAttempts++;
+      if (_geminiPollAttempts > _maxGeminiPollAttempts) {
+        _cancelGeminiPolling();
+        return;
+      }
+      unawaited(_pollGeminiRecommendationOnce());
+    });
+  }
+
+  Future<void> _pollGeminiRecommendationOnce() async {
+    final devId = _activeDeviceId;
+    if (devId == null || devId.isEmpty || !mounted) {
+      _cancelGeminiPolling();
+      return;
+    }
+    try {
+      final refreshed = await ApiService.fetchAiRecommendation(
+        deviceId: devId,
+        zoneId: _selectedZoneId,
+      );
+      if (!mounted || refreshed == null) return;
+      setState(() {
+        _aiRecommendation = refreshed;
+      });
+      if (refreshed.geminiMeta?.isPending != true) {
+        _cancelGeminiPolling();
+      }
+    } catch (_) {
+      // Giữ lịch poll tới hết số lượt tối đa
+    }
+  }
+
+  void _handleAiProviderModeChanged(AiProviderMode mode) {
+    if (_aiProviderMode == mode) return;
+    setState(() {
+      _aiProviderMode = mode;
+    });
+    final user = widget.currentUser;
+    if (user != null) {
+      unawaited(_offlineStore.saveAiProviderMode(user.id, mode));
+    }
+  }
+
+  Future<void> _handleRetryGeminiAnalysis() async {
+    final evalId = _aiRecommendation?.evaluationId;
+    if (evalId == null || _isRetryingGemini) return;
+    setState(() {
+      _isRetryingGemini = true;
+    });
+    try {
+      final meta = await ApiService.triggerGeminiAnalysis(evalId);
+      if (!mounted) return;
+      setState(() {
+        _isRetryingGemini = false;
+        if (_aiRecommendation != null) {
+          _aiRecommendation = _aiRecommendation!.copyWithGemini(
+            geminiMeta: meta ?? const GeminiMeta(status: 'PENDING'),
+          );
+        }
+      });
+      _cancelGeminiPolling();
+      _syncGeminiPollingFor(_aiRecommendation);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isRetryingGemini = false;
+      });
+      AppToast.show(
+        context,
+        ApiService.friendlyErrorMessage(e),
+        tone: AppToastTone.error,
+      );
+    }
   }
 
   void _onSyncStateChanged() {
@@ -309,9 +412,11 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       final cache = await _offlineStore.loadCache(userId);
       final queue = await _offlineStore.loadQueue(userId);
       final savedZoneId = await _offlineStore.loadSelectedZoneId(userId);
+      final savedAiMode = await _offlineStore.loadAiProviderMode(userId);
       if (!mounted) return;
       setState(() {
         _offlineQueue = queue;
+        _aiProviderMode = savedAiMode;
         if (cache != null) {
           if (_ownedDevices.isEmpty && cache.ownedDevices.isNotEmpty) {
             _ownedDevices = List<OwnedDevice>.from(cache.ownedDevices);
@@ -1399,6 +1504,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _isLoading = false;
           _errorMessage = null;
         });
+        _syncGeminiPollingFor(_aiRecommendation);
 
         if (anyNetworkSuccess) {
           unawaited(
@@ -2122,6 +2228,12 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                   isOfflineMode: _isOfflineMode,
                   onOpenOfflineQueue: _openOfflineQueue,
                   activeZone: _activeZone,
+                  aiProviderMode: _aiProviderMode,
+                  onAiProviderModeChanged: _handleAiProviderModeChanged,
+                  onRetryGeminiAnalysis: _aiRecommendation?.evaluationId != null
+                      ? _handleRetryGeminiAnalysis
+                      : null,
+                  isRetryingGemini: _isRetryingGemini,
                   onManageSeasons: _activeZone == null || _isOfflineMode
                       ? null
                       : () async {

@@ -7,7 +7,9 @@ import '../models/zone_map_summary.dart';
 import '../theme/app_theme.dart';
 import '../utils/farmer_labels.dart';
 import '../utils/offline_soil_preview.dart';
+import '../widgets/ai_comparison_card.dart';
 import '../widgets/ai_diagnosis_card.dart';
+import '../widgets/ai_provider_switcher.dart';
 import '../widgets/stage_soil_analysis_card.dart';
 
 class OverviewTab extends StatelessWidget {
@@ -29,6 +31,10 @@ class OverviewTab extends StatelessWidget {
   final VoidCallback? onEditZoneCrop;
   final VoidCallback? onManageSeasons;
   final ValueChanged<String>? onQuickTransitionStage;
+  final AiProviderMode aiProviderMode;
+  final ValueChanged<AiProviderMode>? onAiProviderModeChanged;
+  final VoidCallback? onRetryGeminiAnalysis;
+  final bool isRetryingGemini;
 
   const OverviewTab({
     super.key,
@@ -50,6 +56,10 @@ class OverviewTab extends StatelessWidget {
     this.onEditZoneCrop,
     this.onManageSeasons,
     this.onQuickTransitionStage,
+    this.aiProviderMode = AiProviderMode.internal,
+    this.onAiProviderModeChanged,
+    this.onRetryGeminiAnalysis,
+    this.isRetryingGemini = false,
   });
 
   Widget _buildOfflinePreviewCard(OfflineBatchRecord batch) {
@@ -298,6 +308,13 @@ class OverviewTab extends StatelessWidget {
 
     final data = latestData!;
     final ai = aiRecommendation;
+    final AiRecommendation? displayedAi = (ai != null && !ai.isHardwareError)
+        ? (aiProviderMode == AiProviderMode.gemini ? ai.geminiRecommendation : ai)
+        : ai;
+    final bool isCompareMode =
+        ai != null && !ai.isHardwareError && aiProviderMode == AiProviderMode.compare;
+    final bool isGeminiMode =
+        ai != null && !ai.isHardwareError && aiProviderMode == AiProviderMode.gemini;
     final timeFormat = DateFormat('HH:mm:ss dd/MM');
 
     return RefreshIndicator(
@@ -456,103 +473,162 @@ class OverviewTab extends StatelessWidget {
           ),
           const SizedBox(height: 14),
 
-          // Thẻ đánh giá AI riêng cho loại cây đang trồng của lô (nếu lô đã gắn cây)
+          // Thanh chuyển đổi 3 chế độ AI (AI Nội bộ | Gemini AI | So sánh)
           if (ai != null &&
               !ai.isHardwareError &&
-              ai.stageSoilAnalysis != null) ...[
-            StageSoilAnalysisCard(
-              analysis: ai.stageSoilAnalysis!,
-              activeSeason: ai.activeSeason ?? activeZone?.activeSeason,
-              hydraulics: ai.soilHydraulics,
-              onManageSeason: onManageSeasons,
-              onQuickTransitionStage: onQuickTransitionStage,
+              onAiProviderModeChanged != null) ...[
+            AiProviderSwitcher(
+              selectedMode: aiProviderMode,
+              geminiMeta: ai.geminiMeta,
+              onChanged: onAiProviderModeChanged!,
             ),
-            const SizedBox(height: 14),
-          ] else if (ai != null &&
-              !ai.isHardwareError &&
-              activeZone != null &&
-              activeZone!.cropType != null &&
-              onManageSeasons != null) ...[
-            SurfaceCard(
-              padding: const EdgeInsets.all(12),
-              accentBorderLeft: AppColors.botanical,
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Thiết lập vụ mùa & giai đoạn sinh trưởng để AI chấm độ ẩm theo FC/WP và gợi ý chăm sóc sát thực tế hơn.',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: AppColors.inkSecondary,
-                        height: 1.35,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  TextButton(
-                    onPressed: onManageSeasons,
-                    child: const Text('Mở vụ'),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-          ],
-          if (ai != null &&
-              !ai.isHardwareError &&
-              ai.targetCropEvaluation != null) ...[
-            _TargetCropAiCard(
-              evaluation: ai.targetCropEvaluation!,
-              onChangeCrop: onEditZoneCrop,
-            ),
-            const SizedBox(height: 14),
-          ] else if (ai != null &&
-              !ai.isHardwareError &&
-              activeZone != null &&
-              activeZone!.cropType == null) ...[
-            SurfaceCard(
-              padding: const EdgeInsets.all(14),
-              accentBorderLeft: AppColors.water,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Đất trống — AI gợi ý cây phù hợp',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.infoInk,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Lô này chưa gắn loại cây trồng. Xem gợi ý cây phù hợp ở phần AI bên dưới hoặc gắn loại cây bạn định trồng.',
-                    style: TextStyle(
-                      fontSize: 13,
-                      height: 1.35,
-                      color: AppColors.inkSecondary,
-                    ),
-                  ),
-                  if (onEditZoneCrop != null) ...[
-                    const SizedBox(height: 10),
-                    OutlinedButton(
-                      onPressed: onEditZoneCrop,
-                      child: const Text('Gắn loại cây cho lô này'),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
           ],
 
-          // Tầng 1: Điểm sức khỏe AI & Hồ sơ đất (hoặc cảnh báo lỗi RS485)
-          if (ai != null) ...[
-            if (ai.isHardwareError)
-              AiHardwareErrorBox(recommendation: ai)
-            else
-              AiHeroSummaryCard(recommendation: ai),
+          if (isCompareMode) ...[
+            AiComparisonCard(
+              internalAi: ai,
+              geminiMeta: ai.geminiMeta,
+              onRetryGemini: onRetryGeminiAnalysis,
+              isRetryingGemini: isRetryingGemini,
+              isOfflineMode: isOfflineMode,
+            ),
             const SizedBox(height: 18),
+          ] else if (isGeminiMode && displayedAi == null) ...[
+            GeminiStatusPlaceholderCard(
+              geminiMeta: ai.geminiMeta,
+              onRetryGemini: onRetryGeminiAnalysis,
+              isRetryingGemini: isRetryingGemini,
+              isOfflineMode: isOfflineMode,
+            ),
+            const SizedBox(height: 18),
+          ] else ...[
+            if (isGeminiMode && ai.geminiMeta != null) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Row(
+                  children: [
+                    StatusPill(
+                      label:
+                          'Nguồn: Gemini AI (${ai.geminiMeta!.model ?? 'Gemini'})',
+                      tone: StatusTone.info,
+                      showDot: true,
+                    ),
+                    const Spacer(),
+                    if (onRetryGeminiAnalysis != null && !isOfflineMode)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        onPressed:
+                            isRetryingGemini ? null : onRetryGeminiAnalysis,
+                        child: const Text('Phân tích lại'),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+            // Thẻ đánh giá AI riêng cho loại cây đang trồng của lô (nếu lô đã gắn cây)
+            if (displayedAi != null &&
+                !displayedAi.isHardwareError &&
+                displayedAi.stageSoilAnalysis != null) ...[
+              StageSoilAnalysisCard(
+                analysis: displayedAi.stageSoilAnalysis!,
+                activeSeason: displayedAi.activeSeason ?? activeZone?.activeSeason,
+                hydraulics: displayedAi.soilHydraulics ?? ai?.soilHydraulics,
+                onManageSeason: onManageSeasons,
+                onQuickTransitionStage: onQuickTransitionStage,
+              ),
+              const SizedBox(height: 14),
+            ] else if (displayedAi != null &&
+                !displayedAi.isHardwareError &&
+                !isGeminiMode &&
+                activeZone != null &&
+                activeZone!.cropType != null &&
+                onManageSeasons != null) ...[
+              SurfaceCard(
+                padding: const EdgeInsets.all(12),
+                accentBorderLeft: AppColors.botanical,
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Thiết lập vụ mùa & giai đoạn sinh trưởng để AI chấm độ ẩm theo FC/WP và gợi ý chăm sóc sát thực tế hơn.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: AppColors.inkSecondary,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: onManageSeasons,
+                      child: const Text('Mở vụ'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (displayedAi != null &&
+                !displayedAi.isHardwareError &&
+                displayedAi.targetCropEvaluation != null) ...[
+              _TargetCropAiCard(
+                evaluation: displayedAi.targetCropEvaluation!,
+                onChangeCrop: onEditZoneCrop,
+              ),
+              const SizedBox(height: 14),
+            ] else if (displayedAi != null &&
+                !displayedAi.isHardwareError &&
+                !isGeminiMode &&
+                activeZone != null &&
+                activeZone!.cropType == null) ...[
+              SurfaceCard(
+                padding: const EdgeInsets.all(14),
+                accentBorderLeft: AppColors.water,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Đất trống — AI gợi ý cây phù hợp',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.infoInk,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Lô này chưa gắn loại cây trồng. Xem gợi ý cây phù hợp ở phần AI bên dưới hoặc gắn loại cây bạn định trồng.',
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.35,
+                        color: AppColors.inkSecondary,
+                      ),
+                    ),
+                    if (onEditZoneCrop != null) ...[
+                      const SizedBox(height: 10),
+                      OutlinedButton(
+                        onPressed: onEditZoneCrop,
+                        child: const Text('Gắn loại cây cho lô này'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+
+            // Tầng 1: Điểm sức khỏe AI & Hồ sơ đất (hoặc cảnh báo lỗi RS485)
+            if (displayedAi != null) ...[
+              if (displayedAi.isHardwareError)
+                AiHardwareErrorBox(recommendation: displayedAi)
+              else
+                AiHeroSummaryCard(recommendation: displayedAi),
+              const SizedBox(height: 18),
+            ],
           ],
 
           // Tầng 2: 7 Chỉ số thổ nhưỡng chia 2 cụm cân đối
@@ -672,17 +748,17 @@ class OverviewTab extends StatelessWidget {
             ),
           ),
 
-          // Tầng 3 & 4: Phác đồ ưu tiên, Top 3 cây & 4 Trụ cột thu gọn (ẩn khi lỗi RS485)
-          if (ai != null && !ai.isHardwareError) ...[
+          // Tầng 3 & 4: Phác đồ ưu tiên, Top 3 cây & 4 Trụ cột thu gọn (ẩn khi lỗi RS485 hoặc đang ở chế độ So sánh)
+          if (!isCompareMode && displayedAi != null && !displayedAi.isHardwareError) ...[
             const SizedBox(height: 18),
             AiActionAndCropsSection(
-              recommendation: ai,
+              recommendation: displayedAi,
               completedStepKeys: completedActionKeys,
               onToggleStep: onToggleActionStep,
             ),
-            if (ai.pillars.isNotEmpty) ...[
+            if (displayedAi.pillars.isNotEmpty) ...[
               const SizedBox(height: 14),
-              AiPillarsExpansionCard(pillars: ai.pillars),
+              AiPillarsExpansionCard(pillars: displayedAi.pillars),
             ],
           ],
         ],

@@ -1,12 +1,14 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, FiniteFloat, field_validator
 
+from app.core.config import settings
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
 from app.modules.soil_ai.evaluator import SoilAIEvaluator
+from app.modules.soil_ai.gemini_client import GeminiSoilAnalyzer, GeminiSoilInput
 from app.modules.soil_ai.stage_agronomy import (
     CANONICAL_GROWTH_STAGES,
     StageAgronomyAnalyzer,
@@ -69,6 +71,10 @@ class SoilEvaluationRequest(BaseModel):
         None,
         max_length=60,
         description="Ghi đè loại đất thực địa tùy chọn (vd: sand, loamy_sand, sandy_loam, loam, red_basalt, alluvial_clay, acid_sulfate hoặc tiếng Việt tương đương)",
+    )
+    include_gemini: bool = Field(
+        False,
+        description="Bật true để chạy song song phân tích độc lập từ Gemini AI (mặc định false để giữ độ trễ ~15 ms)",
     )
 
     @field_validator("planting_year")
@@ -152,6 +158,71 @@ def evaluate_soil(
         npk_is_lab_verified=payload.npk_is_lab_verified,
         soil_texture_override=payload.soil_texture_override,
     )
+
+    if payload.include_gemini and not result.get("is_hardware_error"):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if not settings.gemini_ai_enabled:
+            result["gemini_meta"] = {
+                "status": "DISABLED",
+                "model": None,
+                "updated_at": now_iso,
+                "latency_ms": None,
+                "error": "Gemini AI hiện chưa được bật trên máy chủ.",
+            }
+            result["gemini_evaluation"] = None
+        else:
+            stage_analyzer = StageAgronomyAnalyzer.get_instance()
+            crop_meta = (
+                stage_analyzer.crops.get(payload.target_crop_id)
+                if payload.target_crop_id
+                else None
+            )
+            stage_meta = (
+                stage_analyzer.stage_catalog.get(normalized_stage)
+                if normalized_stage
+                else None
+            )
+            weather_dict = (
+                {
+                    "temperature": payload.temperature,
+                    "humidity": payload.humidity,
+                    "rainfall": payload.rainfall,
+                }
+                if (payload.humidity is not None or payload.rainfall is not None)
+                else None
+            )
+            g_inp = GeminiSoilInput(
+                moisture=payload.moisture,
+                temperature=payload.temperature,
+                ec=payload.ec,
+                ph=payload.ph,
+                nitrogen=payload.nitrogen,
+                phosphorus=payload.phosphorus,
+                potassium=payload.potassium,
+                npk_is_lab_verified=payload.npk_is_lab_verified,
+                latitude=payload.latitude,
+                longitude=payload.longitude,
+                weather=weather_dict,
+                target_crop_id=payload.target_crop_id,
+                target_crop_vi=crop_meta.get("name_vi") if isinstance(crop_meta, dict) else None,
+                growth_stage=normalized_stage,
+                growth_stage_vi=stage_meta.get("label_vi") if isinstance(stage_meta, dict) else None,
+                days_since_planting=payload.days_since_planting,
+                planting_year=payload.planting_year,
+                soil_texture_override=payload.soil_texture_override,
+                sample_count=len(raw_samples_dicts) if raw_samples_dicts else 1,
+                measured_at=now_iso,
+            )
+            outcome = GeminiSoilAnalyzer.from_settings().analyze(g_inp)
+            result["gemini_meta"] = {
+                "status": "COMPLETED" if outcome.ok else "FAILED",
+                "model": outcome.model_used,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "latency_ms": outcome.latency_ms,
+                "error": outcome.error_message,
+            }
+            result["gemini_evaluation"] = outcome.evaluation if outcome.ok else None
+
     return result
 
 
