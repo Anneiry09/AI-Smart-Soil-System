@@ -71,8 +71,11 @@ class SoilMapScreen extends StatefulWidget {
   final bool autoLoadOnInit;
   final bool enableTileLayer;
   final int refreshToken;
+  final int? requestedSubTab;
+  final int subTabRequestToken;
   final int? selectedZoneId;
   final ValueChanged<int?>? onZoneChanged;
+  final ValueChanged<List<FarmZoneItem>>? onZonesUpdated;
   final bool isTabVisible;
   final LatLng? initialUserLocation;
   final double? initialUserAccuracyM;
@@ -91,8 +94,11 @@ class SoilMapScreen extends StatefulWidget {
     this.autoLoadOnInit = true,
     this.enableTileLayer = true,
     this.refreshToken = 0,
+    this.requestedSubTab,
+    this.subTabRequestToken = 0,
     this.selectedZoneId,
     this.onZoneChanged,
+    this.onZonesUpdated,
     this.isTabVisible = true,
     this.initialUserLocation,
     this.initialUserAccuracyM,
@@ -258,6 +264,9 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   void initState() {
     super.initState();
     _selectedZoneId = widget.selectedZoneId;
+    if (widget.requestedSubTab == 0 || widget.requestedSubTab == 1) {
+      _activeSubTab = widget.requestedSubTab!;
+    }
     if (widget.cachedZones.isNotEmpty) {
       _zones = List<FarmZoneItem>.from(widget.cachedZones);
     }
@@ -400,8 +409,15 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         !widget.isOfflineMode) {
       _detectedNetworkOffline = false;
     }
+    if (widget.subTabRequestToken != oldWidget.subTabRequestToken &&
+        (widget.requestedSubTab == 0 || widget.requestedSubTab == 1)) {
+      _activeSubTab = widget.requestedSubTab!;
+      _showUnlocatedView = false;
+    }
     if (widget.cachedZones.isNotEmpty &&
-        (_zones.isEmpty || _effectiveOfflineMode)) {
+        (_zones.isEmpty ||
+            _effectiveOfflineMode ||
+            !identical(widget.cachedZones, oldWidget.cachedZones))) {
       _zones = List<FarmZoneItem>.from(widget.cachedZones);
     }
     final zoneChangedFromParent =
@@ -450,6 +466,7 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           _zones = zones;
           _selectedZoneId = zoneId;
         });
+        widget.onZonesUpdated?.call(List<FarmZoneItem>.unmodifiable(zones));
       }
       await _refreshSurveyAndBatches(recenterIfAvailable: true);
     } catch (e) {
@@ -520,10 +537,17 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
         if (survey.sampleCount < 8 && _useConcave) {
           _useConcave = false;
         }
-        if (recenterIfAvailable && survey.points.isNotEmpty) {
-          final first = survey.points.first;
-          _mapCenter = LatLng(first.lat, first.lon);
-          moveTarget = _mapCenter;
+        if (recenterIfAvailable) {
+          if (survey.points.isNotEmpty) {
+            final first = survey.points.first;
+            _mapCenter = LatLng(first.lat, first.lon);
+            moveTarget = _mapCenter;
+          } else if (!_viewAllZones &&
+              _selectedZoneId != null &&
+              _userLocation != null) {
+            _mapCenter = _userLocation!;
+            moveTarget = _userLocation;
+          }
         }
         _isLoadingMap = false;
       });
@@ -892,7 +916,15 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     try {
       final created = await ApiService.createQuickZone(name);
       if (!mounted) return;
-      setState(() => _selectedZoneId = created.id);
+      final nextZones = [
+        ..._activeZones.where((z) => z.id != created.id),
+        created,
+      ];
+      setState(() {
+        _zones = nextZones;
+        _selectedZoneId = created.id;
+      });
+      widget.onZonesUpdated?.call(List<FarmZoneItem>.unmodifiable(nextZones));
       widget.onZoneChanged?.call(created.id);
       await _loadZonesAndMap();
       _showSnack('Đã tạo khu vực «${created.name}».');
@@ -2608,12 +2640,14 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   }
 
   Widget _buildFloatingSurface({
+    Key? key,
     required Widget child,
     double radius = 14,
     Color? color,
     Color? borderColor,
   }) {
     return Container(
+      key: key,
       decoration: BoxDecoration(
         color: color ?? const Color(0xF5FAFCFB),
         borderRadius: BorderRadius.circular(radius),
@@ -3165,11 +3199,12 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   }
 
   String _currentMapScopeLabel() {
+    final zones = _activeZones;
     if (_viewAllZones) {
-      final count = _zones.length;
+      final count = zones.length;
       return count > 0 ? 'Tất cả các lô ($count)' : 'Tất cả các lô';
     }
-    for (final z in _zones) {
+    for (final z in zones) {
       if (z.id == _selectedZoneId) {
         return z.name;
       }
@@ -3177,7 +3212,17 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     return 'Tất cả các lô';
   }
 
+  FarmZoneItem? _findSelectedZoneItem() {
+    final zid = _selectedZoneId;
+    if (zid == null) return null;
+    for (final z in _activeZones) {
+      if (z.id == zid) return z;
+    }
+    return null;
+  }
+
   void _showZoneScopeSheet() {
+    final zones = _activeZones;
     showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
@@ -3238,8 +3283,8 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _zones.isNotEmpty
-                              ? 'Tất cả các lô (${_zones.length} lô)'
+                          zones.isNotEmpty
+                              ? 'Tất cả các lô (${zones.length} lô)'
                               : 'Tất cả các lô',
                           style: const TextStyle(
                             fontSize: 14.5,
@@ -3260,15 +3305,15 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                   ),
                 ),
               ),
-              if (_zones.isNotEmpty) ...[
+              if (zones.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Flexible(
                   child: ListView.separated(
                     shrinkWrap: true,
-                    itemCount: _zones.length,
+                    itemCount: zones.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (_, idx) {
-                      final z = _zones[idx];
+                      final z = zones[idx];
                       final selected = !_viewAllZones && _selectedZoneId == z.id;
                       return Material(
                         color: selected ? AppColors.optimalBg : AppColors.surface,
@@ -3960,6 +4005,19 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
             child: _buildOutlierBanner(outlierIds.length),
           ),
 
+        // Gợi ý gọn khi chọn 1 lô cụ thể chưa có điểm đo nào
+        if (!_viewAllZones &&
+            _selectedZoneId != null &&
+            !_isLoadingMap &&
+            sampleCount == 0 &&
+            pendingBatches.isEmpty)
+          Positioned(
+            top: outlierIds.isNotEmpty ? 122 : 62,
+            left: 10,
+            right: 64,
+            child: _buildEmptyZoneBanner(_findSelectedZoneItem()),
+          ),
+
         // Cụm 3 nút công cụ gọn dọc mép phải (Lớp nền, Toàn vườn, Vị trí tôi)
         Positioned(
           right: 10,
@@ -4129,6 +4187,42 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildEmptyZoneBanner(FarmZoneItem? zone) {
+    final zoneLabel = zone != null ? 'Lô «${zone.name}»' : 'Lô này';
+    return _buildFloatingSurface(
+      key: const Key('map-empty-zone-banner'),
+      radius: 12,
+      color: const Color(0xFAEEF7F1),
+      borderColor: AppColors.botanical,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.place_outlined,
+              size: 18,
+              color: AppColors.botanical,
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                '$zoneLabel chưa có điểm đo — bấm nút Đo ở giữa để ghi điểm đầu tiên.',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12.8,
+                  height: 1.3,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.inkPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -4379,10 +4473,15 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
       isOfflineMode: _effectiveOfflineMode,
     );
     if (created != null && mounted) {
+      final nextZones = [
+        ..._activeZones.where((z) => z.id != created.id),
+        created,
+      ];
       setState(() {
-        _zones = [..._zones.where((z) => z.id != created.id), created];
+        _zones = nextZones;
         _selectedZoneId = created.id;
       });
+      widget.onZonesUpdated?.call(List<FarmZoneItem>.unmodifiable(nextZones));
       widget.onZoneChanged?.call(created.id);
       widget.onZonesChanged?.call();
       await _loadZonesAndMap();
@@ -4399,9 +4498,13 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
   Future<void> _handleEditZoneFromCard(FarmZoneItem zone) async {
     final updated = await showEditZoneCropSheet(context, zone: zone);
     if (updated != null && mounted) {
+      final nextZones = _activeZones
+          .map((z) => z.id == updated.id ? updated : z)
+          .toList();
       setState(() {
-        _zones = _zones.map((z) => z.id == updated.id ? updated : z).toList();
+        _zones = nextZones;
       });
+      widget.onZonesUpdated?.call(List<FarmZoneItem>.unmodifiable(nextZones));
       widget.onZonesChanged?.call();
       await _loadZonesAndMap();
       if (mounted) {
@@ -4452,12 +4555,14 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
     try {
       await ApiService.deleteZone(zone.id);
       if (!mounted) return;
+      final nextZones = _activeZones.where((z) => z.id != zone.id).toList();
       setState(() {
-        _zones = _zones.where((z) => z.id != zone.id).toList();
+        _zones = nextZones;
         if (_selectedZoneId == zone.id) {
-          _selectedZoneId = _zones.isNotEmpty ? _zones.first.id : null;
+          _selectedZoneId = nextZones.isNotEmpty ? nextZones.first.id : null;
         }
       });
+      widget.onZonesUpdated?.call(List<FarmZoneItem>.unmodifiable(nextZones));
       widget.onZoneDeleted?.call(zone.id);
       widget.onZonesChanged?.call();
       await _loadZonesAndMap();
@@ -4624,7 +4729,11 @@ class _SoilMapScreenState extends State<SoilMapScreen> {
                                 _activeSubTab = 0;
                               });
                               widget.onZoneChanged?.call(z.id);
-                              unawaited(_refreshSurveyAndBatches());
+                              unawaited(
+                                _refreshSurveyAndBatches(
+                                  recenterIfAvailable: true,
+                                ),
+                              );
                             },
                             icon: const Icon(Icons.map_outlined, size: 15),
                             label: const Text('Xem bản đồ'),

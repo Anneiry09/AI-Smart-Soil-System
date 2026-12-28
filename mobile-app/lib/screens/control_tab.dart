@@ -22,6 +22,7 @@ class ControlTab extends StatelessWidget {
   final List<FarmZoneItem> zones;
   final int? selectedZoneId;
   final ValueChanged<int?>? onZoneChanged;
+  final VoidCallback? onSelectWorkingZone;
   final VoidCallback? onManageZones;
   final String? initialEnvironmentLabel;
   final ValueChanged<String>? onEnvironmentLabelChanged;
@@ -67,6 +68,7 @@ class ControlTab extends StatelessWidget {
     this.zones = const [],
     this.selectedZoneId,
     this.onZoneChanged,
+    this.onSelectWorkingZone,
     this.onManageZones,
     this.initialEnvironmentLabel,
     this.onEnvironmentLabelChanged,
@@ -519,8 +521,9 @@ class ControlTab extends StatelessWidget {
           ],
           const SizedBox(height: 10),
           InkWell(
+            key: const Key('device-working-zone-row'),
             borderRadius: BorderRadius.circular(10),
-            onTap: onManageZones,
+            onTap: onSelectWorkingZone ?? onManageZones,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               decoration: BoxDecoration(

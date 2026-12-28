@@ -79,6 +79,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   int _selectedTabIndex = 0;
   bool _hasOpenedMapTab = false;
   int _mapRefreshToken = 0;
+  int _mapRequestedSubTab = 0;
+  int _mapSubTabRequestToken = 0;
   int? _lastMedianRecordId;
   AuthUser? _currentUser;
   List<OwnedDevice> _ownedDevices = [];
@@ -113,6 +115,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
   bool _isWifiBusy = false;
   bool _isLoading = false;
   bool _isFetching = false;
+  bool _pendingSilentReload = false;
+  bool _pendingForceZoneReload = false;
   bool _isAppForeground = true;
   String? _errorMessage;
   Timer? _autoRefreshTimer;
@@ -603,11 +607,17 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     return null;
   }
 
-  void _selectZone(int? zoneId, {bool refreshAfter = true}) {
+  void _selectZone(
+    int? zoneId, {
+    bool refreshAfter = true,
+    bool notifyMap = true,
+  }) {
+    final bool missingFromLocalZones =
+        zoneId != null && !_zones.any((z) => z.id == zoneId);
     setState(() {
       _hasUserSelectedZone = true;
       _selectedZoneId = zoneId;
-      if (_hasOpenedMapTab) {
+      if (notifyMap && _hasOpenedMapTab) {
         _mapRefreshToken++;
       }
     });
@@ -616,7 +626,40 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       unawaited(_offlineStore.saveSelectedZoneId(userId, zoneId));
     }
     if (refreshAfter && widget.enableAutoFetch && !_isOfflineMode) {
-      unawaited(_loadData(silent: true));
+      unawaited(
+        _loadData(silent: true, forceRefreshZones: missingFromLocalZones),
+      );
+    }
+  }
+
+  void _syncZonesFromMap(List<FarmZoneItem> nextZones) {
+    if (!mounted) return;
+    final copied = List<FarmZoneItem>.from(nextZones);
+    setState(() {
+      _zones = copied;
+      if (_selectedZoneId != null &&
+          !_zones.any((z) => z.id == _selectedZoneId)) {
+        _selectedZoneId = _zones.isNotEmpty ? _zones.first.id : null;
+      }
+    });
+    unawaited(
+      _persistOfflineCache(
+        ownedDevices: _ownedDevices,
+        zones: copied,
+        latestData: _latestData,
+      ),
+    );
+  }
+
+  void _openZonesManagerInMapTab() {
+    setState(() {
+      _selectedTabIndex = 2;
+      _hasOpenedMapTab = true;
+      _mapRequestedSubTab = 1;
+      _mapSubTabRequestToken++;
+    });
+    if (widget.enableAutoFetch && !_isOfflineMode) {
+      unawaited(_loadData(silent: true, forceRefreshZones: true));
     }
   }
 
@@ -1183,9 +1226,20 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
     );
   }
 
-  Future<void> _loadData({bool silent = false}) async {
-    if (_isFetching) return;
+  Future<void> _loadData({
+    bool silent = false,
+    bool forceRefreshZones = false,
+  }) async {
+    if (_isFetching) {
+      _pendingSilentReload = true;
+      if (forceRefreshZones) {
+        _pendingForceZoneReload = true;
+      }
+      return;
+    }
     _isFetching = true;
+    _pendingSilentReload = false;
+    _pendingForceZoneReload = false;
     _autoRefreshTimer?.cancel();
     _autoRefreshTimer = null;
 
@@ -1249,6 +1303,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       DeviceControlState? ctrlState = activeId != null ? _controlState : null;
       WifiOverview? wifiOver = activeId != null ? _wifiOverview : null;
       List<FarmZoneItem> zones = _zones;
+      bool zonesWereFetched = false;
 
       if (isFullLoad) {
         final results = await Future.wait<dynamic>([
@@ -1289,7 +1344,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
             )
           else
             Future<WifiOverview?>.value(null),
-          safeFetch(() => ApiService.fetchAllZones(), _zones),
+          safeFetch<List<FarmZoneItem>?>(() => ApiService.fetchAllZones(), null),
         ]);
         latest = results[0] as SoilData?;
         final pagedMedian = results[1] as PagedResult<SoilData>?;
@@ -1304,7 +1359,11 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           rawTotal = pagedRaw.totalCount;
         }
         wifiOver = results[4] as WifiOverview?;
-        zones = (results[5] as List<FarmZoneItem>?) ?? _zones;
+        final fetchedZones = results[5] as List<FarmZoneItem>?;
+        if (fetchedZones != null) {
+          zones = fetchedZones;
+          zonesWereFetched = true;
+        }
 
         final aiTargetDevice = activeId ?? latest?.deviceId;
         if (aiTargetDevice != null && aiTargetDevice.isNotEmpty) {
@@ -1321,6 +1380,22 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       } else {
         final wasMeasuring = _controlState?.isMeasuring == true;
         final futures = <Future<void>>[];
+        final shouldRefreshZones = forceRefreshZones ||
+            (_selectedZoneId != null &&
+                !_zones.any((z) => z.id == _selectedZoneId));
+        if (shouldRefreshZones) {
+          futures.add(
+            safeFetch<List<FarmZoneItem>?>(
+              () => ApiService.fetchAllZones(),
+              null,
+            ).then((v) {
+              if (v != null) {
+                zones = v;
+                zonesWereFetched = true;
+              }
+            }),
+          );
+        }
         if (activeId != null) {
           futures.add(
             safeFetch(
@@ -1419,11 +1494,17 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
         final prevControl = _controlState;
         final wasMeasuring = prevControl?.isMeasuring == true;
 
+        final List<FarmZoneItem> resolvedZones =
+            zonesWereFetched ? zones : _zones;
         int? nextZoneId = _selectedZoneId;
-        if (nextZoneId != null && !zones.any((z) => z.id == nextZoneId)) {
-          nextZoneId = zones.isNotEmpty ? zones.first.id : null;
-        } else if (!_hasUserSelectedZone && nextZoneId == null && zones.isNotEmpty) {
-          nextZoneId = zones.first.id;
+        if (zonesWereFetched &&
+            nextZoneId != null &&
+            !resolvedZones.any((z) => z.id == nextZoneId)) {
+          nextZoneId = resolvedZones.isNotEmpty ? resolvedZones.first.id : null;
+        } else if (!_hasUserSelectedZone &&
+            nextZoneId == null &&
+            resolvedZones.isNotEmpty) {
+          nextZoneId = resolvedZones.first.id;
         }
 
         final latestId = latest?.id;
@@ -1514,7 +1595,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           _ownedDevices = ownedDevices;
           _hasHistoricalData = hasHistorical || latest != null || history.isNotEmpty;
           _activeDeviceId = activeId;
-          _zones = zones;
+          _zones = resolvedZones;
           _selectedZoneId = nextZoneId;
           _latestData = latest;
           _history = history;
@@ -1537,7 +1618,7 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
           unawaited(
             _persistOfflineCache(
               ownedDevices: ownedDevices,
-              zones: zones,
+              zones: resolvedZones,
               latestData: latest,
             ),
           );
@@ -1580,7 +1661,14 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
       }
     } finally {
       _isFetching = false;
-      _scheduleNextRefresh();
+      if (_pendingSilentReload && mounted) {
+        final needZones = _pendingForceZoneReload;
+        _pendingSilentReload = false;
+        _pendingForceZoneReload = false;
+        unawaited(_loadData(silent: true, forceRefreshZones: needZones));
+      } else {
+        _scheduleNextRefresh();
+      }
     }
   }
 
@@ -2229,7 +2317,9 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                   zones: _zones,
                   selectedZoneId: _selectedZoneId,
                   onZoneChanged: (val) => _selectZone(val),
-                  onManageZones: () => _openZonePicker(requireForMeasure: false),
+                  onSelectWorkingZone: () =>
+                      _openZonePicker(requireForMeasure: false),
+                  onManageZones: _openZonesManagerInMapTab,
                   initialEnvironmentLabel: _defaultEnvironmentLabel,
                   onEnvironmentLabelChanged: (val) {
                     _defaultEnvironmentLabel = val;
@@ -2259,6 +2349,8 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                         embeddedInTab: true,
                         autoLoadOnInit: widget.enableAutoFetch,
                         refreshToken: _mapRefreshToken,
+                        requestedSubTab: _mapRequestedSubTab,
+                        subTabRequestToken: _mapSubTabRequestToken,
                         selectedZoneId: _selectedZoneId,
                         isTabVisible: _selectedTabIndex == 2,
                         isOfflineMode: _isOfflineMode,
@@ -2266,10 +2358,14 @@ class _AppShellScreenState extends State<AppShellScreen> with WidgetsBindingObse
                         cachedSurveyPoints: _cachedSurveyPoints,
                         pendingOfflineBatches: _unsyncedOfflineBatches,
                         onSurveyPointsLoaded: _handleSurveyPointsLoaded,
-                        onZoneChanged: (val) => _selectZone(val),
+                        onZonesUpdated: _syncZonesFromMap,
+                        onZoneChanged: (val) =>
+                            _selectZone(val, notifyMap: false),
                         onZonesChanged: () {
                           if (widget.enableAutoFetch && !_isOfflineMode) {
-                            unawaited(_loadData(silent: true));
+                            unawaited(
+                              _loadData(silent: true, forceRefreshZones: true),
+                            );
                           }
                         },
                         onZoneDeleted: _handleZoneDeleted,
