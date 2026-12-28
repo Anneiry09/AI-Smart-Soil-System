@@ -139,7 +139,10 @@ class StageSoilAnalysisCard extends StatelessWidget {
                       : (envCtx.isFieldOverride
                           ? ' · Đất thực địa: ${SoilTypeCatalog.labelVi(envCtx.soilTextureOverride)}'
                           : ' · Tham chiếu GPS');
-                  return 'Nền ${hydraulics!.usdaTextureVi} · FC ${hydraulics!.fcVolPct.toStringAsFixed(0)}% / WP ${hydraulics!.wpVolPct.toStringAsFixed(0)}%$sourceTag · Mục tiêu ẩm: ${analysis.targetMoistureMinPct.toStringAsFixed(0)}–${analysis.targetMoistureMaxPct.toStringAsFixed(0)}%';
+                  final targetPart = analysis.targetMoistureMaxPct > 0
+                      ? ' · Mục tiêu ẩm: ${analysis.targetMoistureMinPct.toStringAsFixed(0)}–${analysis.targetMoistureMaxPct.toStringAsFixed(0)}%'
+                      : '';
+                  return 'Nền ${hydraulics!.usdaTextureVi} · FC ${hydraulics!.fcVolPct.toStringAsFixed(0)}% / WP ${hydraulics!.wpVolPct.toStringAsFixed(0)}%$sourceTag$targetPart';
                 }(),
                 style: const TextStyle(
                   fontSize: 12,

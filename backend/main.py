@@ -21,6 +21,7 @@ from app.modules.farms.router import router as farms_router
 from app.modules.geo_map.router import router as geo_map_router
 from app.modules.recommendations.router import router as recommendations_router
 from app.modules.soil_ai.router import router as soil_ai_router
+from app.modules.soil_ai.v2_engine import SoilV2Engine
 import app.modules.auth.models  # noqa: F401
 import app.modules.farms.models  # noqa: F401
 import app.modules.telemetry.models  # noqa: F401
@@ -40,8 +41,11 @@ async def lifespan(app: FastAPI):
         seed_default_admin(db)
     finally:
         db.close()
+    # Fail-fast verify XGBoost 3.x runtime & .ubj model integrity on startup
+    ai_engine = SoilV2Engine.get_instance()
     print("\n" + "=" * 54)
     print("  AI Smart Soil System da san sang!")
+    print(f"  -> AI Runtime      : xgboost {ai_engine.xgboost_version} | {ai_engine.soil_model_version} | {ai_engine.crop_model_version}")
     print("  -> Dashboard Local : http://127.0.0.1:8000")
     print("  -> API Docs        : http://127.0.0.1:8000/docs")
     print("=" * 54 + "\n")
@@ -116,7 +120,16 @@ def api_status():
 
 @app.get("/health", tags=["General"])
 def health_check():
-    return {"status": "healthy"}
+    ai_engine = SoilV2Engine.get_instance()
+    return {
+        "status": "healthy",
+        "xgboost_version": ai_engine.xgboost_version,
+        "ai_runtime_verified": ai_engine.runtime_verified,
+        "models": {
+            "soil_model": ai_engine.soil_model_version,
+            "crop_model": ai_engine.crop_model_version,
+        },
+    }
 
 if __name__ == "__main__":
     import uvicorn

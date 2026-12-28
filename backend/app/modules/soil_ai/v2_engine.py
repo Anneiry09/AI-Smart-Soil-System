@@ -713,15 +713,48 @@ class SoilV2Engine:
         # Cold-start warm-up under cls._lock so XGBoost C++ LearnerImpl::Configure()
         # completes deterministically before concurrent FastAPI sync-threadpool requests.
         self._warmup_boosters()
+        self.xgboost_version: str = str(getattr(xgb, "__version__", "unknown"))
+        self.runtime_verified: bool = False
+        self._verify_runtime_compatibility()
+        self.runtime_verified = True
 
         self.is_ready = True
         logger.info(
-            "Loaded zero-pickle SoilV2Engine (%s, %s, %d crops, %d env grid cells)",
+            "Loaded zero-pickle SoilV2Engine (%s, %s, xgboost=%s, %d crops, %d env grid cells)",
             self.soil_model_version,
             self.crop_model_version,
+            self.xgboost_version,
             len(self.crop_ids),
             self.env_grid.n_cells,
         )
+
+    def _verify_runtime_compatibility(self) -> None:
+        """Fail-fast if XGBoost runtime < 3.0 or serialized .ubj base_score silently drifts."""
+        ver_str = self.xgboost_version
+        major_match = re.match(r"^(\d+)", ver_str)
+        major = int(major_match.group(1)) if major_match else 0
+        if major < 3:
+            raise RuntimeError(
+                f"Incompatible xgboost runtime {ver_str}: production .ubj models were trained with "
+                "XGBoost 3.x (vector base_score format) and silently degrade on 2.x. "
+                "Upgrade via: pip install --upgrade 'xgboost>=3.0.0,<4.0.0'"
+            )
+        probe = self.predict_soil_quality(
+            moisture=30.0,
+            temperature=30.0,
+            ec_us=488.0,
+            ph=6.1,
+            lat=10.88,
+            lon=106.751,
+        )
+        fc_v = float(probe.get("fc_vol_pct", 0.0))
+        sqi_v = float(probe.get("sqi_score", 0.0))
+        if not (25.0 <= fc_v <= 45.0) or sqi_v < 70.0:
+            raise RuntimeError(
+                f"SoilV2Engine startup sanity check failed (xgboost={ver_str}): "
+                f"expected clay_loam probe FC in [25, 45]% and SQI >= 70, got FC={fc_v:.2f}%, SQI={sqi_v:.2f}. "
+                "Verify xgboost version and model artifacts."
+            )
 
     def _warmup_boosters(self) -> None:
         """Run 1-row warm-up predictions on all loaded boosters while holding singleton lock."""

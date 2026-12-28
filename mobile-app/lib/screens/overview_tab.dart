@@ -558,15 +558,18 @@ class OverviewTab extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: _MetricTile(
-                  title: 'Độ ẩm đất',
-                  value: data.moisture.toStringAsFixed(1),
-                  unit: '%',
-                  status: data.moistureStatus,
-                  tone: data.moistureTone,
-                  icon: Icons.water_drop_outlined,
-                  iconColor: AppColors.water,
-                ),
+                child: () {
+                  final mBadge = _resolveMoistureBadge(data, ai);
+                  return _MetricTile(
+                    title: 'Độ ẩm đất',
+                    value: data.moisture.toStringAsFixed(1),
+                    unit: '%',
+                    status: mBadge.$1,
+                    tone: mBadge.$2,
+                    icon: Icons.water_drop_outlined,
+                    iconColor: AppColors.water,
+                  );
+                }(),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -853,6 +856,45 @@ class _NpkColumn extends StatelessWidget {
   }
 }
 
+(String, StatusTone) _resolveMoistureBadge(
+  SoilData data,
+  AiRecommendation? internalAi,
+) {
+  if (internalAi == null || internalAi.isHardwareError) {
+    return (data.moistureStatus, data.moistureTone);
+  }
+  final mCond = (internalAi.diagnosticFacts?.moistureCondition ?? '').toUpperCase();
+  final checks = internalAi.stageSoilAnalysis?.parameterChecks;
+  if (checks != null) {
+    for (final c in checks) {
+      if (c.key == 'moisture_paw' || c.key == 'moisture') {
+        final st = c.status.toUpperCase();
+        if (st == 'OPTIMAL') return ('Tối ưu', StatusTone.optimal);
+        if (st == 'WARNING') {
+          return (mCond == 'EXCESS_WET' ? 'Ẩm cao' : 'Hơi khô', StatusTone.warning);
+        }
+        if (st == 'RISK') {
+          return (mCond == 'EXCESS_WET' ? 'Dư ẩm' : 'Đất khô', StatusTone.danger);
+        }
+      }
+    }
+  }
+  final hydStatus = (internalAi.soilHydraulics?.moistureStatusVi ?? '').toLowerCase();
+  if (hydStatus.contains('tối ưu') || hydStatus.contains('lý tưởng')) {
+    return ('Lý tưởng', StatusTone.optimal);
+  }
+  if (hydStatus.contains('hạn') || hydStatus.contains('điểm héo')) {
+    return ('Đất khô', StatusTone.danger);
+  }
+  if (hydStatus.contains('thiếu ẩm')) {
+    return ('Hơi khô', StatusTone.warning);
+  }
+  if (hydStatus.contains('dư ẩm') || hydStatus.contains('ngập')) {
+    return ('Ẩm cao', StatusTone.warning);
+  }
+  return (data.moistureStatus, data.moistureTone);
+}
+
 class _TargetCropAiCard extends StatelessWidget {
   final TargetCropEvaluation evaluation;
   final VoidCallback? onChangeCrop;
@@ -864,10 +906,18 @@ class _TargetCropAiCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tier = evaluation.recommendationTier.toUpperCase();
     final StatusTone tone;
-    if (evaluation.recommendationTier == 'HIGH_SUITABILITY') {
+    if (tier == 'HIGH_SUITABILITY' ||
+        tier == 'SUITABLE' ||
+        (evaluation.recommended &&
+            tier != 'MODERATE_SUITABILITY' &&
+            tier != 'SUITABLE_WITH_ADJUSTMENT' &&
+            evaluation.confidencePercent >= 75.0)) {
       tone = StatusTone.optimal;
-    } else if (evaluation.recommendationTier == 'MODERATE_SUITABILITY') {
+    } else if (tier == 'MODERATE_SUITABILITY' ||
+        tier == 'SUITABLE_WITH_ADJUSTMENT' ||
+        evaluation.recommended) {
       tone = StatusTone.warning;
     } else {
       tone = StatusTone.danger;

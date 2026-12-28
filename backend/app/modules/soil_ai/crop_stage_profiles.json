@@ -206,7 +206,7 @@
           "npk_focus": "LOW_N_QUALITY",
           "high_n_risk": true,
           "n_max_mgkg": 45.0,
-          "care_focus_vi": "Hạn chế tưới và ngưng bón Đạm giúp quả chín đồng đều, tăng trọng lượng hạt."
+          "care_focus_vi": "Giữ ẩm nhẹ ổn định, tránh tưới đẫm và ngưng bón Đạm giúp quả chín đồng đều, tăng trọng lượng hạt."
         },
         "post_harvest": {
           "paw_min_pct": 55.0,
@@ -2171,7 +2171,25 @@
       "title_vi": "Giảm lượng tưới trước thu hoạch",
       "detail_vi": "Hạ dần độ ẩm về {target_m_min:.0f}–{target_m_max:.0f}% để vùng rễ thoáng, giữ chất lượng búp/lá khô ráo và hương vị đậm."
     },
-    "pre_harvest_moisture_grain_seed": {
+    "pre_harvest_moisture_grain_seed_herbaceous": {
+      "intent": "pre_harvest_moisture",
+      "category": "water_salinity",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "harvest_organ": [
+          "grain_seed"
+        ],
+        "plant_form": [
+          "dense_herbaceous"
+        ]
+      },
+      "forbidden": {},
+      "warning_vi": "Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) dễ gây đổ ngã, chậm chín và tăng tỷ lệ ẩm mốc hạt.",
+      "title_vi": "Giảm lượng tưới trước thu hoạch",
+      "detail_vi": "Rút nước/giảm tưới về {target_m_min:.0f}–{target_m_max:.0f}% giúp đất khô ráo, hạt chắc đều và thuận tiện thu hoạch."
+    },
+    "pre_harvest_moisture_grain_seed_woody": {
       "intent": "pre_harvest_moisture",
       "category": "water_salinity",
       "priority": "THEO_DOI",
@@ -2181,10 +2199,14 @@
           "grain_seed"
         ]
       },
-      "forbidden": {},
-      "warning_vi": "Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) dễ gây đổ ngã, chậm chín và tăng tỷ lệ ẩm mốc hạt.",
+      "forbidden": {
+        "plant_form": [
+          "dense_herbaceous"
+        ]
+      },
+      "warning_vi": "Ẩm cao sát ngày thu hoạch ({moisture:.1f}%) dễ gây rụng quả, chậm chín và tăng tỷ lệ ẩm mốc hạt.",
       "title_vi": "Giảm lượng tưới trước thu hoạch",
-      "detail_vi": "Rút nước/giảm tưới về {target_m_min:.0f}–{target_m_max:.0f}% giúp đất khô ráo, hạt chắc đều và thuận tiện thu hoạch."
+      "detail_vi": "Giảm tưới về {target_m_min:.0f}–{target_m_max:.0f}% giúp đất thoáng ráo, quả chín đều và hạn chế nấm bệnh."
     },
     "pre_harvest_moisture_root_tuber": {
       "intent": "pre_harvest_moisture",
@@ -2295,6 +2317,28 @@
       "title_vi": "Ngưng bón Đạm trước kỳ khai thác",
       "detail_vi": "Không bón thêm Đạm sát kỳ khai thác để ổn định hàm lượng chất khô/hoạt chất (DRC, tinh dầu vỏ) và hạn chế nấm bệnh tầng vỏ."
     },
+    "pre_harvest_high_n_herbaceous": {
+      "intent": "pre_harvest_high_n",
+      "category": "npk_excess",
+      "priority": "THEO_DOI",
+      "priority_vi": "Điều chỉnh",
+      "requires": {
+        "plant_form": [
+          "dense_herbaceous"
+        ]
+      },
+      "forbidden": {
+        "harvest_organ": [
+          "root_tuber",
+          "leaf_bud",
+          "sweet_fruit",
+          "latex_bark"
+        ]
+      },
+      "note_vi": "Hàm lượng Đạm phòng Lab cao (N = {n_val:.0f} > trần {n_max:.0f} mg/kg) gần thu hoạch — ngưng bón Đạm hoàn toàn để tránh đổ ngã, chậm chín và giảm chất lượng nông sản.",
+      "title_vi": "Ngưng bón Đạm hoàn toàn trước thu hoạch",
+      "detail_vi": "Không bón thêm Đạm trong giai đoạn cận thu hoạch để cây tập trung hoàn thiện chất lượng nông sản."
+    },
     "pre_harvest_high_n_other": {
       "intent": "pre_harvest_high_n",
       "category": "npk_excess",
@@ -2307,9 +2351,12 @@
           "leaf_bud",
           "sweet_fruit",
           "latex_bark"
+        ],
+        "plant_form": [
+          "dense_herbaceous"
         ]
       },
-      "note_vi": "Hàm lượng Đạm phòng Lab cao (N = {n_val:.0f} > trần {n_max:.0f} mg/kg) gần thu hoạch — ngưng bón Đạm hoàn toàn để tránh đổ ngã, chậm chín và giảm chất lượng nông sản.",
+      "note_vi": "Hàm lượng Đạm phòng Lab cao (N = {n_val:.0f} > trần {n_max:.0f} mg/kg) gần thu hoạch — ngưng bón Đạm hoàn toàn để tránh đi đọt non, chậm chín và giảm chất lượng hạt/quả.",
       "title_vi": "Ngưng bón Đạm hoàn toàn trước thu hoạch",
       "detail_vi": "Không bón thêm Đạm trong giai đoạn cận thu hoạch để cây tập trung hoàn thiện chất lượng nông sản."
     },

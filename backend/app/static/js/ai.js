@@ -939,13 +939,28 @@
     const advEl = document.getElementById('ai-target-crop-advisory');
 
     const tier = String(tce.recommendation_tier || 'MODERATE_SUITABILITY').toUpperCase();
-    card.className = 'surface-card ai-target-crop-card';
-    if (tier === 'MODERATE_SUITABILITY') card.classList.add('tier-warn');
-    else if (tier !== 'HIGH_SUITABILITY') card.classList.add('tier-danger');
-
     const pct = Number.isFinite(Number(tce.confidence_percent))
       ? Math.max(0, Math.min(100, Number(tce.confidence_percent)))
       : 0;
+    card.className = 'surface-card ai-target-crop-card';
+    if (
+      tier === 'HIGH_SUITABILITY' ||
+      tier === 'SUITABLE' ||
+      (tce.recommended === true &&
+        tier !== 'MODERATE_SUITABILITY' &&
+        tier !== 'SUITABLE_WITH_ADJUSTMENT' &&
+        pct >= 75)
+    ) {
+      // default optimal (green)
+    } else if (
+      tier === 'MODERATE_SUITABILITY' ||
+      tier === 'SUITABLE_WITH_ADJUSTMENT' ||
+      tce.recommended === true
+    ) {
+      card.classList.add('tier-warn');
+    } else {
+      card.classList.add('tier-danger');
+    }
     if (titleEl) {
       titleEl.textContent = `${tce.crop_vi}${tce.tier_label_vi ? ` · ${tce.tier_label_vi}` : ''}`;
     }
@@ -1150,6 +1165,57 @@
     renderShapFactors(shapFactors);
     renderCropList(ai.crop_recommendations || [], ai.crop_prerequisite_note);
     renderActionPlan(ai.action_plan || []);
+    syncMoistureMetricBadgeWithAI(internalAi);
+  }
+
+  function syncMoistureMetricBadgeWithAI(internalAi) {
+    const badgeEl = document.getElementById('badge-moisture');
+    if (!badgeEl || !internalAi || internalAi.is_hardware_error) return;
+    const stage = internalAi.stage_soil_analysis;
+    const hyd = internalAi.soil_hydraulics;
+    const facts = internalAi.diagnostic_facts || (stage && stage.diagnostic_facts) || {};
+    const mCond = String(facts.moisture_condition || '').toUpperCase();
+
+    if (stage && Array.isArray(stage.parameter_checks)) {
+      const mCheck = stage.parameter_checks.find(
+        (c) => c && (c.key === 'moisture_paw' || c.key === 'moisture')
+      );
+      if (mCheck) {
+        const st = String(mCheck.status || '').toUpperCase();
+        if (st === 'OPTIMAL') {
+          badgeEl.className = 'metric-badge badge-optimal';
+          badgeEl.textContent = 'Tối ưu';
+          return;
+        }
+        if (st === 'WARNING') {
+          badgeEl.className = 'metric-badge badge-warning';
+          badgeEl.textContent = mCond === 'EXCESS_WET' ? 'Ẩm cao' : 'Hơi khô';
+          return;
+        }
+        if (st === 'RISK') {
+          badgeEl.className = 'metric-badge badge-danger';
+          badgeEl.textContent = mCond === 'EXCESS_WET' ? 'Dư ẩm' : 'Đất khô';
+          return;
+        }
+      }
+    }
+
+    if (hyd && hyd.moisture_status) {
+      const ms = String(hyd.moisture_status).toUpperCase();
+      if (ms === 'OPTIMAL') {
+        badgeEl.className = 'metric-badge badge-optimal';
+        badgeEl.textContent = 'Lý tưởng';
+      } else if (ms === 'WATER_DEFICIT') {
+        badgeEl.className = 'metric-badge badge-warning';
+        badgeEl.textContent = 'Hơi khô';
+      } else if (ms === 'DROUGHT_STRESS') {
+        badgeEl.className = 'metric-badge badge-danger';
+        badgeEl.textContent = 'Đất khô';
+      } else if (ms === 'EXCESS_WET') {
+        badgeEl.className = 'metric-badge badge-warning';
+        badgeEl.textContent = 'Ẩm cao';
+      }
+    }
   }
 
   function renderStageAnalysis(stage, activeSeason, hydraulics) {
@@ -1187,8 +1253,11 @@
       const tex = hydraulics?.usda_texture_vi || 'Nền đất canh tác';
       const fc = hydraulics?.fc_vol_pct != null ? Number(hydraulics.fc_vol_pct).toFixed(0) : '--';
       const wp = hydraulics?.wp_vol_pct != null ? Number(hydraulics.wp_vol_pct).toFixed(0) : '--';
-      const tMin = stage.target_moisture_min_pct != null ? Number(stage.target_moisture_min_pct).toFixed(0) : '--';
-      const tMax = stage.target_moisture_max_pct != null ? Number(stage.target_moisture_max_pct).toFixed(0) : '--';
+      const hasTargetRange =
+        stage.target_moisture_min_pct != null && stage.target_moisture_max_pct != null;
+      const tMin = hasTargetRange ? Number(stage.target_moisture_min_pct).toFixed(0) : null;
+      const tMax = hasTargetRange ? Number(stage.target_moisture_max_pct).toFixed(0) : null;
+      const hasPaw = stage.paw_pct != null && Number.isFinite(Number(stage.paw_pct));
       const envCtx = hydraulics?.env_context && typeof hydraulics.env_context === 'object' ? hydraulics.env_context : null;
       const texSourceTag =
         envCtx && envCtx.texture_source === 'field_override' && envCtx.soil_texture_override
@@ -1196,7 +1265,10 @@
           : envCtx
             ? ' · Tự động theo vị trí'
             : '';
-      hydEl.textContent = `Nền ${tex} (FC ${fc}% / WP ${wp}%)${texSourceTag} · Mục tiêu ẩm giai đoạn: ${tMin}–${tMax}% (${Math.round(Number(stage.paw_pct || 0))}% nước hữu hiệu AWC)`;
+      const targetPart = hasTargetRange
+        ? ` · Mục tiêu ẩm giai đoạn: ${tMin}–${tMax}%${hasPaw ? ` (${Math.round(Number(stage.paw_pct))}% nước hữu hiệu AWC)` : ''}`
+        : '';
+      hydEl.textContent = `Nền ${tex} (FC ${fc}% / WP ${wp}%)${texSourceTag}${targetPart}`;
     }
 
     if (suggEl) {

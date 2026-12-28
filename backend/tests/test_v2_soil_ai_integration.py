@@ -673,3 +673,68 @@ def test_recommendations_ram_refresh_on_zone_soil_type_change_and_legacy_snapsho
     ai_v12 = res_v12.json()["ai_evaluation"]
     assert ai_v12["soil_health"]["health_score"] == 84.0
     assert "measurement_metadata" not in ai_v12
+
+
+def test_health_endpoint_and_xgboost_runtime_guard(auth_client_and_device):
+    """Verify /health reports verified XGBoost 3.x runtime and guard rejects 2.x."""
+    from app.modules.soil_ai.v2_engine import SoilV2Engine
+
+    client, _db, _user, _dev = auth_client_and_device
+    r = client.get("/health")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "healthy"
+    assert body["ai_runtime_verified"] is True
+    assert int(str(body["xgboost_version"]).split(".")[0]) >= 3
+    assert body["models"]["soil_model"] == "soil-guard-sqi-v1.2"
+    assert body["models"]["crop_model"] == "crop-sdm-v2.0"
+
+    eng = SoilV2Engine.get_instance()
+    orig_ver = eng.xgboost_version
+    try:
+        eng.xgboost_version = "2.1.4"
+        with pytest.raises(RuntimeError, match="Incompatible xgboost runtime 2.1.4"):
+            eng._verify_runtime_compatibility()
+    finally:
+        eng.xgboost_version = orig_ver
+
+
+def test_pre_harvest_woody_vs_herbaceous_wording_and_care_focus():
+    """Verify woody/shrub crops never get 'đổ ngã' and pre_harvest care_focus avoids 'Hạn chế tưới' clash."""
+    from app.modules.soil_ai.evaluator import SoilAIEvaluator
+
+    ev = SoilAIEvaluator.get_instance()
+
+    # 1. Coffee Robusta pre_harvest slight deficit -> Bước 1 tưới nhẹ, Bước 2 không đá nhau bằng 'Hạn chế tưới'
+    res_def = ev.evaluate(
+        moisture=27.2, temperature=30.0, ec=488.0, ph=6.1,
+        latitude=10.88, longitude=106.751,
+        target_crop_id="coffee_robusta", growth_stage="pre_harvest",
+    )
+    care_focus = res_def["stage_soil_analysis"]["care_focus_vi"]
+    assert "Hạn chế tưới" not in care_focus
+    assert "tránh tưới đẫm" in care_focus
+
+    # 2. Coffee Robusta pre_harvest excess wet + high Lab N -> no 'đổ ngã'
+    res_wet = ev.evaluate(
+        moisture=48.0, temperature=28.0, ec=450.0, ph=5.8,
+        n=95.0, p=30.0, k=120.0, npk_is_lab_verified=True,
+        latitude=10.88, longitude=106.751,
+        target_crop_id="coffee_robusta", growth_stage="pre_harvest",
+    )
+    all_text_coffee = " ".join(
+        list(res_wet["stage_soil_analysis"]["stage_warnings"])
+        + [a["detail"] for a in res_wet["action_plan"]]
+        + [c["note_vi"] for c in res_wet["stage_soil_analysis"]["parameter_checks"]]
+    )
+    assert "đổ ngã" not in all_text_coffee.lower()
+    assert "rụng quả" in all_text_coffee.lower()
+
+    # 3. Rice pre_harvest excess wet -> herbaceous cereal still warns about 'đổ ngã'
+    res_rice = ev.evaluate(
+        moisture=55.0, temperature=28.0, ec=450.0, ph=6.0,
+        latitude=10.52, longitude=105.84,
+        target_crop_id="rice", growth_stage="pre_harvest",
+    )
+    all_text_rice = " ".join(res_rice["stage_soil_analysis"]["stage_warnings"])
+    assert "đổ ngã" in all_text_rice.lower()
